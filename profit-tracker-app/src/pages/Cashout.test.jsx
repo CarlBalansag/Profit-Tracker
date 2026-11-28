@@ -91,7 +91,7 @@ let providersState = {};
 const refetchDeals = vi.fn();
 
 const mockApiFetch = vi.fn();
-const mockInvalidate = { sales: vi.fn(), cashouts: vi.fn() };
+const mockInvalidate = { sales: vi.fn(), cashouts: vi.fn(), all: vi.fn() };
 vi.mock('../hooks/useApi', () => ({
   apiFetch: (...args) => mockApiFetch(...args),
   useInvalidate: () => mockInvalidate,
@@ -1620,6 +1620,43 @@ describe('Cashout Page', () => {
         expect(screen.getByText('Mixed')).toHaveAttribute('title', 'Bizz, No account');
         fireEvent.click(screen.getByRole('button', { name: '2 purchases' }));
         expect(screen.getByText('Bizz')).toBeInTheDocument();
+      });
+
+      it('Remove on a not-committed purchase also deletes its purchase and sale, with Undo', async () => {
+        const { toast } = await import('sonner');
+        currentCommitments = [row('c', 'pending', 1)];
+        currentCommitments[0].sale.inventory._count = { sales: 1 };
+        const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
+        mockMutations.deleteCommitment.mutateAsync.mockResolvedValue({ status: 'removed', purchase_deleted: true, activity_id: 'act-1' });
+        openPanel();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove' })); });
+        expect(ask.mock.calls[0][0]).toMatch(/deletes the commitment and the purchase and sale it logged.*You can undo it/);
+        expect(mockMutations.deleteCommitment.mutateAsync).toHaveBeenLastCalledWith({ id: 'c', deletePurchase: true });
+        expect(toast.success).toHaveBeenLastCalledWith('Removed, with its purchase and sale.', expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) }));
+        ask.mockRestore();
+      });
+
+      it('Remove keeps a purchase that has other sales, and says so', async () => {
+        const { toast } = await import('sonner');
+        currentCommitments = [row('c', 'pending', 1)];
+        currentCommitments[0].sale.inventory._count = { sales: 2 };
+        const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
+        mockMutations.deleteCommitment.mutateAsync.mockResolvedValue({ status: 'removed', purchase_deleted: false });
+        openPanel();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove' })); });
+        expect(ask.mock.calls[0][0]).toMatch(/The purchase stays because it has other sales/);
+        expect(toast.success).toHaveBeenLastCalledWith('Removed. The purchase is still there.');
+        ask.mockRestore();
+      });
+
+      it('Remove does nothing when the confirm is cancelled', async () => {
+        currentCommitments = [row('c', 'pending', 1)];
+        const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+        mockMutations.deleteCommitment.mutateAsync.mockClear();
+        openPanel();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove' })); });
+        expect(mockMutations.deleteCommitment.mutateAsync).not.toHaveBeenCalled();
+        ask.mockRestore();
       });
 
       it('takes one purchase off (lowering the total) or withdraws everything', async () => {

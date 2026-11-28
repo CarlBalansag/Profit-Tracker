@@ -505,6 +505,54 @@ async function deleteCommitment(userId, commitmentRecordId, { all = false } = {}
   });
 }
 
+// Remove on a commitment that was never committed (Commitments > Not
+// committed): the commitment goes and so does the purchase and sale Log
+// Purchase made for it, in one transaction logged to Activity so it can be
+// undone. A purchase that also carries other sales is not deleted; only the
+// commitment goes, and `purchase_deleted` says so.
+async function removePendingWithPurchase(userId, commitmentRecordId) {
+  // Required here, not at the top: activityLog reaches back into the cashout services.
+  const activityLog = require('../activityLog');
+  const { deletedPurchaseRefs } = require('../purchaseRefs');
+  let record = await prisma.cashoutCommitment.findFirst({
+    where: { id: commitmentRecordId, user_id: userId },
+    include: { sale: { select: { id: true, inventory_id: true, inventory: { select: { user_id: true, product_name: true } } } } },
+  });
+  if (!record) throw notFound('Commitment');
+  const sale = record.sale;
+  record = await recoverStuck(userId, record);
+  if (record.status !== 'pending') {
+    throw fail(409, record.status === 'committing'
+      ? 'This commitment is being sent to the cashout right now. Try again in a moment.'
+      : 'This commitment was already sent to the cashout. Withdraw it instead; the purchase and sale stay.');
+  }
+  const inventoryId = sale?.inventory?.user_id === userId ? sale.inventory_id : null;
+
+  return prisma.$transaction(async (tx) => {
+    const otherSales = inventoryId
+      ? await tx.sales.count({ where: { inventory_id: inventoryId, id: { not: sale.id } } })
+      : 0;
+    if (!inventoryId || otherSales > 0) {
+      const gone = await tx.cashoutCommitment.deleteMany({ where: { id: record.id, user_id: userId, status: 'pending' } });
+      if (gone.count !== 1) throw fail(409, 'This commitment changed while removing it. Reload and try again.');
+      return { ...record, status: 'removed', purchase_deleted: false, activity_id: null };
+    }
+    const { activity } = await activityLog.trackChange(tx, userId, {
+      action: 'delete',
+      recordType: 'purchase',
+      recordId: inventoryId,
+      productName: sale.inventory.product_name,
+      refs: (t) => deletedPurchaseRefs(t, inventoryId),
+    }, async () => {
+      // Claimed on its status, so a commit that started meanwhile wins.
+      const gone = await tx.cashoutCommitment.deleteMany({ where: { id: record.id, user_id: userId, status: 'pending' } });
+      if (gone.count !== 1) throw fail(409, 'This commitment changed while removing it. Reload and try again.');
+      await tx.inventory.delete({ where: { id: inventoryId } });
+    });
+    return { ...record, status: 'removed', purchase_deleted: true, activity_id: activity?.id ?? null };
+  });
+}
+
 async function listLocalCommitments(userId, { connectionId, saleId, status } = {}) {
   const where = {
     user_id: userId,
@@ -518,7 +566,8 @@ async function listLocalCommitments(userId, { connectionId, saleId, status } = {
   return prisma.cashoutCommitment.findMany({
     where,
     // The purchase's store account names which login each purchase was on.
-    include: { connection: true, sale: { include: { inventory: { include: { account: { select: { name: true } } } } } } },
+    // _count.sales: Remove deletes the purchase only when this is its one sale.
+    include: { connection: true, sale: { include: { inventory: { include: { account: { select: { name: true } }, _count: { select: { sales: true } } } } } } },
     orderBy: { created_at: 'desc' },
   });
 }
@@ -691,6 +740,7 @@ module.exports = {
   createCommitment,
   updateCommitment,
   deleteCommitment,
+  removePendingWithPurchase,
   listLocalCommitments,
   submitTracking,
   sendNewTracking,
