@@ -223,7 +223,7 @@ const RESTORE_OVERRIDES = {
 // their store accounts (ON DELETE CASCADE), whose purchases lose that account.
 // Invoices are left out: the database refuses to delete a buyer that has them.
 const LINKS = {
-  paymentMethod: [['inventory', 'payment_method_id'], ['expense', 'payment_method_id'], ['recurringExpense', 'payment_method_id'], ['sales', 'sale_shipping_payment_method_id']],
+  paymentMethod: [['inventory', 'payment_method_id'], ['expense', 'payment_method_id'], ['recurringExpense', 'payment_method_id'], ['sales', 'sale_shipping_payment_method_id'], ['goal', 'payment_method_id']],
   account: [['inventory', 'account_id']],
   // A 1099-K form keeps its payer name, and a past import stays listed, when
   // their platform goes; undo relinks them.

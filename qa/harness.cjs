@@ -21,7 +21,7 @@ reset();
 function relations(model,row,key) {
   if(model==='inventory'&&key==='vendor') return ['platform',db.platform.find(x=>x.id===row.vendor_id)||null];
   if(model==='inventory'&&key==='account') return ['account',row.account_id?(db.account.find(x=>x.id===row.account_id)||null):null];
-  if((model==='inventory'||model==='expense'||model==='recurringExpense')&&key==='payment_method') return ['paymentMethod',db.paymentMethod.find(x=>x.id===row.payment_method_id)||null];
+  if((model==='inventory'||model==='expense'||model==='recurringExpense'||model==='goal')&&key==='payment_method') return ['paymentMethod',db.paymentMethod.find(x=>x.id===row.payment_method_id)||null];
   if(model==='inventory'&&key==='sales') return ['sales',db.sales.filter(x=>x.inventory_id===row.id)];
   if((model==='inventory'||model==='sales')&&key==='refunds') return ['refund',db.refund.filter(x=>model==='inventory'?x.inventory_id===row.id:x.sale_id===row.id)];
   if(model==='refund'&&key==='sale') return ['sales',row.sale_id?(db.sales.find(x=>x.id===row.sale_id)||null):null];
@@ -171,7 +171,12 @@ if(require.main===module)(async()=>{
   // Empty API base and Sentry DSNs prevent accidental calls to production services.
   process.env.VITE_API_URL='';process.env.VITE_SENTRY_DSN='';
   const server=app();
-  const vite=await createServer({root:path.resolve(__dirname,'../profit-tracker-app'),server:{middlewareMode:true},appType:'spa'});
+  // A second fixture site also needs its own live-reload port (QA_HMR_PORT);
+  // sharing one makes both pages reload themselves over and over.
+  const hmr=process.env.QA_HMR_PORT?{hmr:{port:Number(process.env.QA_HMR_PORT)}}:{};
+  const vite=await createServer({root:path.resolve(__dirname,'../profit-tracker-app'),server:{middlewareMode:true,...hmr},appType:'spa'});
   server.use(vite.middlewares);
-  server.listen(4175,'127.0.0.1',()=>console.log('QA fixture website http://127.0.0.1:4175 (in-memory only)'));
+  // QA_PORT lets two worktrees run their fixture sites side by side.
+  const port=Number(process.env.QA_PORT)||4175;
+  server.listen(port,'127.0.0.1',()=>console.log(`QA fixture website http://127.0.0.1:${port} (in-memory only)`));
 })();

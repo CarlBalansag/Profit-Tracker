@@ -170,7 +170,12 @@ const SETUP = {
 const NOTE_TYPES = new Set(['product_note', 'transaction_note']);
 export const isSetupEntry = (entry) => Boolean(SETUP[entry?.record_type]) && !NOTE_TYPES.has(entry.record_type);
 
-const GOAL_NAMES = { netProfit: 'Net profit goal', totalRevenue: 'Revenue goal', unitsSold: 'Units sold goal' };
+// A goal without a name of its own is called by what it tracks.
+const GOAL_NAMES = {
+  netProfit: 'Net profit goal', totalRevenue: 'Revenue goal', unitsSold: 'Units sold goal',
+  cardSpend: 'Card bonus goal', cashoutPayouts: 'Cashout payouts goal', oldStock: 'Old stock goal',
+  roi: 'ROI goal', taxSetAside: 'Tax set-aside goal', custom: 'Custom goal',
+};
 
 const SETUP_FIELDS = {
   name: ['Name'], type: ['Type'], last4: ['Last 4'], default_cashback_rate: ['Cashback %'],
@@ -182,6 +187,8 @@ const SETUP_FIELDS = {
   default_return_days: ['Return days'], email: ['Email'], username: ['Username'], status: ['Status'],
   avg_days_to_payout: ['Days to payout'], metric: ['Goal'],
   target_7d: ['7-day target'], target_30d: ['30-day target'], target_ytd: ['Year target'], active: ['Active', 'bool'],
+  target: ['Target'], repeat: ['Repeats'], include_expenses: ['Expenses count', 'bool'], reward: ['Bonus'],
+  reward_value: ['Bonus worth', 'money'], stock_days: ['Old after (days)'], manual_progress: ['Progress'],
   amount: ['Amount', 'money'], category: ['Category'], frequency: ['Frequency'],
   start_date: ['Starts', 'date'], end_date: ['Ends', 'date'], payment_method_id: ['Card', 'ref'], platform_id: ['Platform', 'ref'],
   display_name: ['Name'], title: ['Title'], date: ['Date', 'date'], color: ['Colour'],

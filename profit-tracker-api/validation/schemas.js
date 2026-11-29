@@ -476,27 +476,35 @@ const updateCalendarEvent = z.object({
   notes: calendarEventFields.notes,
 }).superRefine(validateCalendarDateRange);
 
-const goalTarget = z.preprocess(
+// Goals: what they track, one target, and their own dates or a repeat. Rules
+// that need more than one field (a card for cardSpend, an end date when the
+// goal doesn't repeat, whole numbers for counts) run in routes/goals.js.
+const goalNumber = z.preprocess(
   emptyToNull,
   z.coerce.number().finite().min(0).nullable().optional()
 );
 const goalActive = z.union([z.boolean(), z.enum(['true', 'false'])])
   .transform((value) => value === true || value === 'true');
-const goalMetric = z.enum(['netProfit', 'totalRevenue', 'unitsSold']);
-const goal = z.object({
-  metric: goalMetric,
-  target_7d: goalTarget,
-  target_30d: goalTarget,
-  target_ytd: goalTarget,
+const goalMetric = z.enum(['netProfit', 'totalRevenue', 'unitsSold', 'cardSpend', 'cashoutPayouts', 'oldStock', 'roi', 'taxSetAside', 'custom']);
+const goalRepeat = z.preprocess(emptyToNull, z.enum(['week', 'month', 'quarter', 'year']).nullable().optional());
+const goalDay = z.preprocess(emptyToNull, calendarDate.nullable().optional());
+const goalText = (max) => z.preprocess(emptyToNull, z.string().trim().max(max).nullable().optional());
+const goalFields = {
+  name: goalText(80),
+  target: goalNumber,
+  repeat: goalRepeat,
+  start_date: goalDay,
+  end_date: goalDay,
+  payment_method_id: id,
+  include_expenses: goalActive.optional(),
+  reward: goalText(80),
+  reward_value: goalNumber,
+  stock_days: z.preprocess(emptyToNull, z.coerce.number().int().min(1).max(3650).nullable().optional()),
+  manual_progress: goalNumber,
   active: goalActive.optional(),
-});
-const updateGoal = z.object({
-  metric: goalMetric.optional(),
-  target_7d: goalTarget,
-  target_30d: goalTarget,
-  target_ytd: goalTarget,
-  active: goalActive.optional(),
-});
+};
+const goal = z.object({ metric: goalMetric, ...goalFields });
+const updateGoal = z.object({ metric: goalMetric.optional(), ...goalFields });
 
 // A refund on a purchase (inventory_id) or on a sale (sale_id) -- exactly one,
 // enforced in routes/refunds.js. quantity = units physically returned.
