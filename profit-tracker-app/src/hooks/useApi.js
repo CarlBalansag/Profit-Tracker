@@ -986,6 +986,9 @@ export const useEmailOrderMutations = () => {
     reject: useMutation({ mutationFn: (id) => post(`/api/email/matches/${id}/reject`), onSuccess: invalidate }),
     acceptAll: useMutation({ mutationFn: () => post('/api/email/matches/accept-all'), onSuccess: invalidate }),
     dismiss: useMutation({ mutationFn: ({ id, restore = false }) => post(`/api/email/orders/${id}/dismiss`, { restore }), onSuccess: invalidate }),
+    // A cash-out check's To-Do: mark the sales it pays as paid, or not.
+    payCheck: useMutation({ mutationFn: (id) => post(`/api/email/orders/${id}/pay-check`), onSuccess: () => { invalidate(); qc.invalidateQueries({ queryKey: ['sales'] }); qc.invalidateQueries({ queryKey: ['activity'] }); } }),
+    declineCheck: useMutation({ mutationFn: (id) => post(`/api/email/orders/${id}/decline-check`), onSuccess: invalidate }),
     automation: useMutation({
       mutationFn: (changes) => apiFetch('/api/email/automation', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) }).then((r) => emailJson(r, 'Could not save.')),
       onSuccess: (data) => qc.setQueryData(['email', 'automation'], data),

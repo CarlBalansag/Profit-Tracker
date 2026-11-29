@@ -94,7 +94,7 @@ async function linkPreview(prisma, userId, matchId, settings = {}) {
   const cashout = match.record_type === 'sale' && CASHOUTS.has(order.merchant);
   if (cashout && order.status === 'payout' && settings.cashoutPayouts) {
     const unpaid = rows.filter((r) => !r.paid_at).length;
-    if (unpaid) also.push(`Marks ${unpaid === 1 ? 'the sale' : `${unpaid} sales`} paid to your ${storeLabel(order.merchant)} balance, from the receipt`);
+    if (unpaid) also.push(`Moves ${unpaid === 1 ? 'the sale' : `${unpaid} sales`} to Waiting for Payment. When ${storeLabel(order.merchant)}'s check comes, your To-Do asks to mark ${unpaid === 1 ? 'it' : 'them'} paid`);
   }
   if (match.record_type === 'purchase' && settings.updateShipping) also.push('Later emails for this order add tracking and mark it delivered');
   const warnings = [];

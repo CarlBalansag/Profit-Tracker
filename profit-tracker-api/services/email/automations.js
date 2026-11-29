@@ -70,7 +70,7 @@ async function applyOrderUpdates(prisma, userId, settings) {
     include: { matches: { where: { state: 'linked', record_type: 'purchase' } } },
     orderBy: { last_seen: 'asc' },
   });
-  const summary = { tracking: 0, delivered: 0, cancelled: 0, attention: 0 };
+  const summary = { tracking: 0, delivered: 0, attention: 0 };
   for (const order of orders) {
     const ids = order.matches.flatMap((m) => m.record_ids);
     const rows = await prisma.inventory.findMany({ where: { id: { in: ids }, user_id: userId }, include: { vendor: { select: { default_return_days: true } } } });
@@ -89,15 +89,9 @@ async function applyOrderUpdates(prisma, userId, settings) {
       }
       if (settings.returnReminders && order.status === 'delivered') await fillReturnBy(prisma, userId, rows, order);
 
+      // A cancellation changes stock and money: always a To-Do, never done on its own.
       let attention = null;
-      if (order.status === 'cancelled') {
-        const open = rows.filter((r) => !r.cancelled_at && statusTransitions.isActionAllowed(r, 'inventory', 'cancel'));
-        if (settings.cancellations && open.length === rows.length && rows.length) {
-          for (const r of open) if (await runAction(prisma, userId, r, 'cancel', {}, order.id)) summary.cancelled += 1;
-        } else if (rows.some((r) => !r.cancelled_at)) {
-          attention = 'cancelled';
-        }
-      }
+      if (order.status === 'cancelled' && rows.some((r) => !r.cancelled_at)) attention = 'cancelled';
       if (['refund', 'return'].includes(order.status)) attention = 'refund';
       if (attention) summary.attention += 1;
       await prisma.emailOrder.update({ where: { id: order.id }, data: { applied_status: order.status, attention } });
@@ -239,19 +233,25 @@ async function owedFromReceipts(prisma, userId, merchant, before) {
 
 // Check notices ("... has a check waiting for you for $1,478.25", check 1185):
 // the cash-out paid what it owed as a check. The sales whose receipts add up
-// to the check are marked paid to "<site> check #1185" (one Activity entry
-// with Undo), and a recent check becomes a To-Do to deposit. Sales paid to the
-// "<site> balance" before receipts stopped meaning paid are moved to the check
-// the same way as before.
+// to the check are not marked paid on their own: the To-Do asks ("Mark these
+// sales paid?", payCheck below). Sales paid to the "<site> balance" before
+// receipts stopped meaning paid are only relabelled, so they still move to
+// the check by themselves. A recent check is a To-Do to deposit once paid.
 const CHECK_TODO_DAYS = 14;
-async function applyCashoutCheck(prisma, userId, order) {
+function checkFacts(order) {
   const label = labelFor(order.merchant);
   const number = String(order.order_number || '').replace(/^CHECK\s*/i, '');
-  const checkName = `${label} check${number ? ` #${number}` : ''}`;
-  const target = Math.round(Number(order.total || 0) * 100);
   const issued = order.last_seen || order.first_seen || new Date();
-  const recent = Date.now() - issued.getTime() <= CHECK_TODO_DAYS * DAY;
-  const cutoff = new Date(issued.getTime() + DAY);
+  return {
+    label, checkName: `${label} check${number ? ` #${number}` : ''}`, issued,
+    recent: Date.now() - issued.getTime() <= CHECK_TODO_DAYS * DAY,
+    cutoff: new Date(issued.getTime() + DAY),
+  };
+}
+
+async function applyCashoutCheck(prisma, userId, order) {
+  const { label, checkName, recent, cutoff } = checkFacts(order);
+  const target = Math.round(Number(order.total || 0) * 100);
   let chosen = [];
   if (target > 0) {
     const owed = (await owedFromReceipts(prisma, userId, order.merchant, cutoff)).map((o) => ({ ...o, kind: 'owed' }));
@@ -264,13 +264,6 @@ async function applyCashoutCheck(prisma, userId, order) {
   }
   const toPay = chosen.filter((o) => o.kind === 'owed');
   const toMove = chosen.filter((o) => o.kind === 'balance').map((o) => o.sale);
-  if (toPay.length) {
-    await markSalesPaid({
-      client: prisma, userId, saleIds: toPay.map((o) => o.sale.id), source: 'email', extra: { email_order_id: order.id },
-      payoutDate: issued, payoutAmount: (toPay.reduce((t, o) => t + o.cents, 0) / 100).toFixed(2),
-      payoutAccount: checkName, payoutReference: checkName,
-    });
-  }
   if (toMove.length) {
     await prisma.$transaction((tx) => trackChange(tx, userId, {
       action: 'edit', recordType: 'sale', source: 'email', recordId: toMove[0].id, extra: { email_order_id: order.id },
@@ -279,20 +272,63 @@ async function applyCashoutCheck(prisma, userId, order) {
       for (const s of toMove) await tx.sales.update({ where: { id: s.id }, data: { payout_account: checkName, paid_reference: `${checkName}, ${s.paid_reference || 'paid to balance'}`.slice(0, 250) } });
       return null;
     }));
-  }
-  const moved = chosen.map((o) => o.sale);
-  if (moved.length) {
     await prisma.emailMatch.create({ data: {
-      user_id: userId, order_id: order.id, record_type: 'sale', record_ids: moved.map((s) => s.id).sort(), score: 100, band: 'high',
-      reasons: [{ code: 'check', text: `Pays ${moved.length} sale${moved.length === 1 ? '' : 's'} from your ${label} receipts`, points: 100 }],
+      user_id: userId, order_id: order.id, record_type: 'sale', record_ids: toMove.map((s) => s.id).sort(), score: 100, band: 'high',
+      reasons: [{ code: 'check', text: `Paid out ${toMove.length} sale${toMove.length === 1 ? '' : 's'} from your ${label} balance`, points: 100 }],
       state: 'linked', auto: true, decided_at: new Date(),
+    } });
+  }
+  if (toPay.length) {
+    // The sales to mark paid, kept as a suggestion for the To-Do.
+    await prisma.emailMatch.create({ data: {
+      user_id: userId, order_id: order.id, record_type: 'sale', record_ids: toPay.map((o) => o.sale.id).sort(), score: 100, band: 'high',
+      reasons: [{ code: 'check', text: `Pays ${toPay.length} sale${toPay.length === 1 ? '' : 's'} from your ${label} receipts`, points: 100 }],
+      state: 'suggested', auto: true,
     } });
   }
   await prisma.emailOrder.update({
     where: { id: order.id },
-    data: { applied_status: order.status, match_state: moved.length ? 'linked' : 'unmatched', attention: recent ? 'deposit_check' : null },
+    data: {
+      applied_status: order.status,
+      match_state: toMove.length && !toPay.length ? 'linked' : 'unmatched',
+      attention: toPay.length ? 'check_paid' : recent ? 'deposit_check' : null,
+    },
   });
-  return { moved: moved.length };
+  return { moved: toMove.length, toPay: toPay.length };
+}
+
+// The To-Do's "Mark paid" on a check: the suggested sales, if every one is
+// still waiting for this check's money, are marked paid to "<site> check #N"
+// (one Activity entry with Undo). Then the check is a To-Do to deposit.
+async function payCheck(prisma, userId, orderId) {
+  const order = await prisma.emailOrder.findFirst({ where: { id: orderId, user_id: userId, type: 'check' } });
+  if (!order) throw Object.assign(new Error('Check not found.'), { status: 404 });
+  const match = await prisma.emailMatch.findFirst({ where: { user_id: userId, order_id: order.id, state: 'suggested', record_type: 'sale' }, orderBy: { created_at: 'desc' } });
+  if (order.attention !== 'check_paid' || !match) throw Object.assign(new Error('This check has nothing left to mark paid.'), { status: 409 });
+  const { checkName, recent, cutoff } = checkFacts(order);
+  const owed = new Map((await owedFromReceipts(prisma, userId, order.merchant, cutoff)).map((o) => [o.sale.id, o]));
+  const paying = match.record_ids.map((id) => owed.get(id));
+  if (paying.some((o) => !o)) {
+    throw Object.assign(new Error('Some of these sales changed since the check came in (paid or moved). Mark them paid from the sale instead.'), { status: 409 });
+  }
+  const { activity } = await markSalesPaid({
+    client: prisma, userId, saleIds: match.record_ids, source: 'web', extra: { email_order_id: order.id },
+    payoutDate: order.last_seen || order.first_seen || new Date(), payoutAmount: (paying.reduce((t, o) => t + o.cents, 0) / 100).toFixed(2),
+    payoutAccount: checkName, payoutReference: checkName,
+  });
+  await prisma.emailMatch.update({ where: { id: match.id }, data: { state: 'linked', decided_at: new Date() } });
+  await prisma.emailOrder.update({ where: { id: order.id }, data: { match_state: 'linked', attention: recent ? 'deposit_check' : null } });
+  return { paid: match.record_ids.length, activity_id: activity?.id || null };
+}
+
+// "Not this" on a check's To-Do: drop the suggestion; a recent check still
+// asks to be deposited.
+async function declineCheck(prisma, userId, orderId) {
+  const order = await prisma.emailOrder.findFirst({ where: { id: orderId, user_id: userId, type: 'check' } });
+  if (!order) throw Object.assign(new Error('Check not found.'), { status: 404 });
+  await prisma.emailMatch.updateMany({ where: { user_id: userId, order_id: order.id, state: 'suggested' }, data: { state: 'rejected', decided_at: new Date() } });
+  await prisma.emailOrder.update({ where: { id: order.id }, data: { attention: checkFacts(order).recent ? 'deposit_check' : null } });
+  return { declined: true };
 }
 
 async function applyCashoutChecks(prisma, userId, settings) {
@@ -396,20 +432,6 @@ async function createPurchasesFromOrder(prisma, userId, order, { auto = false } 
   }, { timeout: 30000, maxWait: 10000 });
 }
 
-// Automatic purchases wait a day after the first email, so a purchase the user
-// enters themselves gets matched instead of copied.
-async function createMissingPurchases(prisma, userId) {
-  const orders = await prisma.emailOrder.findMany({
-    // Only orders sorted as resale (or kept by the user): personal ones and
-    // ones still to ask about are never added on their own.
-    where: { user_id: userId, type: 'purchase', match_state: 'unmatched', leaning: { in: ['resale', 'kept'] }, status: { notIn: ['cancelled', 'refund', 'return'] }, total: { not: null }, first_seen: { lte: new Date(Date.now() - DAY) } },
-    orderBy: { first_seen: 'asc' },
-    take: 50,
-  });
-  let created = 0;
-  for (const order of orders) if (await createPurchasesFromOrder(prisma, userId, order, { auto: true })) created += 1;
-  return created;
-}
 
 // A purchase made from an email before its items could be read is named
 // "GameStop order 1101…". Once the order's emails name the items (a later
@@ -445,4 +467,4 @@ async function namePlaceholderPurchases(prisma, userId) {
   return named;
 }
 
-module.exports = { unappliedOrderIds, namePlaceholderPurchases, applyOrderUpdates, applyCashoutReceipt, applyCashoutReceipts, applyCashoutChecks, salesForAmount, createPurchasesFromOrder, createMissingPurchases, RETURN_DAYS };
+module.exports = { unappliedOrderIds, namePlaceholderPurchases, applyOrderUpdates, applyCashoutReceipt, applyCashoutReceipts, applyCashoutChecks, salesForAmount, createPurchasesFromOrder, payCheck, declineCheck, RETURN_DAYS };

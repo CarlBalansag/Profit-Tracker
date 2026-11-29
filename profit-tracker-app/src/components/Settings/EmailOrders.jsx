@@ -20,6 +20,7 @@ const ATTENTION = {
   cancelled: 'The store cancelled this order. Cancel the purchase too, or change its quantity.',
   refund: 'This order was refunded or returned. Record the refund on the purchase.',
   deposit_check: 'Print this check and deposit it, then mark it done.',
+  check_paid: 'This check pays sales waiting on their receipts. Mark them paid from your To-Do.',
 };
 const usd = (v) => (v == null ? null : Number(v).toLocaleString(undefined, { style: 'currency', currency: 'USD' }));
 const day = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '');
@@ -146,6 +147,7 @@ export function EmailOrders({ found, openTab }) {
               <span>{label}<span className="block text-xs text-gray-500">{hint}</span></span>
             </label>
           ))}
+          <p className="mt-1 text-xs text-gray-500">New purchases, expenses, cancellations and cash-out check payments are never made on their own: each one asks on your To-Do.</p>
         </div>
       </details>
       {automation && <OrderSorting automation={automation} save={saveAutomation} />}

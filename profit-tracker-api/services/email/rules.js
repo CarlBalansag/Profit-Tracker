@@ -74,9 +74,9 @@ async function createExpenseFromOrder(prisma, userId, order, rule = null, { auto
 }
 
 // After matching: unmatched receipts from stores with a rule. "ignore" rules
-// set the order aside; "create_expense" rules make the expense when the user
-// allows automatic expenses.
-async function applyRules(prisma, userId, { createExpenses }) {
+// set the order aside. "create_expense" receipts wait on the To-Do ("Add as
+// an expense?"): nothing that adds money is made on its own.
+async function applyRules(prisma, userId) {
   const rules = await prisma.emailMerchantRule.findMany({ where: { user_id: userId } });
   if (!rules.length) return { created: 0, ignored: 0 };
   const byMerchant = new Map(rules.map((r) => [r.merchant, r]));
@@ -94,8 +94,6 @@ async function applyRules(prisma, userId, { createExpenses }) {
     if (rule.action === 'ignore') {
       await prisma.emailOrder.update({ where: { id: order.id }, data: { match_state: 'dismissed' } });
       ignored += 1;
-    } else if (rule.auto && createExpenses && order.type === 'receipt') {
-      if (await createExpenseFromOrder(prisma, userId, order, rule, { auto: true })) created += 1;
     }
   }
   return { created, ignored };

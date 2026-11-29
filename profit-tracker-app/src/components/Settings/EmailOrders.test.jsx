@@ -107,13 +107,16 @@ describe('EmailOrders', () => {
     await waitFor(() => expect(r.handled.mutateAsync).toHaveBeenCalledWith('o2'));
   });
 
-  it('shows every automatic action with its current setting', () => {
+  it('shows every automatic action with its current setting, and none that adds money', () => {
     render(<EmailOrders found={1} />);
-    for (const label of [/Update purchases from shipping emails/, /Fill in return-by dates/, /Add likely resale orders as purchases/, /Cancel purchases the store cancelled/]) {
+    for (const label of [/Update purchases from shipping emails/, /Fill in return-by dates/, /Cash-out receipts and checks/]) {
       expect(screen.getByLabelText(label)).toBeInTheDocument();
     }
-    fireEvent.click(screen.getByLabelText(/Add likely resale orders as purchases/));
-    expect(m.automation.mutate).toHaveBeenCalledWith({ createPurchases: true });
+    expect(screen.queryByLabelText(/Add likely resale orders as purchases/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Cancel purchases the store cancelled/)).not.toBeInTheDocument();
+    expect(screen.getByText(/never made on their own: each one asks on your To-Do/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(/Fill in return-by dates/));
+    expect(m.automation.mutate).toHaveBeenCalledWith({ returnReminders: expect.any(Boolean) });
   });
 
   it('saves a PDF invoice from a linked order as the receipt', async () => {

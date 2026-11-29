@@ -348,9 +348,10 @@ describe('email connections on Postgres', () => {
     mail.INBOX.messages.push({ uid: nextUid++, from: 'support@pirateship.com', subject: 'Your Pirate Ship receipt', date: new Date('2026-03-03'), messageId: '<ps1@pirateship.com>',
       raw: mimeWithPdf({ from: 'support@pirateship.com', subject: 'Your Pirate Ship receipt', html: '<p>Your receipt is attached.</p>', pdf, id: '<ps1@pirateship.com>' }) });
     await prisma.emailMerchantRule.create({ data: { user_id: user.id, merchant: 'pirateship', label: 'Pirate Ship', category: 'Shipping' } });
-    await prisma.user.update({ where: { id: user.id }, data: { accounting_preferences: JSON.stringify({ emailAutomation: { createExpenses: true } }) } });
     const { body } = await send('POST', '/api/email/accounts', connectBody());
     await waitIdle(body.id);
+    // Added from the To-Do (never on its own).
+    expect((await send('POST', `/api/email/orders/${(await prisma.emailOrder.findFirst()).id}/expense`)).status).toBe(201);
 
     const message = await prisma.emailMessage.findFirst({ where: { message_id: '<ps1@pirateship.com>' } });
     expect([message.status, message.kind, message.total?.toString(), message.attachment_name]).toEqual(['extracted', 'receipt', '14.37', 'invoice.pdf']);
@@ -548,20 +549,32 @@ describe('email connections on Postgres', () => {
     addMail('INBOX', 'support@points4days.com', 'POINTS4DAYS has a check waiting for you for $250.00!', recentDay, '<chk77@points4days.com>', checkText('250.00', 77));
     await sync.syncAccount(body.id, { open: fakeOpen, resolve });
     const checks = await prisma.emailOrder.findMany({ where: { type: 'check' }, include: { matches: true }, orderBy: { total: 'asc' } });
+    // Check 77 pays sales waiting on receipts: nothing is marked paid on its own; the To-Do asks.
     expect(checks.map((c) => [c.order_number, Number(c.total), c.match_state, c.attention])).toEqual([
-      ['CHECK 9', 99.99, 'linked', 'deposit_check'], ['CHECK 77', 250, 'linked', 'deposit_check'],
+      ['CHECK 9', 99.99, 'linked', 'deposit_check'], ['CHECK 77', 250, 'unmatched', 'check_paid'],
     ]);
     expect(checks[0].matches[0].record_ids).toEqual([older.id]);
     expect((await prisma.sales.findUnique({ where: { id: older.id } })).payout_account).toBe('Points4Days check #9');
-    expect(checks[1].matches[0].record_ids).toEqual([widget.id, gadget.id].sort());
+    expect(checks[1].matches.map((m) => [m.state, m.record_ids])).toEqual([['suggested', [widget.id, gadget.id].sort()]]);
+    expect((await prisma.sales.findMany({ where: { id: { in: [widget.id, gadget.id] } } })).map((s) => [s.workflow_status, s.paid_at])).toEqual([['WAITING_FOR_PAYMENT', null], ['WAITING_FOR_PAYMENT', null]]);
+    const { listTodos } = require('../services/todos.js');
+    const today = new Date().toISOString().slice(0, 10);
+    const todoFor = async (key) => (await listTodos(prisma, user.id, today)).items.find((t) => t.key === key);
+    const ask = await todoFor(`email-check_paid:${checks[1].id}`);
+    expect([ask.title, ask.group, ask.amount, ask.email_check]).toEqual(['Mark these 2 sales paid from Points4Days check #77?', 'cashout', 250, { order_id: checks[1].id }]);
+    expect(ask.detail).toMatch(/Acme Widget Pro Blue/);
+    expect(await todoFor(`email-deposit_check:${checks[1].id}`)).toBeUndefined();
+
+    // Mark paid, from the To-Do: both sales are paid to the check, then the check asks to be deposited.
+    expect((await send('POST', `/api/email/orders/${checks[1].id}/pay-check`)).body).toMatchObject({ paid: 2 });
     const cashed = await prisma.sales.findMany({ where: { id: { in: [widget.id, gadget.id] } }, orderBy: { unit_price: 'desc' } });
     expect(cashed.map((c) => [c.workflow_status, Number(c.paid_amount), c.payout_account, c.paid_reference]))
       .toEqual([['PAID', 200, 'Points4Days check #77', 'Points4Days check #77'], ['PAID', 50, 'Points4Days check #77', 'Points4Days check #77']]);
-    const { emailItems } = require('../services/todos.js');
-    const todo = emailItems({ count: 0 }, [], { attention: [checks[1]] })[0];
-    expect([todo.title, todo.group, todo.amount]).toEqual(['Deposit your Points4Days check #77', 'cashout', 250]);
+    expect(await todoFor(`email-check_paid:${checks[1].id}`)).toBeUndefined();
+    expect((await todoFor(`email-deposit_check:${checks[1].id}`)).title).toBe('Deposit your Points4Days check #77');
+    expect((await send('POST', `/api/email/orders/${checks[1].id}/pay-check`)).status).toBe(409); // never twice
     const { undoActivity } = require('../services/activityLog.js');
-    const payEntry = await prisma.activityLog.findFirst({ where: { user_id: user.id, source: 'email', record_type: 'sale', record_id: { in: [widget.id, gadget.id] }, kind: 'change' }, orderBy: { created_at: 'desc' } });
+    const payEntry = await prisma.activityLog.findFirst({ where: { user_id: user.id, record_type: 'sale', record_id: { in: [widget.id, gadget.id] }, kind: 'change', detail: { path: ['email_order_id'], equals: checks[1].id } }, orderBy: { created_at: 'desc' } });
     await undoActivity(user.id, payEntry.id);
     const unpaid = await prisma.sales.findMany({ where: { id: { in: [widget.id, gadget.id] } } });
     expect(unpaid.map((s) => [s.workflow_status, s.paid_at])).toEqual([['WAITING_FOR_PAYMENT', null], ['WAITING_FOR_PAYMENT', null]]);

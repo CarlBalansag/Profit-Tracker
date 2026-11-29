@@ -13,7 +13,7 @@ vi.mock('../../hooks/useApi', () => ({
     { key: 'product_name', label: 'Product', value: 'Amazon Echo Dot' },
     { key: 'tracking_number', label: 'Tracking #', value: null, fill: '1Z999AA10123456784' },
   ] }],
-  also: ['Marks the sale paid to your Points4Days balance, from the receipt'],
+  also: ["Moves the sale to Waiting for Payment. When Points4Days's check comes, your To-Do asks to mark it paid"],
 } : undefined, isLoading: false, isError: false }),
   useEmailOrderMutations: () => ({
     accept: { mutateAsync: mocks.accept, isPending: false },
@@ -40,7 +40,7 @@ describe('an order from email on the To-Do', () => {
     const dialog = screen.getByRole('dialog', { name: 'Link this order' });
     expect(within(dialog).getByText('1Z999AA10123456784')).toBeInTheDocument();
     expect(within(dialog).getByText('(filled in by linking)')).toBeInTheDocument();
-    expect(within(dialog).getByText(/Marks the sale paid/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Moves the sale to Waiting for Payment/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: /Cancel/ }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(mocks.accept).not.toHaveBeenCalled();

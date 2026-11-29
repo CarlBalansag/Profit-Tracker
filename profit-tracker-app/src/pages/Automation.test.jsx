@@ -53,7 +53,7 @@ describe('Automation page', () => {
     show();
     expect(mocks.calls.at(-1)).toEqual([undefined, 'email', 'open']);
     expect(screen.getByRole('heading', { name: 'Email automation' })).toBeInTheDocument();
-    expect(screen.getByText('Checked 5 min ago · 4 of 6 automations on')).toBeInTheDocument();
+    expect(screen.getByText('Checked 5 min ago · 4 of 4 automations on')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Email automation settings' })).toHaveAttribute('href', '/settings');
     expect(screen.getByRole('tab', { name: 'To check' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByText('Nothing to check')).toBeInTheDocument();

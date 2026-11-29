@@ -26,13 +26,13 @@ describe('EmailRules', () => {
     };
   });
 
-  it('lists rules, removes one, and turns automatic expenses on', () => {
+  it('lists rules and removes one; receipts ask on the To-Do instead of being added on their own', () => {
     render(<EmailRules />);
     expect(screen.getByText('Claude subscription')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Remove Claude subscription' }));
     expect(rules.remove.mutate).toHaveBeenCalledWith('r1');
-    fireEvent.click(screen.getByLabelText('Add receipts from trusted stores as expenses automatically'));
-    expect(orders.automation.mutate).toHaveBeenCalledWith({ createExpenses: true });
+    expect(screen.queryByLabelText(/expenses automatically/)).not.toBeInTheDocument();
+    expect(screen.getByText(/each new one asks on your To-Do to be added as an expense/)).toBeInTheDocument();
   });
 
   it('sets up a suggested store with what the user already uses', async () => {

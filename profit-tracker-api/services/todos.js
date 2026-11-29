@@ -294,6 +294,20 @@ function emailItems(review, accounts, extra = {}) {
       },
     });
     const page = emailOrdersLink(o.match_state || 'linked');
+    if (o.attention === 'check_paid') {
+      const label = o.merchant === 'points4days' ? 'Points4Days' : storeLabel(o.merchant);
+      const number = String(o.order_number || '').replace(/^CHECK\s*/i, '');
+      const names = records.map((r) => (r.quantity > 1 ? `${r.quantity} × ${r.name}` : r.name)).join(', ');
+      out.push(item({
+        key: `email-check_paid:${o.id}`, type: 'email_check_paid', group: 'cashout', urgency: 'soon',
+        title: `Mark ${records.length === 1 ? 'this sale' : `these ${records.length} sales`} paid from ${label} check${number ? ` #${number}` : ''}?`,
+        detail: names ? `${names} · Their receipts add up to the check.` : 'Their receipts add up to the check.',
+        amount: o.total != null ? Number(o.total) : null,
+        email_check: { order_id: o.id },
+        link: records.length === 1 ? { kind: 'transaction', inventoryId: records[0].inventory_id, saleId: records[0].id } : page,
+      }));
+      continue;
+    }
     if (o.attention === 'deposit_check') {
       const label = o.merchant === 'points4days' ? 'Points4Days' : storeLabel(o.merchant);
       const number = String(o.order_number || '').replace(/^CHECK\s*/i, '');
@@ -354,6 +368,18 @@ function emailItems(review, accounts, extra = {}) {
       link: emailOrdersLink('review'),
     }));
   }
+  // Receipts from stores the user keeps as expenses (a rule in Settings >
+  // Email): Add expense / Skip on the To-Do. Never added on their own.
+  for (const o of extra.toAddExpense || []) {
+    out.push(item({
+      key: `email-add-expense:${o.id}`, type: 'email_add_expense', group: 'bookkeeping', urgency: 'info',
+      title: `Add this ${storeLabel(o.merchant)} receipt as an expense?`,
+      detail: [o.order_number ? `Receipt ${o.order_number}` : null, 'You keep this store as an expense.'].filter(Boolean).join(' · '),
+      amount: o.total != null ? Number(o.total) : null,
+      email_order: { id: o.id, kind: 'expense' },
+      link: emailOrdersLink('unmatched'),
+    }));
+  }
   // Store orders with no matching purchase that look like resale or are
   // unclear: Add purchase / Personal right on the To-Do (last 30 days).
   for (const o of extra.toAdd || []) {
@@ -364,7 +390,7 @@ function emailItems(review, accounts, extra = {}) {
       title: `Add this ${storeLabel(o.merchant)} order as a purchase?`,
       detail: [what || (o.order_number ? `Order #${o.order_number}` : 'No items listed'), o.leaning_reason].filter(Boolean).join(' · '),
       amount: o.total != null ? Number(o.total) : null,
-      email_order: { id: o.id },
+      email_order: { id: o.id, kind: 'purchase' },
       link: emailOrdersLink('unmatched'),
     }));
   }
@@ -933,6 +959,18 @@ async function loadTodoData(prisma, userId, today) {
     for (const card of dashboard.cards) spendByCard.set(card.id, card.totalSpend);
   }
 
+  // Receipts from stores kept as expenses (a "create_expense" rule) that
+  // aren't recorded yet: each asks on the To-Do.
+  const expenseStores = prisma.emailMerchantRule
+    ? (await prisma.emailMerchantRule.findMany({ where: { user_id: userId, action: 'create_expense' }, select: { merchant: true } })).map((r) => r.merchant)
+    : [];
+  const emailToAddExpense = expenseStores.length ? await prisma.emailOrder.findMany({
+    where: { user_id: userId, type: 'receipt', match_state: 'unmatched', merchant: { in: expenseStores }, total: { gt: 0 }, status: { notIn: ['cancelled', 'refund', 'return'] },
+      OR: [{ leaning: null }, { leaning: { not: 'declined' } }], first_seen: { gte: new Date(Date.now() - 30 * 86400000) } },
+    orderBy: { first_seen: 'desc' }, take: 15,
+    select: { id: true, merchant: true, order_number: true, total: true },
+  }) : [];
+
   // What each order the user has to act on is linked to; ones already dealt
   // with (purchase cancelled, refund recorded) are left out.
   const details = await attentionDetails(prisma, userId, emailAttention || []);
@@ -942,7 +980,7 @@ async function loadTodoData(prisma, userId, today) {
 
   return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard,
     emailReview: { count: emailReviewCount || 0, newestId: emailReviewOrders?.[0]?.id || null, orders: await reviewOrders(prisma, userId, emailReviewOrders || []) }, emailAccounts: emailAccounts || [],
-    emailExtra: { attention, taxForms: emailTaxForms || [], toAdd: emailToAdd || [] } };
+    emailExtra: { attention, taxForms: emailTaxForms || [], toAdd: emailToAdd || [], toAddExpense: emailToAddExpense } };
 }
 
 async function listTodos(prisma, userId, today) {
