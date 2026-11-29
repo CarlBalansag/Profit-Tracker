@@ -1076,9 +1076,11 @@ const Transactions = () => {
           >
             {/* Top row: type badge + product + expand */}
             <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
+              {/* Names wrap to two lines so the end (often the color, as in
+                  "Fire TV Stick - White") still shows on a small phone. */}
+              <div className="flex items-start gap-2 min-w-0">
                 <TypePill row={row} />
-                <p className="text-sm font-semibold text-gray-100 truncate">{row.product}</p>
+                <p className="text-sm font-semibold text-gray-100 line-clamp-2 leading-snug" title={row.product}>{row.product}</p>
                 {row.restoredUnits > 0 ? <BackInStockBadge units={row.restoredUnits} /> : null}
                 <ProductNoteButton productName={row.product} />
               </div>
