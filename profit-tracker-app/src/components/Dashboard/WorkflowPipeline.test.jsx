@@ -29,7 +29,7 @@ describe('WorkflowPipeline', () => {
     expect(steps.map((b) => b.textContent)).toEqual([
       expect.stringContaining('Sold — Waiting to Ship'),
       expect.stringContaining('Outbound'),
-      expect.stringContaining('Paid'),
+      expect.stringContaining('Completed'),
     ]);
     // Screen readers get the final numbers.
     expect(within(steps[0]).getByText('3', { selector: '.sr-only' })).toBeInTheDocument();
@@ -40,7 +40,7 @@ describe('WorkflowPipeline', () => {
   it('leaves out steps at 0 when asked', () => {
     render(<WorkflowPipeline pipeline={pipeline} hideEmpty />);
     expect(screen.queryByRole('button', { name: /^Outbound/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Paid/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Completed/ })).toBeInTheDocument();
   });
 
   it('lists a step\'s items when clicked, and closes on a second click', async () => {
@@ -63,10 +63,16 @@ describe('WorkflowPipeline', () => {
 
   it('says when a step lists only its newest items, and when a step is empty', () => {
     render(<WorkflowPipeline pipeline={pipeline} />);
-    fireEvent.click(screen.getByRole('button', { name: /^Paid/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Completed/ }));
     expect(screen.getByText('Newest 20 of 25')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^Outbound/ }));
     expect(screen.getByText('Nothing in this step.')).toBeInTheDocument();
+  });
+
+  it('calls the Paid step Completed, in green', () => {
+    render(<WorkflowPipeline pipeline={pipeline} />);
+    const step = screen.getByRole('button', { name: /^Completed/ });
+    expect(within(step).getByText('Completed')).toHaveStyle({ color: 'var(--dp-green-text)' });
   });
 
   it('says so when no step has anything in it', () => {

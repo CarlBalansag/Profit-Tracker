@@ -32,6 +32,12 @@ const STEP_HELP = {
   PAID: 'The payment or payout has arrived.',
 };
 
+// Paid is the end of the line here: those transactions are complete, so the
+// pipeline calls the step Completed and shows it in green.
+const DONE_STATUS = 'PAID';
+const stepLabel = (status) => (status === DONE_STATUS ? 'Completed' : displayLabel(status));
+const DONE_STYLE = { color: 'var(--dp-green-text)' };
+
 const sinceLabel = (since) => {
   if (!since) return null;
   const date = new Date(since);
@@ -146,6 +152,7 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
           ) : stages.map((stage, index) => {
             const active = openStatus === stage.status;
             const empty = stage.count === 0;
+            const doneStyle = stage.status === DONE_STATUS && !empty ? DONE_STYLE : undefined;
             return (
               // A step and the arrow before it come and go as one.
               <MotionDiv
@@ -177,15 +184,15 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
                   }`}
                 >
                   {/* Room for two lines, so a long step name never makes its card taller. */}
-                  <span className="dp-card-title line-clamp-2 min-h-[32px] text-[11px] font-medium uppercase leading-4 tracking-[0.08em] text-[var(--dp-text-label)] transition-colors duration-300">
+                  <span className="dp-card-title line-clamp-2 min-h-[32px] text-[11px] font-medium uppercase leading-4 tracking-[0.08em] text-[var(--dp-text-label)] transition-colors duration-300" style={doneStyle}>
                     {/* Phones lose the arrows between steps, so the order is numbered. */}
                     {isPhone && <span aria-hidden="true">{index + 1}. </span>}
-                    {displayLabel(stage.status)}
+                    {stepLabel(stage.status)}
                   </span>
-                  <span className={`dp-card-value mt-1.5 text-[28px] font-bold leading-none tabular-nums transition-colors duration-300 ${empty ? 'text-[var(--dp-text-label)]' : 'text-[var(--dp-text-primary)]'}`}>
+                  <span style={doneStyle} className={`dp-card-value mt-1.5 text-[28px] font-bold leading-none tabular-nums transition-colors duration-300 ${empty ? 'text-[var(--dp-text-label)]' : 'text-[var(--dp-text-primary)]'}`}>
                     <CountUp value={stage.count} pending={pending} />
                   </span>
-                  <span className={`dp-card-subtext mt-1.5 text-[13px] font-semibold tabular-nums transition-colors duration-300 ${empty ? 'text-[var(--dp-text-label)]' : 'text-[var(--dp-text-primary)] opacity-80'}`}>
+                  <span style={doneStyle} className={`dp-card-subtext mt-1.5 text-[13px] font-semibold tabular-nums transition-colors duration-300 ${empty ? 'text-[var(--dp-text-label)]' : 'text-[var(--dp-text-primary)] opacity-80'}`}>
                     <CountUp value={dollars(stage.value)} pending={pending} />
                   </span>
                 </button>
@@ -210,7 +217,7 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
             <div id={itemsId} className="rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-bg)] p-4">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <p className="text-[13px] font-semibold text-[var(--dp-text-primary)]">
-                  {displayLabel(open.status)}
+                  {stepLabel(open.status)}
                   <span className="font-normal text-[var(--dp-text-secondary)]">
                     {' '}· {open.count} {open.count === 1 ? 'unit' : 'units'} · {dollars(open.value)}
                   </span>
