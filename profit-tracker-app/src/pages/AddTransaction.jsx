@@ -4,7 +4,7 @@ import React, { useState, useEffect, useId, useRef } from 'react';
 import { toast } from 'sonner';
 import {
   Package, ShoppingCart, Truck, CreditCard, DollarSign, Plus,
-  Paperclip, X, Hash, MapPin, ChevronDown, CheckCircle2, StickyNote, AlertTriangle
+  Paperclip, X, Hash, MapPin, ChevronDown, CheckCircle2, StickyNote, AlertTriangle, Copy, Trash2
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { addDays, localToday } from '../utils/returnWindow';
@@ -25,7 +25,12 @@ const multiplierFor = (card, dollarRate, storeRate) => {
   return Math.round(((Number(dollarRate) || 0) / pointValueOf(card)) * 100) / 100;
 };
 const programOf = (card) => card?.rewards_label || 'points';
-import { MAX_RECEIPT_BYTES, RECEIPT_ACCEPT, saveInventoryWithReceipt, validateReceiptFile } from '../hooks/receiptUpload';
+import { MAX_RECEIPT_BYTES, RECEIPT_ACCEPT, saveInventoryWithReceipt, saveInventoryBatchWithReceipt, validateReceiptFile } from '../hooks/receiptUpload';
+import { lineSubtotal, splitReceipt } from '../utils/receiptSplit';
+
+const CATEGORIES = ['Electronics', 'Apparel', 'Home', 'Grocery', 'Auto', 'Sports', 'Other'];
+const newLineKey = () => `line-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+const blankLine = () => ({ key: newLineKey(), product_name: '', category: '', unit_purchase_cost: '', qty_purchased: 1 });
 
 // ── Stable module-level components (MUST be outside the component to avoid focus loss) ──
 const Field = ({ label, children, className, tip, tipName, tipAlign, tipWidth = 'w-72' }) => {
@@ -60,6 +65,57 @@ const Field = ({ label, children, className, tip, tipName, tipAlign, tipWidth = 
 
 const inputCls = (accent = 'purple') =>
   `w-full bg-white/[0.02] border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-${accent}-500/50 transition-colors`;
+
+// One more item on the same receipt (item 2 onwards). Item 1 is the form's own
+// product fields. `share` is this item's cost with its part of the receipt's
+// tax, shipping, fees and gift card.
+const ItemLine = ({ number, line, share, onChange, onDuplicate, onRemove, listId }) => {
+  const set = (key) => (e) => onChange({ ...line, [key]: e.target.value });
+  const setQty = (e) => {
+    const v = e.target.value;
+    if (v === '' || /^\d+$/.test(v)) onChange({ ...line, qty_purchased: v === '' ? '' : parseInt(v, 10) });
+  };
+  return (
+    <div className="rounded-lg border border-white/10 bg-white/[0.015] p-3 space-y-3" data-testid="receipt-item">
+      <div className="flex items-center gap-1">
+        <p className="text-xs font-semibold text-gray-300">Item {number}</p>
+        <span className="ml-auto pr-1 text-[11px] text-gray-500 tabular-nums">{share != null ? `$${formatMoney(share)} with tax` : ''}</span>
+        {/* 16px apart so their touch hit zones (index.css) don't overlap. */}
+        <div className="flex items-center gap-4">
+          <button type="button" onClick={onDuplicate} aria-label={`Duplicate item ${number}`} className="p-1.5 rounded-md text-gray-400 hover:text-white hover:bg-white/5">
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+          <button type="button" onClick={onRemove} aria-label={`Remove item ${number}`} className="p-1.5 rounded-md text-gray-400 hover:text-red-400 hover:bg-white/5">
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+      <Field label="Product Name *">
+        <input value={line.product_name} onChange={set('product_name')} list={listId} required autoComplete="off"
+          className={inputCls('purple')} placeholder="e.g. the same item in another color" />
+      </Field>
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        <Field label="Unit Price *">
+          <div className="relative">
+            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+            <input type="number" inputMode="decimal" step="0.01" min="0" required value={line.unit_purchase_cost} onChange={set('unit_purchase_cost')}
+              className={`${inputCls('blue')} pl-7`} placeholder="0.00" />
+          </div>
+        </Field>
+        <Field label="Quantity">
+          <input type="number" inputMode="numeric" min="1" step="1" required value={line.qty_purchased} onChange={setQty}
+            className={`${inputCls('blue')} text-center`} />
+        </Field>
+        <Field label="Category" className="col-span-2 sm:col-span-1">
+          <select value={line.category} onChange={set('category')} className={`${inputCls('purple')} appearance-none`}>
+            <option value="">Select category...</option>
+            {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </Field>
+      </div>
+    </div>
+  );
+};
 
 const AddTransaction = () => {
   const [showExtra, setShowExtra] = useState(false);
@@ -114,6 +170,8 @@ const AddTransaction = () => {
     sale_date: '',
     qty_sold: 1,
     note: '',
+    // Items 2+ on the same receipt (item 1 is the fields above).
+    extra_items: [],
   };
 
   const loadDraft = () => {
@@ -145,6 +203,9 @@ const AddTransaction = () => {
   const invalidate = useInvalidate();
   const [attachedFiles, setAttachedFiles] = useState([]);
   const [pendingReceiptInventoryId, setPendingReceiptInventoryId] = useState(null);
+  // Several items: the saved purchases still waiting for the receipt (a retry
+  // attaches it without saving the items again).
+  const [pendingReceiptIds, setPendingReceiptIds] = useState(null);
   const [addingBuyer, setAddingBuyer] = useState(false);
   const [newBuyerName, setNewBuyerName] = useState('');
   const [savingBuyer, setSavingBuyer] = useState(false);
@@ -272,6 +333,27 @@ const AddTransaction = () => {
     }
   };
 
+  // ── Several items on one receipt ────────────────────────────────────────────
+  const extraItems = formData.extra_items || [];
+  const multi = extraItems.length > 0;
+  const setExtraItems = (update) => setFormData(prev => ({ ...prev, extra_items: update(prev.extra_items || []) }));
+  const firstLine = () => ({ key: 'item-1', product_name: formData.product_name, category: formData.category,
+    unit_purchase_cost: formData.unit_purchase_cost, qty_purchased: formData.qty_purchased });
+  const addLine = () => setExtraItems(items => [...items, blankLine()]);
+  // Same item in another color: copy everything, then change the name.
+  const duplicateLine = (line) => setExtraItems(items => {
+    const copy = { ...line, key: newLineKey() };
+    const at = items.findIndex(i => i.key === line.key);
+    return at < 0 ? [copy, ...items] : [...items.slice(0, at + 1), copy, ...items.slice(at + 1)];
+  });
+  const updateLine = (line) => setExtraItems(items => items.map(i => (i.key === line.key ? line : i)));
+  const removeLine = (key) => setExtraItems(items => items.filter(i => i.key !== key));
+  // A pending receipt retry belongs to the several items already saved;
+  // going back to one item drops it.
+  useEffect(() => {
+    if (!multi) setPendingReceiptIds(null);
+  }, [multi]);
+
   const handleFileChange = (e) => {
     const files = Array.from(e.target.files || []);
     e.target.value = '';
@@ -289,8 +371,70 @@ const AddTransaction = () => {
     setAttachedFiles(prev => prev.filter((_, i) => i !== idx));
   };
 
+  // Every item on the receipt as its own purchase, with its share of the
+  // receipt's tax, shipping, fees, gift card and cashback.
+  const receiptLines = () => splitReceipt([firstLine(), ...extraItems], formData, Number(cashbackAmount.toFixed(2)));
+
+  const submitBatch = () => {
+    const shared = {
+      vendor_id: formData.vendor_id,
+      account_id: validAccountId(platforms, formData.vendor_id, formData.account_id),
+      payment_method_id: formData.payment_method_id,
+      purchase_date: formData.purchase_date,
+      return_by_date: addDays(formData.purchase_date, formData.return_window_days),
+      order_number: formData.order_number,
+      tracking_number: formData.tracking_number,
+      tax_exempt: formData.tax_exempt,
+      status: formData.status,
+      cashback_rate: Number(cashbackRate.toFixed(6)),
+    };
+    const items = receiptLines().map(line => ({
+      ...shared,
+      product_name: line.product_name.trim(),
+      category: line.category,
+      unit_purchase_cost: line.unit_purchase_cost,
+      qty_purchased: parseInt(line.qty_purchased, 10) || 1,
+      sales_tax: line.sales_tax,
+      shipping_cost_inbound: line.shipping_cost_inbound,
+      fees: line.fees,
+      gift_card_amount: line.gift_card_amount,
+      gift_card_cost: line.gift_card_cost,
+      cashback_earned: line.cashback_earned,
+    }));
+    const submitPromise = (async () => {
+      try {
+        return await saveInventoryBatchWithReceipt({ apiFetch, items, pendingIds: pendingReceiptIds, receipt: attachedFiles[0] || null });
+      } catch (err) {
+        if (err.transactionSaved) {
+          setPendingReceiptIds(err.pendingIds);
+          throw new Error(`The items were saved, but the receipt was not attached to all of them. ${err.message}`);
+        }
+        throw err;
+      }
+    })();
+    const toastId = toast.loading(pendingReceiptIds ? 'Attaching receipt...' : `Saving ${items.length} items...`);
+    submitPromise.then(({ attachedReceipt, activityId }) => {
+      localStorage.removeItem(DRAFT_KEY);
+      setPendingReceiptIds(null);
+      setAttachedFiles([]);
+      // The product note belongs to item 1's name, as with one item.
+      const noteText = formData.note?.trim();
+      if (formData.product_name?.trim()) {
+        if (noteText) upsertNote.mutate({ note: noteText });
+        else if (noteData?.note) removeNote.mutate();
+      }
+      invalidate.all();
+      setTimeout(() => navigate('/transactions'), 800);
+      toastWithUndo(
+        `${items.length} items added${attachedReceipt ? ' with the receipt' : ''}`,
+        activityId, invalidate.all, { id: toastId },
+      );
+    }, (err) => toast.error(`Failed: ${err.message}`, { id: toastId }));
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (multi) return submitBatch();
     const submitPromise = (async () => {
       const receipt = attachedFiles[0] || null;
       try {
@@ -298,6 +442,7 @@ const AddTransaction = () => {
           apiFetch,
           formData: {
             ...formData,
+            extra_items: undefined,
             account_id: validAccountId(platforms, formData.vendor_id, formData.account_id),
             return_by_date: addDays(formData.purchase_date, formData.return_window_days),
             cashback_rate: Number(cashbackRate.toFixed(6)),
@@ -341,7 +486,10 @@ const AddTransaction = () => {
     }, (err) => toast.error(`Failed: ${err.message}`, { id: toastId }));
   };
 
-  const subtotal = (parseFloat(formData.unit_purchase_cost) || 0) * (parseInt(formData.qty_purchased) || 0);
+  // With several items, the subtotal is the whole receipt's.
+  const subtotal = multi
+    ? [firstLine(), ...extraItems].reduce((total, line) => total + lineSubtotal(line), 0)
+    : (parseFloat(formData.unit_purchase_cost) || 0) * (parseInt(formData.qty_purchased) || 0);
   const totalCost = subtotal
     + (parseFloat(formData.sales_tax) || 0)
     + (parseFloat(formData.shipping_cost_inbound) || 0)
@@ -380,7 +528,9 @@ const AddTransaction = () => {
   };
 
   const categoryRateMatch = getCategoryRate(selectedCard, selectedVendor?.name);
-  const cashbackBase = batchCost(formData);
+  const cashbackBase = multi
+    ? batchCost({ ...formData, unit_purchase_cost: subtotal, qty_purchased: 1 })
+    : batchCost(formData);
   const suggestedCashbackRate = effectiveCashbackRate({ payment_method: selectedCard, vendor: selectedVendor });
   const enteredCashbackRate = Number(formData.cashback_rate);
   const enteredCashbackAmount = Number(formData.cashback_earned);
@@ -591,8 +741,13 @@ const AddTransaction = () => {
             <div className="card p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <Package className="w-4 h-4 text-purple-400" />
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-purple-400">Product Information</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-purple-400">{multi ? 'Items on this receipt' : 'Product Information'}</h3>
               </div>
+              {multi && (
+                <p className="text-[11px] text-gray-500 -mt-2">
+                  Each item is saved as its own purchase. Tax, shipping, fees and gift card below are for the whole receipt and are split by price.
+                </p>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="sm:col-span-2">
                   <Field label="Product Name *">
@@ -644,15 +799,61 @@ const AddTransaction = () => {
                 <Field label="Category">
                   <select name="category" value={formData.category} onChange={handleChange} className={`${inputCls('purple')} appearance-none`}>
                     <option value="">Select category...</option>
-                    <option value="Electronics">Electronics</option>
-                    <option value="Apparel">Apparel</option>
-                    <option value="Home">Home</option>
-                    <option value="Grocery">Grocery</option>
-                    <option value="Auto">Auto</option>
-                    <option value="Sports">Sports</option>
-                    <option value="Other">Other</option>
+                    {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
                   </select>
                 </Field>
+                {multi && (
+                  // Item 1's price and quantity move up here; Purchase Details
+                  // below is then only what the whole receipt shares.
+                  <div className="grid grid-cols-2 gap-4">
+                    <Field label="Unit Price *">
+                      <div className="relative">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+                        <input type="number" inputMode="decimal" step="0.01" min="0" required name="unit_purchase_cost"
+                          value={formData.unit_purchase_cost} onChange={handleChange} className={`${inputCls('blue')} pl-7`} placeholder="0.00" />
+                      </div>
+                    </Field>
+                    <Field label="Quantity">
+                      <input type="number" inputMode="numeric" min="1" step="1" required value={formData.qty_purchased} onChange={handleQtyInput}
+                        className={`${inputCls('blue')} text-center`} />
+                    </Field>
+                  </div>
+                )}
+              </div>
+
+              {multi && (() => {
+                const shares = receiptLines().map(l => l.line_cost);
+                return (
+                  <>
+                    <div className="flex items-center gap-1 -mt-1">
+                      <p className="text-[11px] text-gray-500">Item 1</p>
+                      <span className="ml-auto pr-1 text-[11px] text-gray-500 tabular-nums">${formatMoney(shares[0])} with tax</span>
+                      <button type="button" onClick={() => duplicateLine({ ...firstLine(), key: undefined })} aria-label="Duplicate item 1" className="p-1.5 rounded-md text-gray-400 hover:text-white hover:bg-white/5">
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <datalist id="receipt-product-names">
+                      {productNames.slice(0, 200).map(n => <option key={n} value={n} />)}
+                    </datalist>
+                    {extraItems.map((line, i) => (
+                      <ItemLine key={line.key} number={i + 2} line={line} share={shares[i + 1]} listId="receipt-product-names"
+                        onChange={updateLine} onDuplicate={() => duplicateLine(line)} onRemove={() => removeLine(line.key)} />
+                    ))}
+                  </>
+                );
+              })()}
+
+              <div className="flex flex-wrap gap-2">
+                {!multi && (
+                  <button type="button" onClick={() => duplicateLine({ ...firstLine(), key: undefined })} className="page-btn page-btn-secondary">
+                    <Copy className="w-4 h-4" />
+                    Same item, another color
+                  </button>
+                )}
+                <button type="button" onClick={addLine} className="page-btn page-btn-secondary">
+                  <Plus className="w-4 h-4" />
+                  Add another item
+                </button>
               </div>
             </div>
 
@@ -665,6 +866,7 @@ const AddTransaction = () => {
 
               {/* Row 1: Unit Price, Qty, Total, Date */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                {!multi && (<>
                 <Field label="Unit Price *">
                   {dollarInput('unit_purchase_cost', '0.00', 'blue')}
                 </Field>
@@ -690,8 +892,9 @@ const AddTransaction = () => {
                     >+</button>
                   </div>
                 </Field>
+                </>)}
 
-                <Field label="Total Price">
+                <Field label={multi ? 'Receipt subtotal' : 'Total Price'}>
                   <div className="relative">
                     <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
                     <input
@@ -709,10 +912,12 @@ const AddTransaction = () => {
                 </Field>
               </div>
 
-              <div className="phone-extra grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <Field label="Tax">{dollarInput('sales_tax', '0.00', 'blue')}</Field>
-                <Field label="Shipping Cost">{dollarInput('shipping_cost_inbound', '0.00', 'blue')}</Field>
-                <Field label="Fees">{dollarInput('fees', '0.00', 'blue')}</Field>
+              {/* With several items the receipt's tax matters for every item's
+                  cost, so it stays visible on phones too. */}
+              <div className={`${multi ? '' : 'phone-extra '}grid grid-cols-1 sm:grid-cols-3 gap-4`}>
+                <Field label={multi ? 'Tax (whole receipt)' : 'Tax'}>{dollarInput('sales_tax', '0.00', 'blue')}</Field>
+                <Field label={multi ? 'Shipping (whole receipt)' : 'Shipping Cost'}>{dollarInput('shipping_cost_inbound', '0.00', 'blue')}</Field>
+                <Field label={multi ? 'Fees (whole receipt)' : 'Fees'}>{dollarInput('fees', '0.00', 'blue')}</Field>
               </div>
 
               <div className="phone-extra grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
@@ -1006,6 +1211,10 @@ const AddTransaction = () => {
             </button>
 
             {/* ── "Has item been sold?" toggle ──────────────────── */}
+            {/* Several items on one receipt: sales are recorded later, per item. */}
+            {multi ? (
+              <p className="text-xs text-gray-500 px-1">Several items are saved without a sale. Record each sale later from Transactions.</p>
+            ) : (
             <button
               type="button"
               onClick={() => setItemSold(v => !v)}
@@ -1032,9 +1241,10 @@ const AddTransaction = () => {
                 <div className="w-4 h-4 rounded-full bg-white shadow" />
               </div>
             </button>
+            )}
 
             {/* ── Sale Details (revealed when itemSold) ───────── */}
-            {itemSold && (
+            {itemSold && !multi && (
             <div className="card p-5 space-y-4 border-green-500/20">
               <div className="flex items-center gap-2">
                 <DollarSign className="w-4 h-4 text-green-400" />
@@ -1399,7 +1609,19 @@ const AddTransaction = () => {
                         />
                       )}
 
-                      {itemSold && salePrice > 0 && (
+                      {multi && (
+                        <div className="border-t border-white/[0.06] pt-2 space-y-1.5" data-testid="receipt-split">
+                          <p className="text-[11px] uppercase tracking-wider text-gray-500">Each item with its share</p>
+                          {receiptLines().map((line, i) => (
+                            <div key={line.key || i} className="flex justify-between gap-3 text-xs">
+                              <span className="text-gray-400 min-w-0 truncate">{line.product_name || `Item ${i + 1}`}{Number(line.qty_purchased) > 1 ? ` ×${line.qty_purchased}` : ''}</span>
+                              <span className="text-gray-200 tabular-nums shrink-0">${formatMoney(line.line_cost)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {itemSold && !multi && salePrice > 0 && (
                         <>
                           <div className="border-t border-white/[0.06] pt-2 space-y-2">
                             <Row label="Sale Revenue" value={`$${formatMoney(totalSale)}`} color="text-green-400" />
@@ -1471,7 +1693,7 @@ const AddTransaction = () => {
                 className="max-md:hidden w-full flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold transition-all text-white bg-indigo-600 hover:bg-indigo-500 shadow-lg shadow-indigo-500/20"
               >
                 <Plus className="w-4 h-4" />
-                Add Transaction
+                {multi ? `Add ${extraItems.length + 1} items` : 'Add Transaction'}
               </button>
             </div>
           </div>
@@ -1485,7 +1707,7 @@ const AddTransaction = () => {
           </div>
           <button type="submit" className="page-btn page-btn-primary ml-auto">
             <Plus className="w-4 h-4" />
-            Add Transaction
+            {multi ? `Add ${extraItems.length + 1} items` : 'Add Transaction'}
           </button>
         </div>
       </form>
