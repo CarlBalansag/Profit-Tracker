@@ -440,7 +440,7 @@ function saleItems(sales, today) {
       }));
     }
 
-    if (cashout && (status === 'DELIVERED_TO_PROVIDER' || status === 'WAITING_FOR_SCAN_IN') && age >= THRESHOLDS.scanIn) {
+    if (cashout && status === 'DELIVERED_TO_PROVIDER' && age >= THRESHOLDS.scanIn) {
       items.push(item({
         key: `scan-in:${sale.id}`,
         type: 'not_scanned_in',
@@ -458,7 +458,7 @@ function saleItems(sales, today) {
     // Payout late: past the expected payout date, past this buyer's usual
     // payout time, or simply waiting a week.
     const paid = payoutStatus(sale);
-    if (paid === 'unpaid' && ['WAITING_FOR_PAYMENT', 'SCANNED_IN', 'ACCEPTED', 'HANDED_OVER'].includes(status)) {
+    if (paid === 'unpaid' && ['WAITING_FOR_PAYMENT', 'SCANNED_IN', 'HANDED_OVER'].includes(status)) {
       const payoutDate = dateStr(sale.payout_date);
       const avgDays = sale.buyer?.avg_days_to_payout;
       const saleDay = dateStr(sale.sale_date);
@@ -786,7 +786,7 @@ function buildTodos(data, today) {
 }
 
 // Statuses where the item has reached the buyer and the money is owed.
-const OWED = ['HANDED_OVER', 'SCANNED_IN', 'ACCEPTED', 'WAITING_FOR_PAYMENT'];
+const OWED = ['HANDED_OVER', 'SCANNED_IN', 'WAITING_FOR_PAYMENT'];
 
 // Every unpaid sale that's owed money, late or not, added up by who owes it:
 // "TradePost: $5,414.60 from 2 sales, oldest 14 days". Biggest first. Not a
@@ -835,7 +835,7 @@ function isHidden(state, today) {
 
 // Sale statuses that count as moving a sale along (not the first step, not
 // an exception like a return).
-const MOVED_ON = ['OUTBOUND', 'HANDED_OVER', 'DELIVERED_TO_AUTHENTICATOR', 'AUTHENTICATING', 'DELIVERED_TO_PROVIDER', 'WAITING_FOR_SCAN_IN', 'SCANNED_IN', 'ACCEPTED', 'WAITING_FOR_PAYMENT', 'PAID'];
+const MOVED_ON = ['OUTBOUND', 'HANDED_OVER', 'DELIVERED_TO_AUTHENTICATOR', 'AUTHENTICATING', 'DELIVERED_TO_PROVIDER', 'SCANNED_IN', 'WAITING_FOR_PAYMENT', 'PAID'];
 
 // What got done in the last 7 days (today included), from the records
 // themselves: payouts that came in, sales whose status moved on, and card

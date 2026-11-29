@@ -30,7 +30,7 @@ describe('status registry vocabulary', () => {
     expect(INVENTORY_RECEIVING_STATUSES).toEqual(['PRE_ORDER', 'PURCHASED', 'INBOUND', 'ON_HAND']);
     expect(SALE_STATUSES_BY_WORKFLOW.STANDARD_MARKETPLACE).toEqual(['AWAITING_SHIPMENT', 'OUTBOUND', 'WAITING_FOR_PAYMENT', 'PAID']);
     expect(SALE_STATUSES_BY_WORKFLOW.AUTH_MARKETPLACE).toEqual(['AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_AUTHENTICATOR', 'AUTHENTICATING', 'WAITING_FOR_PAYMENT', 'PAID']);
-    expect(SALE_STATUSES_BY_WORKFLOW.CASHOUT).toEqual(['AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'WAITING_FOR_SCAN_IN', 'SCANNED_IN', 'ACCEPTED', 'WAITING_FOR_PAYMENT', 'PAID']);
+    expect(SALE_STATUSES_BY_WORKFLOW.CASHOUT).toEqual(['AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'SCANNED_IN', 'WAITING_FOR_PAYMENT', 'PAID']);
     expect(SALE_STATUSES_BY_WORKFLOW.DIRECT_LOCAL).toEqual(['AWAITING_HANDOFF', 'HANDED_OVER', 'WAITING_FOR_PAYMENT', 'PAID']);
     expect(SALE_EXCEPTION_STATUSES).toEqual(['CANCELLED', 'RETURN_IN_PROGRESS', 'RETURNED', 'DISPUTED', 'AUTHENTICATION_FAILED']);
     // validation/schemas.js validates an incoming workflow_type against
@@ -133,11 +133,13 @@ describe('allowedActions for every sale workflow', () => {
     expect(names(sale('DELIVERED_TO_AUTHENTICATOR', 'AUTH_MARKETPLACE'), 'sale').slice(0, 2)).toEqual(['check_tracking', 'mark_authenticating']);
   });
 
-  it('CASHOUT offers scan-in then acceptance', () => {
-    expect(names(sale('DELIVERED_TO_PROVIDER', 'CASHOUT'), 'sale').slice(0, 2)).toEqual(['check_tracking', 'mark_waiting_for_scan_in']);
-    expect(names(sale('WAITING_FOR_SCAN_IN', 'CASHOUT'), 'sale')[0]).toBe('mark_scanned_in');
-    expect(names(sale('SCANNED_IN', 'CASHOUT'), 'sale')[0]).toBe('mark_accepted');
-    expect(names(sale('ACCEPTED', 'CASHOUT'), 'sale')[0]).toBe('mark_waiting_for_payment');
+  it('CASHOUT offers scan-in, then receipt received or paid', () => {
+    expect(names(sale('DELIVERED_TO_PROVIDER', 'CASHOUT'), 'sale').slice(0, 2)).toEqual(['check_tracking', 'mark_scanned_in']);
+    expect(names(sale('SCANNED_IN', 'CASHOUT'), 'sale').slice(0, 2)).toEqual(['mark_waiting_for_payment', 'mark_paid']);
+    expect(names(sale('WAITING_FOR_PAYMENT', 'CASHOUT'), 'sale')[0]).toBe('mark_paid');
+    // Old steps are gone: nothing moves a sale into them.
+    expect(names(sale('DELIVERED_TO_PROVIDER', 'CASHOUT'), 'sale')).not.toContain('mark_waiting_for_scan_in');
+    expect(names(sale('SCANNED_IN', 'CASHOUT'), 'sale')).not.toContain('mark_accepted');
   });
 
   it('routes an authentication failure through a return instead of restoring inventory', () => {

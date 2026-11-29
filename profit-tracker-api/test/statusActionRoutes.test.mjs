@@ -227,7 +227,7 @@ describe('POST /api/sales/:id/actions/:action', () => {
     });
     expect(res.status).toBe(200);
     expect(harness.db.sales[0]).toMatchObject({ workflow_type: 'CASHOUT', workflow_status: 'SCANNED_IN' });
-    expect(names(res.body.allowed_actions)[0]).toBe('mark_accepted');
+    expect(names(res.body.allowed_actions)[0]).toBe('mark_waiting_for_payment');
   });
 
   it('rejects a workflow type outside the vocabulary without writing the status', async () => {

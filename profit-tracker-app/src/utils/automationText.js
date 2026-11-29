@@ -13,7 +13,7 @@ export const AUTOMATION_KINDS = [
   { id: 'sorted', label: 'Set aside' },
 ];
 
-const STATUS_TITLES = { add_tracking: 'Added tracking', mark_delivered: 'Marked delivered', cancel: 'Cancelled the purchase' };
+const STATUS_TITLES = { add_tracking: 'Added tracking', mark_delivered: 'Marked delivered', cancel: 'Cancelled the purchase', receipt_received: 'Receipt received' };
 const FIELD_LABELS = { order_number: 'Order #', tracking_number: 'Tracking', carrier: 'Carrier', return_by_date: 'Return by' };
 const SERIALS = /^Serials \(([^)]*)\): (.+)$/m;
 
@@ -41,7 +41,7 @@ export function describeAutomation(entry) {
 
   if (entry.kind === 'status') {
     const tracking = d.fields?.tracking_number?.after;
-    const kind = d.action === 'cancel' ? 'details' : 'shipping';
+    const kind = d.action === 'cancel' ? 'details' : d.action === 'receipt_received' ? 'paid' : 'shipping';
     return { kind, title: STATUS_TITLES[d.action] || base.title, subject, facts: [tracking, base.change].filter(Boolean), details: [] };
   }
 

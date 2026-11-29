@@ -464,7 +464,7 @@ describe('email connections on Postgres', () => {
     router._resetLimits();
   });
 
-  it('marks cash-out sales paid from a Points4Days receipt, line by line, with Undo', async () => {
+  it('moves cash-out sales to Waiting for Payment from a Points4Days receipt, and the check pays them, with Undo', async () => {
     await prisma.activityLog.deleteMany({ where: { user_id: user.id } });
     // Synthetic receipt: two items, the first with its UPC, tracking and serials on their own rows.
     const pdf = makePdf([
@@ -485,8 +485,10 @@ describe('email connections on Postgres', () => {
       const inv = await prisma.inventory.create({ data: { user_id: user.id, product_name: name, purchase_date: new Date('2026-11-12'), unit_purchase_cost: 80, qty_purchased: quantity, qty_on_hand: 0 } });
       return prisma.sales.create({ data: { inventory_id: inv.id, platform_id: platform.id, quantity, unit_price: price, unit_price_decimal: price, sale_date: new Date('2026-11-15T12:00:00Z'), workflow_type: 'CASHOUT', workflow_status: 'WAITING_FOR_PAYMENT', ...extra } });
     };
-    const widget = await sell('Acme Widget Pro Blue', 2, 100, p4d);
-    const gadget = await sell('Gadget Max 64GB', 1, 50, p4d, { notes: 'Committed on P4D' });
+    const widget = await sell('Acme Widget Pro Blue', 2, 100, p4d, { workflow_status: 'SCANNED_IN' });
+    const gadget = await sell('Gadget Max 64GB', 1, 50, p4d, { notes: 'Committed on P4D', workflow_status: 'DELIVERED_TO_PROVIDER' });
+    // Paid to the balance by a receipt before receipts stopped meaning paid.
+    const older = await sell('Old Thing', 1, 99.99, p4d, { workflow_status: 'PAID', paid_at: new Date('2026-11-01T12:00:00Z'), paid_amount: 99.99, payout_account: 'Points4Days balance', paid_reference: 'Points4Days receipt 100' });
     const elsewhere = await sell('Acme Widget Pro Blue', 2, 100, ebay, { workflow_type: 'STANDARD_MARKETPLACE' });
 
     // Connected before Points4Days was on the list: its cursor knows older senders only.
@@ -514,29 +516,32 @@ describe('email connections on Postgres', () => {
     expect([order.type, order.status, order.match_state]).toEqual(['sale', 'payout', 'linked']);
     expect(order.matches[0].record_ids).toEqual([widget.id, gadget.id].sort());
 
-    const paid = await prisma.sales.findUnique({ where: { id: widget.id } });
-    expect([paid.workflow_status, Number(paid.paid_amount), paid.payout_account, paid.paid_reference, paid.tracking_number])
-      .toEqual(['PAID', 200, 'Points4Days balance', 'Points4Days receipt 211338', 'TBA000111222333']);
-    expect(paid.notes).toBe('Serials (Points4Days receipt 211338): SN100A, SN100B');
+    // A receipt means owed, not paid: the money comes later (here, as a check).
+    const owed = await prisma.sales.findUnique({ where: { id: widget.id } });
+    expect([owed.workflow_status, owed.paid_at, owed.paid_amount, owed.tracking_number])
+      .toEqual(['WAITING_FOR_PAYMENT', null, null, 'TBA000111222333']);
+    expect(owed.notes).toBe('Serials (Points4Days receipt 211338): SN100A, SN100B');
     const second = await prisma.sales.findUnique({ where: { id: gadget.id } });
-    expect([second.workflow_status, Number(second.paid_amount), second.notes]).toEqual(['PAID', 50, 'Committed on P4D']);
+    expect([second.workflow_status, second.paid_at, second.notes, second.delivered_at?.toISOString()])
+      .toEqual(['WAITING_FOR_PAYMENT', null, 'Committed on P4D', '2026-11-20T19:52:00.000Z']);
     expect((await prisma.sales.findUnique({ where: { id: elsewhere.id } })).workflow_status).toBe('WAITING_FOR_PAYMENT');
 
     // Applied once: another sync changes nothing.
     await sync.syncAccount(body.id, { open: fakeOpen, resolve });
     const entries = await prisma.activityLog.findMany({ where: { user_id: user.id, source: 'email', record_type: 'sale' }, orderBy: { created_at: 'asc' } });
-    expect(entries).toHaveLength(2);
+    expect(entries).toHaveLength(3); // serials/tracking, then one Receipt Received per sale
+    expect(entries.filter((e) => e.kind === 'status').map((e) => e.detail.action)).toEqual(['receipt_received', 'receipt_received']);
     // The automatic link is logged too, and the Automation page lists only email entries.
     const link = await prisma.activityLog.findFirst({ where: { user_id: user.id, record_type: 'email_link' } });
     expect([link.kind, link.source, link.detail.store, link.detail.order_number, link.detail.count]).toEqual(['event', 'email', 'Points4Days', '211338', 2]);
     const { listActivity } = require('../services/activityLog.js');
     const automatic = await listActivity(user.id, { source: 'email' });
-    expect(automatic.entries.map((e) => `${e.kind}:${e.record_type}`).sort()).toEqual(['change:sale', 'change:sale', 'event:email_link']);
+    expect(automatic.entries.map((e) => `${e.kind}:${e.record_type}`).sort()).toEqual(['change:sale', 'event:email_link', 'status:sale', 'status:sale']);
     expect(automatic.entries.every((e) => e.source === 'email')).toBe(true);
     await expect(listActivity(user.id, { source: 'robot' })).rejects.toThrow(/source/);
 
-    // The balance is paid out as a check: the two sales move to it, and a To-Do asks to deposit it.
-    // A check for an amount no sales add up to is left unmatched.
+    // The check pays the receipts that add up to it, and a To-Do asks to deposit it.
+    // A check that adds up to a sale already paid to the balance (the old way) moves that sale to it.
     const recentDay = new Date(Date.now() - 2 * 86400000).toISOString();
     const checkText = (amount, number) => `<p>POINTS4DAYS has a check waiting for you for $${amount}.</p><p>Please login and click on "MOBILE CHECKS" on the menu to view check number ${number}.</p>`;
     addMail('INBOX', 'support@points4days.com', 'POINTS4DAYS has a check waiting for you for $99.99!', recentDay, '<chk9@points4days.com>', checkText('99.99', 9));
@@ -544,23 +549,27 @@ describe('email connections on Postgres', () => {
     await sync.syncAccount(body.id, { open: fakeOpen, resolve });
     const checks = await prisma.emailOrder.findMany({ where: { type: 'check' }, include: { matches: true }, orderBy: { total: 'asc' } });
     expect(checks.map((c) => [c.order_number, Number(c.total), c.match_state, c.attention])).toEqual([
-      ['CHECK 9', 99.99, 'unmatched', 'deposit_check'], ['CHECK 77', 250, 'linked', 'deposit_check'],
+      ['CHECK 9', 99.99, 'linked', 'deposit_check'], ['CHECK 77', 250, 'linked', 'deposit_check'],
     ]);
+    expect(checks[0].matches[0].record_ids).toEqual([older.id]);
+    expect((await prisma.sales.findUnique({ where: { id: older.id } })).payout_account).toBe('Points4Days check #9');
     expect(checks[1].matches[0].record_ids).toEqual([widget.id, gadget.id].sort());
-    const cashed = await prisma.sales.findUnique({ where: { id: widget.id } });
-    expect([cashed.payout_account, cashed.paid_reference, cashed.workflow_status]).toEqual(['Points4Days check #77', 'Points4Days check #77, Points4Days receipt 211338', 'PAID']);
+    const cashed = await prisma.sales.findMany({ where: { id: { in: [widget.id, gadget.id] } }, orderBy: { unit_price: 'desc' } });
+    expect(cashed.map((c) => [c.workflow_status, Number(c.paid_amount), c.payout_account, c.paid_reference]))
+      .toEqual([['PAID', 200, 'Points4Days check #77', 'Points4Days check #77'], ['PAID', 50, 'Points4Days check #77', 'Points4Days check #77']]);
     const { emailItems } = require('../services/todos.js');
     const todo = emailItems({ count: 0 }, [], { attention: [checks[1]] })[0];
     expect([todo.title, todo.group, todo.amount]).toEqual(['Deposit your Points4Days check #77', 'cashout', 250]);
-    const checkEntry = await prisma.activityLog.findFirst({ where: { user_id: user.id, source: 'email', record_type: 'sale' }, orderBy: { created_at: 'desc' } });
     const { undoActivity } = require('../services/activityLog.js');
-    await undoActivity(user.id, checkEntry.id);
-    expect((await prisma.sales.findUnique({ where: { id: widget.id } })).payout_account).toBe('Points4Days balance');
+    const payEntry = await prisma.activityLog.findFirst({ where: { user_id: user.id, source: 'email', record_type: 'sale', record_id: { in: [widget.id, gadget.id] }, kind: 'change' }, orderBy: { created_at: 'desc' } });
+    await undoActivity(user.id, payEntry.id);
+    const unpaid = await prisma.sales.findMany({ where: { id: { in: [widget.id, gadget.id] } } });
+    expect(unpaid.map((s) => [s.workflow_status, s.paid_at])).toEqual([['WAITING_FOR_PAYMENT', null], ['WAITING_FOR_PAYMENT', null]]);
 
-    // Undo the payment: both sales wait for payment again.
-    await undoActivity(user.id, entries[1].id);
-    const undone = await prisma.sales.findMany({ where: { id: { in: [widget.id, gadget.id] } } });
-    expect(undone.map((s) => [s.workflow_status, s.paid_at])).toEqual([['WAITING_FOR_PAYMENT', null], ['WAITING_FOR_PAYMENT', null]]);
+    // Undo a Receipt Received: that sale goes back to Scanned In.
+    const widgetReceipt = entries.find((e) => e.kind === 'status' && e.record_id === widget.id);
+    await undoActivity(user.id, widgetReceipt.id);
+    expect((await prisma.sales.findUnique({ where: { id: widget.id } })).workflow_status).toBe('SCANNED_IN');
 
     await prisma.activityLog.deleteMany({ where: { user_id: user.id } });
     await prisma.sales.deleteMany({ where: { platform_id: { in: [p4d.id, ebay.id] } } });

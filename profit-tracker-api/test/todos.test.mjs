@@ -148,9 +148,9 @@ describe('cash-out items', () => {
 
   it('flags units not scanned in and cash-out payments that are late', async () => {
     addSale({ platform_id: CASHOUT, workflow_status: 'DELIVERED_TO_PROVIDER', workflow_status_changed_at: day(-6) });
-    addSale({ platform_id: CASHOUT, workflow_status: 'WAITING_FOR_SCAN_IN', workflow_status_changed_at: day(-2) });
+    addSale({ platform_id: CASHOUT, workflow_status: 'DELIVERED_TO_PROVIDER', workflow_status_changed_at: day(-2) });
     addSale({ platform_id: CASHOUT, workflow_status: 'SCANNED_IN', workflow_status_changed_at: day(-8) });
-    addSale({ platform_id: CASHOUT, workflow_status: 'ACCEPTED', workflow_status_changed_at: day(-3) });
+    addSale({ platform_id: CASHOUT, workflow_status: 'WAITING_FOR_PAYMENT', workflow_status_changed_at: day(-3) });
     const { body } = await list();
     expect(types(body.items).sort()).toEqual(['not_scanned_in', 'payout_late']);
     expect(byType(body.items, 'payout_late')[0]).toMatchObject({ group: 'cashout', title: 'Cash-out payment late' });
