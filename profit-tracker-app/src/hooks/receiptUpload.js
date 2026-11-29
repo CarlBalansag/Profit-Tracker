@@ -74,3 +74,43 @@ export async function saveInventoryWithReceipt({ apiFetch, formData, existingInv
 
   return { inventoryId, activityId, attachedReceipt: true };
 }
+
+// Several purchases from one receipt: saved together in one call (one Undo
+// removes them all), then the receipt is attached to each. If attaching fails
+// part way, the error carries the purchases still without it, so a retry
+// (pendingIds) only attaches the receipt and does not save the items again.
+export async function saveInventoryBatchWithReceipt({ apiFetch, items, pendingIds = null, receipt = null }) {
+  const fileData = receipt ? await readReceiptFile(receipt) : null;
+  let ids = pendingIds;
+  let activityId = null;
+
+  if (!ids) {
+    const response = await apiFetch('/api/inventory/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ items }),
+    });
+    await requireSuccessfulResponse(response, 'Could not save transaction');
+    const saved = await response.json();
+    ids = (saved.items || []).map((item) => item.id);
+    activityId = saved.activity_id ?? null;
+    if (ids.length === 0) throw new Error('Transaction was saved without inventory IDs.');
+  }
+
+  if (!receipt) {
+    if (pendingIds) throw new Error('Select a receipt to finish attaching it to the saved items.');
+    return { inventoryIds: ids, activityId, attachedReceipt: false };
+  }
+
+  for (let i = 0; i < ids.length; i += 1) {
+    try {
+      await attachInventoryReceipt(apiFetch, ids[i], fileData, receipt.name);
+    } catch (error) {
+      error.pendingIds = ids.slice(i);
+      error.transactionSaved = true;
+      throw error;
+    }
+  }
+  return { inventoryIds: ids, activityId, attachedReceipt: true };
+}
