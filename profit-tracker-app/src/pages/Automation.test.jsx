@@ -21,173 +21,167 @@ const setQuery = (over) => {
 };
 const show = () => render(<MemoryRouter><Automation /></MemoryRouter>);
 
+const questRecord = {
+  purchase: { id: 'inv1', product_name: 'Meta Quest 3S 128GB', category: 'Electronics', store: 'Best Buy', unit_purchase_cost: 249.99, qty_purchased: 1, sales_tax: 21.87, shipping_cost_inbound: 0, fees: 0, purchase_date: '2026-11-18T12:00:00Z', return_by_date: null, receiving_status: 'ON_HAND', order_number: 'BBY01-1', tracking_number: null },
+  sale: { id: 's1', platform: 'Points4Days', unit_price: 270, quantity: 1, commission_fee: 0, sale_shipping: 0, sale_date: '2026-11-20T12:00:00Z', workflow_status: 'WAITING_FOR_PAYMENT', tracking_number: '1Z999', paid_at: null, paid_amount: null, payout_account: null, paid_reference: null, notes: null },
+};
+const p4dSource = { store: 'Points4Days', order_number: '218246', store_url: null,
+  email: { subject: 'Enclosed is your RECEIPT - ID 218246', sent_at: now, kind: 'payout', url: 'https://mail.google.com/mail/#search/p4d' },
+  emails: [{ subject: 'Enclosed is your RECEIPT - ID 218246', sent_at: now, kind: 'payout', url: 'https://mail.google.com/mail/#search/p4d' }] };
+
+const receipt = { id: 'r1', kind: 'status', record_type: 'sale', record_id: 's1', source: 'email', undo_state: 'available', review_state: null, created_at: now,
+  record: questRecord, email_source: p4dSource,
+  detail: { action: 'receipt_received', from: 'SCANNED_IN', to: 'WAITING_FOR_PAYMENT', product_name: 'Meta Quest 3S 128GB', fields: {} } };
 const paid = { id: 'p1', kind: 'change', record_type: 'sale', source: 'email', undo_state: 'available', review_state: null, created_at: now, detail: {
   action: 'edit', product_name: 'Samsung SSD 990 EVO Plus 1TB',
-  rows: [{ model: 'sales', op: 'update', fields: { paid_amount: { before: null, after: '483' }, payout_account: { before: null, after: 'Points4Days balance' }, paid_reference: { before: null, after: 'Points4Days receipt 211338' }, workflow_status: { before: 'WAITING_FOR_PAYMENT', after: 'PAID' } } }],
+  rows: [{ model: 'sales', op: 'update', id: 's2', fields: { paid_amount: { before: null, after: '483' }, payout_account: { before: null, after: 'Points4Days check #77' }, workflow_status: { before: 'WAITING_FOR_PAYMENT', after: 'PAID' } } }],
 } };
-const details = { id: 'd1', kind: 'change', record_type: 'sale', source: 'email', undo_state: 'available', review_state: null, created_at: now, detail: {
-  action: 'edit', product_name: 'Samsung SSD 990 EVO Plus 1TB',
-  rows: [{ model: 'sales', op: 'update', fields: { notes: { before: null, after: 'Serials (Points4Days receipt 211338): S7U5A, S7U5B, S7U5C' }, tracking_number: { before: null, after: 'TBA336613941521' } } }],
-} };
+const details = { id: 'd1', kind: 'change', record_type: 'sale', record_id: 's1', source: 'email', undo_state: 'available', review_state: null, created_at: now, record: questRecord,
+  detail: { action: 'edit', product_name: 'Meta Quest 3S 128GB', rows: [{ model: 'sales', op: 'update', id: 's1', fields: { tracking_number: { before: null, after: '1Z999' } } }] } };
 const link = { id: 'l1', kind: 'event', record_type: 'email_link', source: 'email', undo_state: 'not_undoable', review_state: null, created_at: now,
   detail: { action: 'link', product_name: 'Macbook Neo', store: 'Apple', order_number: 'W1658026658', order_type: 'purchase', linked_to: 'purchase', count: 1 } };
 const tracking = { id: 't1', kind: 'status', record_type: 'purchase', source: 'email', undo_state: 'available', review_state: null, created_at: now,
   detail: { action: 'add_tracking', from: 'PURCHASED', to: 'INBOUND', product_name: 'Macbook Neo', fields: { tracking_number: { before: null, after: '1ZR448W91314993158' } } } };
-const sorted = { id: 's1', kind: 'event', record_type: 'email_sort', record_id: 'o9', source: 'email', undo_state: 'not_undoable', review_state: null, created_at: now,
+const sorted = { id: 'x1', kind: 'event', record_type: 'email_sort', record_id: 'o9', source: 'email', undo_state: 'not_undoable', review_state: null, created_at: now,
   detail: { action: 'personal', product_name: 'Amazon order 113-1', reason: 'Ships to SACRAMENTO, CA', total: '24.99', items: ['Pet Supplies'] } };
 
 beforeEach(() => { mocks.calls = []; mocks.toConfirm = 0; setQuery({ data: page([]) }); });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe('Automation page', () => {
-  it('opens on To confirm, says what runs on its own, and explains itself when empty', () => {
+  it('opens on To check, says in one line whether email is read, and explains itself when empty', () => {
     show();
     expect(mocks.calls.at(-1)).toEqual([undefined, 'email', 'open']);
     expect(screen.getByRole('heading', { name: 'Email automation' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'To confirm' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByText('Nothing to confirm')).toBeInTheDocument();
-    const running = screen.getByRole('region', { name: /Runs on its own/ });
-    expect(within(running).getByText('Mark cash-out sales paid from receipts').nextSibling).toHaveTextContent('On');
-    expect(within(running).getByText('Add likely resale orders as purchases').nextSibling).toHaveTextContent('Off');
-    expect(within(running).getByText('Email checked 5 min ago')).toBeInTheDocument();
+    expect(screen.getByText('Checked 5 min ago · 4 of 6 automations on')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Email automation settings' })).toHaveAttribute('href', '/settings');
+    expect(screen.getByRole('tab', { name: 'To check' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('Nothing to check')).toBeInTheDocument();
+    // No layout switch or kind filter any more.
+    expect(screen.queryByRole('tablist', { name: 'Layout' })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Completed' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Done' }));
     expect(mocks.calls.at(-1)).toEqual([undefined, 'email', 'done']);
-    expect(screen.getByText('Nothing completed yet')).toBeInTheDocument();
+    expect(screen.getByText('Nothing done yet')).toBeInTheDocument();
   });
 
-  it('says each change in plain words, filters by kind, and confirms one or all shown', async () => {
+  it('lists each change under its item, and checks off one or all', async () => {
     mocks.toConfirm = 4;
     mocks.confirm.mockResolvedValue({ confirmed: 1 });
-    setQuery({ data: page([paid, details, link, tracking]) });
+    setQuery({ data: page([receipt, paid, link, tracking]) });
     show();
-    expect(screen.getByRole('tab', { name: /To confirm/ })).toHaveTextContent('4');
+    expect(screen.getByRole('tab', { name: /To check/ })).toHaveTextContent('4');
+    expect(screen.getByText('Meta Quest 3S 128GB')).toBeInTheDocument();
+    expect(screen.getByText('Receipt received')).toBeInTheDocument();
+    expect(screen.getByText(/Points4Days receipt 218246/)).toBeInTheDocument();
     expect(screen.getByText('Marked paid')).toBeInTheDocument();
     expect(screen.getByText('$483.00')).toBeInTheDocument();
-    expect(screen.getByText('To Points4Days balance')).toBeInTheDocument();
-    expect(screen.getByText('3 serials')).toBeInTheDocument();
     expect(screen.getByText('Added tracking')).toBeInTheDocument();
     expect(screen.getByText('Linked an Apple order to your purchase')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm: Marked paid, Samsung SSD 990 EVO Plus 1TB' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Looks right: Marked paid, Samsung SSD 990 EVO Plus 1TB' }));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(['p1']));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); // the check mark doesn't open Details
 
-    fireEvent.click(screen.getByRole('button', { name: /Payments/ }));
-    expect(screen.queryByText('Filled in details')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /^All/ }));
     mocks.confirm.mockResolvedValue({ confirmed: 4 });
-    fireEvent.click(screen.getByRole('button', { name: /Confirm all 4 shown/ }));
-    await waitFor(() => expect(mocks.confirm).toHaveBeenLastCalledWith(['p1', 'd1', 'l1', 't1']));
-    expect(mocks.success).toHaveBeenCalledWith("Confirmed 4. They're in Completed.");
+    fireEvent.click(screen.getByRole('button', { name: /All 4 look right/ }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenLastCalledWith(['r1', 'p1', 'l1', 't1']));
+    expect(mocks.success).toHaveBeenCalledWith("4 marked as looking right. They're in Done.");
   });
 
-  it('"No" asks first and takes the change back; a set-aside order says it is business', async () => {
+  it('Undo asks first and takes the change back; a set-aside order says it is business', async () => {
     mocks.reject.mockResolvedValue({ rejected: true });
     setQuery({ data: page([link, sorted]) });
     show();
     const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
-    fireEvent.click(screen.getByRole('button', { name: /No, take back: Linked an Apple order/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Undo: Linked an Apple order/ }));
     expect(mocks.reject).not.toHaveBeenCalled();
     expect(ask.mock.calls[0][0]).toMatch(/Unlink this order/);
-    fireEvent.click(screen.getByRole('button', { name: /No, take back: Linked an Apple order/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Undo: Linked an Apple order/ }));
     await waitFor(() => expect(mocks.reject).toHaveBeenCalledWith('l1'));
-    expect(mocks.success).toHaveBeenCalledWith('Taken back.');
+    expect(mocks.success).toHaveBeenCalledWith('Undone.');
 
-    expect(screen.getByText("No, it's business")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /No, take back: Set aside as personal/ }));
-    await waitFor(() => expect(mocks.reject).toHaveBeenCalledWith('s1'));
+    fireEvent.click(screen.getByRole('button', { name: /^It's business: Set aside as personal/ }));
+    await waitFor(() => expect(mocks.reject).toHaveBeenCalledWith('x1'));
     expect(mocks.success).toHaveBeenCalledWith('Brought back as business.');
     ask.mockRestore();
   });
 
-  it('Details shows each field before and after, with Confirm and No right there', async () => {
+  it('Details shows the whole record as a form: the changed section first and highlighted, the rest greyed out', async () => {
     mocks.confirm.mockResolvedValue({ confirmed: 1 });
-    setQuery({ data: page([details, paid]) });
+    setQuery({ data: page([receipt, details]) });
     show();
-    fireEvent.click(screen.getByRole('button', { name: 'Details: Filled in details, Samsung SSD 990 EVO Plus 1TB' }));
-    const dialog = screen.getByRole('dialog', { name: 'Filled in details' });
-    expect(within(dialog).getByText('Tracking')).toBeInTheDocument();
-    expect(within(dialog).getByText('(was —, now TBA336613941521)')).toBeInTheDocument();
-    expect(within(dialog).getByText('Notes')).toBeInTheDocument();
-    expect(within(dialog).getAllByText(/S7U5A, S7U5B, S7U5C/).length).toBeGreaterThan(0);
-    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm/ }));
-    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(['d1']));
+    fireEvent.click(screen.getByRole('button', { name: 'Details: Receipt received, Meta Quest 3S 128GB' }));
+    const dialog = screen.getByRole('dialog', { name: 'Receipt received' });
+
+    const from = within(dialog).getByRole('region', { name: 'From your email' });
+    expect(from).toHaveTextContent('Points4Days 218246');
+    expect(within(from).getByRole('link', { name: /Open email/ })).toHaveAttribute('href', 'https://mail.google.com/mail/#search/p4d');
+
+    const sections = within(dialog).getAllByRole('region').filter((r) => r !== from);
+    expect(sections.map((s) => s.getAttribute('aria-label'))).toEqual([
+      'Shipping and payment, changed', 'Product information, not changed', 'Sale details, not changed', 'Notes, not changed',
+    ]);
+    expect(sections[0]).toHaveTextContent('Waiting for Payment');
+    expect(sections[0]).toHaveTextContent('Was Scanned In');
+    expect(sections[1]).toHaveClass('opacity-40');
+    expect(sections[2]).toHaveTextContent('$270.00');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Looks right/ }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(['r1']));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Details: Marked paid, Samsung SSD 990 EVO Plus 1TB' }));
-    const paidDialog = screen.getByRole('dialog', { name: 'Marked paid' });
-    expect(within(paidDialog).getByText('Paid to')).toBeInTheDocument();
-    expect(within(paidDialog).getByText('(was Waiting for payment, now Paid)')).toBeInTheDocument();
-    fireEvent.click(within(paidDialog).getByRole('button', { name: 'Close' }));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Details: Filled in details, Meta Quest 3S 128GB' }));
+    const filled = screen.getByRole('dialog', { name: 'Filled in details' });
+    expect(within(filled).getByRole('region', { name: 'Shipping and payment, changed' })).toHaveTextContent('Was blank');
   });
 
-  it('opens the email a change came from, or the store order page, in a new tab', () => {
-    const gmail = 'https://mail.google.com/mail/?authuser=me%40gmail.com#search/rfc822msgid%3Aa%40lowes.test';
-    const lowes = { ...link, id: 'l2', detail: { ...link.detail, product_name: "Lowe's order 9101", store: "Lowe's" },
-      email_source: { store: "Lowe's", order_number: '9101', store_url: null, email: { subject: 'Your order is confirmed', url: gmail },
-        emails: [{ subject: 'Your order is confirmed', sent_at: now, url: gmail }, { subject: 'Your order shipped', sent_at: now, url: null }] } };
-    const walmart = { ...tracking, id: 't2', email_source: { store: 'Walmart', order_number: '2000123-45678901', store_url: 'https://www.walmart.com/orders/200012345678901', email: { subject: 'Shipped', url: null }, emails: [] } };
-    setQuery({ data: page([lowes, walmart, paid]) });
+  it('Details of a change with no purchase or sale behind it stays a short list', () => {
+    setQuery({ data: page([sorted]) });
     show();
-    expect(screen.getByText('Your order is confirmed')).toBeInTheDocument();
-    const open = screen.getByRole('link', { name: /Open the email for Linked a Lowe's order/ });
-    expect(open).toHaveAttribute('href', gmail);
-    expect(open).toHaveAttribute('target', '_blank');
-    expect(open).toHaveAttribute('rel', 'noopener noreferrer');
-    expect(screen.getByRole('link', { name: /Open the Walmart order page/ })).toHaveAttribute('href', 'https://www.walmart.com/orders/200012345678901');
-    // No source known: no button.
-    expect(screen.getAllByRole('link', { name: /Open the/ })).toHaveLength(2);
-
-    fireEvent.click(screen.getByRole('button', { name: /Details: Linked a Lowe's order/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Details: Set aside as personal, Amazon order 113-1' }));
     const dialog = screen.getByRole('dialog');
-    const from = within(dialog).getByRole('region', { name: 'From your email' });
-    expect(from).toHaveTextContent("From your email · Lowe's 9101");
-    expect(within(from).getAllByRole('link')).toHaveLength(1);
-    expect(within(from).getByText('Your order shipped')).toBeInTheDocument();
+    expect(within(dialog).getByText('Ships to SACRAMENTO, CA')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('region', { name: /changed/ })).not.toBeInTheDocument();
   });
 
   it('offers names from past purchases for one made with no item name, and names it from Details too', async () => {
     mocks.name.mockResolvedValue({});
-    const values = { product_name: 'GameStop order 1101', qty_purchased: 1, qty_on_hand: 1, unit_purchase_cost: '25', sales_tax: '2.19', fees: '0', cashback_earned: '0', gift_card_amount: '0',
-      shipping_cost_inbound: '0', receiving_status: 'PURCHASED', status: 'PURCHASED', order_number: '1101', notes: 'Created from an order email', purchase_date: '2026-04-16T15:00:00.000Z' };
+    const values = { product_name: 'GameStop order 1101', qty_purchased: 1, unit_purchase_cost: '25', sales_tax: '2.19', receiving_status: 'PURCHASED', order_number: '1101', purchase_date: '2026-04-16T15:00:00.000Z' };
     const made = { id: 'c1', kind: 'change', record_type: 'purchase', source: 'email', undo_state: 'available', review_state: null, created_at: now,
       detail: { action: 'create', product_name: 'GameStop order 1101', rows: [{ model: 'inventory', op: 'create', id: 'inv1', row: { values } }] },
+      record: { purchase: { id: 'inv1', ...values, store: 'GameStop', category: null, shipping_cost_inbound: 0, fees: 0, return_by_date: null, tracking_number: null }, sale: null },
       purchase: { id: 'inv1', name: 'GameStop order 1101', placeholder: true, hints: [{ name: 'Topps Chrome Value', times: 3 }, { name: 'Pokemon ETB', times: 1 }] },
       email_source: { store: 'GameStop', order_number: '1101', store_url: null, email: null, emails: [] } };
     const named = { ...made, id: 'c2', purchase: { id: 'inv2', name: 'GameStop Pro', placeholder: false, hints: [] } };
     setQuery({ data: page([made, named]) });
     show();
     expect(screen.getByText(/You've bought these at GameStop for the same price/)).toBeInTheDocument();
-    // The one named since shows its new name and no suggestions.
     expect(screen.getByText('GameStop Pro')).toBeInTheDocument();
     expect(screen.getAllByText(/No item name in the email/)).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: /Use “Topps Chrome Value”/ }));
     await waitFor(() => expect(mocks.name).toHaveBeenCalledWith({ id: 'c1', name: 'Topps Chrome Value' }));
-    expect(mocks.success).toHaveBeenCalledWith('Named it “Topps Chrome Value”.');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Details: Added a purchase, GameStop order 1101' }));
     const dialog = screen.getByRole('dialog');
-    // Each field once, no $0.00 rows, the name and amounts first.
-    expect(within(dialog).getAllByText('Status')).toHaveLength(1);
-    expect(within(dialog).queryByText('Fees')).not.toBeInTheDocument();
-    expect(within(dialog).queryByText('Cashback')).not.toBeInTheDocument();
-    expect(within(dialog).getAllByRole('term').map((t) => t.textContent).slice(0, 4)).toEqual(['Name', 'Qty bought', 'Unit cost', 'Tax']);
+    // A new purchase: every section is what the email wrote, none greyed out.
+    expect(within(dialog).queryAllByRole('region', { name: /not changed/ })).toHaveLength(0);
+    expect(within(dialog).getByRole('region', { name: 'Purchase details, changed' })).toHaveTextContent('$25.00');
     const form = within(dialog).getByRole('form', { name: 'Name this purchase' });
-    expect(within(form).getByRole('button', { name: 'Save' })).toBeDisabled();
     fireEvent.change(within(form).getByLabelText('Name this purchase'), { target: { value: '  GameStop Pro membership ' } });
     fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mocks.name).toHaveBeenLastCalledWith({ id: 'c1', name: 'GameStop Pro membership' }));
   });
 
-  it('shows what happened to completed ones, without Confirm or No', () => {
+  it('shows what happened to done ones, without Looks right or Undo', () => {
     setQuery({ data: page([{ ...paid, review_state: 'confirmed' }, { ...tracking, review_state: 'rejected', undo_state: 'undone', undone_at: now }]) });
     show();
-    fireEvent.click(screen.getByRole('tab', { name: 'Completed' }));
-    expect(screen.getByText('Confirmed')).toBeInTheDocument();
-    expect(screen.getByText('You said no')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Confirm:/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^No, take back/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Done' }));
+    expect(screen.getByText('Looks right')).toBeInTheDocument();
+    expect(screen.getByText('Undone')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Looks right:/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Undo:/ })).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /^Details:/ })).toHaveLength(2);
   });
 });

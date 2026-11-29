@@ -599,6 +599,15 @@ describe('email orders and matching on Postgres', () => {
       expect(fill.email_source.emails.map((m) => m.subject)).toEqual(['Thanks for your order', 'Your order shipped']);
       const link = withSource.find((e) => e.record_type === 'email_link');
       expect(link.email_source.email.subject).toBe('Thanks for your order');
+      // Each change carries the purchase it touched as it is now, for the Details form;
+      // the link points at the purchase its order is linked to.
+      for (const entry of [fill, link]) {
+        expect(entry.record.sale).toBe(null);
+        expect(entry.record.purchase).toMatchObject({ product_name: 'Pokemon Booster Bundle', order_number: '2000123-45678901', unit_purchase_cost: 29.97, qty_purchased: 2, sales_tax: 4.8, tracking_number: '1Z999AA10123456784' });
+      }
+      // Another user's change never carries this user's record.
+      const stranger = (await review().attachSources('00000000-0000-4000-8000-000000000000', [{ ...fill, record: undefined }]))[0];
+      expect(stranger.record).toBeUndefined();
       // Not Gmail: no link to open, the subject still shows.
       await prisma.emailAccount.update({ where: { id: account.id }, data: { preset: 'yahoo' } });
       const again = await review().attachSources(user.id, entries);

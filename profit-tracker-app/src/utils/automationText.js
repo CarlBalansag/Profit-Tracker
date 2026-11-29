@@ -4,15 +4,6 @@
 // detail (serial numbers) kept for a "show" toggle. Builds on describeActivity.
 import { describeActivity } from './activityText';
 
-export const AUTOMATION_KINDS = [
-  { id: 'paid', label: 'Payments' },
-  { id: 'shipping', label: 'Shipping' },
-  { id: 'link', label: 'Links' },
-  { id: 'created', label: 'New records' },
-  { id: 'details', label: 'Details' },
-  { id: 'sorted', label: 'Set aside' },
-];
-
 const STATUS_TITLES = { add_tracking: 'Added tracking', mark_delivered: 'Marked delivered', cancel: 'Cancelled the purchase', receipt_received: 'Receipt received' };
 const FIELD_LABELS = { order_number: 'Order #', tracking_number: 'Tracking', carrier: 'Carrier', return_by_date: 'Return by' };
 const SERIALS = /^Serials \(([^)]*)\): (.+)$/m;
