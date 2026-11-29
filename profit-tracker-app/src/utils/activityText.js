@@ -25,6 +25,7 @@ const ACTION_LABELS = {
   mark_scanned_in: 'Mark Scanned In',
   mark_accepted: 'Mark Accepted',
   mark_waiting_for_payment: 'Mark Waiting for Payment',
+  receipt_received: 'Receipt Received',
   mark_completed: 'Mark Completed',
   reopen_sale: 'Reopen Sale',
   report_return: 'Report Return',

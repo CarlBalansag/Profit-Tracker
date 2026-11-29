@@ -100,7 +100,7 @@ HOW THE DATA FITS TOGETHER
 - Cancelled, returned and disputed sales count toward no totals.
 
 SALE STATUS VS PAYMENT
-- status is the workflow step. Depending on the platform's workflow: AWAITING_SHIPMENT -> OUTBOUND -> WAITING_FOR_PAYMENT -> PAID (marketplaces; authenticated ones add DELIVERED_TO_AUTHENTICATOR and AUTHENTICATING; cashouts add DELIVERED_TO_PROVIDER, WAITING_FOR_SCAN_IN, SCANNED_IN and ACCEPTED), or AWAITING_HANDOFF -> HANDED_OVER -> WAITING_FOR_PAYMENT -> PAID (local deals). Exceptions: CANCELLED, RETURN_IN_PROGRESS, RETURNED, DISPUTED, AUTHENTICATION_FAILED.
+- status is the workflow step. Depending on the platform's workflow: AWAITING_SHIPMENT -> OUTBOUND -> WAITING_FOR_PAYMENT -> PAID (marketplaces; authenticated ones add DELIVERED_TO_AUTHENTICATOR and AUTHENTICATING; cashouts add DELIVERED_TO_PROVIDER and SCANNED_IN; a cashout sale moves to WAITING_FOR_PAYMENT when the cashout sends its receipt, and to PAID only when the money arrives, often weeks later), or AWAITING_HANDOFF -> HANDED_OVER -> WAITING_FOR_PAYMENT -> PAID (local deals). Exceptions: CANCELLED, RETURN_IN_PROGRESS, RETURNED, DISPUTED, AUTHENTICATION_FAILED.
 - payout_status answers "was I paid": unpaid, partial (paid but short; payout_short_amount says by how much) or paid. Always use payout_status for this, not status.
 - payout_date = the day the money arrived. payout_amount = this sale's share of the deposit. payout_account = where it landed. payout_reference = a note identifying the deposit.
 - There is no separate deposit record: one deposit covering several sales shows as the same payout_date, payout_account and payout_reference on each.

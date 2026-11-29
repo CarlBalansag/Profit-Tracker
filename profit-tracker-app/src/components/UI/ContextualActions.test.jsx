@@ -219,8 +219,8 @@ describe('ContextualActions', () => {
 
     fireEvent.change(kindSelect, { target: { value: 'CASHOUT' } });
     expect(Array.from(statusSelect.options).map((o) => o.value)).toEqual([
-      '', 'AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'WAITING_FOR_SCAN_IN',
-      'SCANNED_IN', 'ACCEPTED', 'WAITING_FOR_PAYMENT', 'PAID',
+      '', 'AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER',
+      'SCANNED_IN', 'WAITING_FOR_PAYMENT', 'PAID',
       'CANCELLED', 'RETURN_IN_PROGRESS', 'RETURNED', 'DISPUTED', 'AUTHENTICATION_FAILED',
     ]);
     expect(screen.getByRole('button', { name: 'Save' }).disabled).toBe(true);

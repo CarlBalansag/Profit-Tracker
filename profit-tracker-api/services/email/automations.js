@@ -10,7 +10,7 @@ const statusTransitions = require('../statusTransitions');
 const activityLog = require('../activityLog');
 const { trackChange } = activityLog;
 const { carrierFor, nameMatches, pairCashoutLines, CASHOUTS, lockOrder } = require('./match');
-const { markSalesPaid, needsPayoutBackfill } = require('../markSalesPaid');
+const { markSalesPaid } = require('../markSalesPaid');
 const { labelFor } = require('./rules');
 
 // Days a store usually allows for returns, when the user hasn't set one on
@@ -110,16 +110,15 @@ async function applyOrderUpdates(prisma, userId, settings) {
   return summary;
 }
 
-// Cash-out receipts (Points4Days): the items were scanned in and the user's
-// balance there was credited. Each linked sale gets the receipt's tracking
-// number and serials (blank fields only), then is marked paid to the
-// cash-out balance, as two Activity entries with Undo.
+// Cash-out receipts (Points4Days): the items were scanned in and the money is
+// owed. Each linked sale gets the receipt's tracking number and serials (blank
+// fields only), then moves to Waiting for Payment, with Undo.
 async function applyCashoutReceipt(prisma, userId, order, saleIds) {
   const sales = await prisma.sales.findMany({
     where: { id: { in: saleIds }, inventory: { user_id: userId } },
     include: { platform: { select: { name: true, type: true } }, inventory: { select: { product_name: true, tracking_number: true } } },
   });
-  if (!sales.length) return { paid: 0 };
+  if (!sales.length) return { received: 0 };
   const label = labelFor(order.merchant);
   const receipt = order.order_number ? `receipt ${order.order_number}` : 'receipt';
   // Every linked sale pays one line; with no lines read, the receipt pays them all.
@@ -145,18 +144,23 @@ async function applyCashoutReceipt(prisma, userId, order, saleIds) {
     }));
   }
 
-  const payable = sales.filter((s) => !s.paid_at && (statusTransitions.isActionAllowed(s, 'sale', 'mark_paid') || needsPayoutBackfill(s)));
-  if (!payable.length) return { paid: 0 };
-  const amount = lines.length
-    ? payable.reduce((t, s) => t + Number(paysFor.get(s.id)?.total || 0), 0)
-    : Number(order.total || 0);
-  if (!amount) return { paid: 0 };
-  await markSalesPaid({
-    client: prisma, userId, saleIds: payable.map((s) => s.id), source: 'email', extra: { email_order_id: order.id },
-    payoutDate: order.last_seen || new Date(), payoutAmount: amount.toFixed(2),
-    payoutAccount: `${label} balance`, payoutReference: `${label} ${receipt}`,
-  });
-  return { paid: payable.length };
+  // The receipt means the items were scanned in and the money is owed; the
+  // cash-out often pays weeks later. Each sale it covers moves to Waiting for
+  // Payment (one Activity entry each, with Undo). Payment comes from a later
+  // check email (Points4Days) or the user marking it paid.
+  const due = sales.filter((s) => !s.paid_at && paysFor.has(s.id)
+    && statusTransitions.SYSTEM_ACTION_FROM.sale.receipt_received.includes(s.workflow_status));
+  let received = 0;
+  for (const sale of due) {
+    await prisma.$transaction(async (tx) => {
+      const fresh = await tx.sales.findFirst({ where: { id: sale.id, inventory: { user_id: userId } }, include: { inventory: true } });
+      if (!fresh || fresh.paid_at || !statusTransitions.SYSTEM_ACTION_FROM.sale.receipt_received.includes(fresh.workflow_status)) return;
+      const result = await statusTransitions.applyTransition(tx, 'sale', fresh, 'receipt_received', { received_at: order.last_seen || new Date(), user_id: userId });
+      await activityLog.logStatus(tx, userId, 'sale', fresh, result, { source: 'email', extra: { email_order_id: order.id } });
+      received += 1;
+    });
+  }
+  return { received };
 }
 
 async function applyCashoutReceipts(prisma, userId, settings) {
@@ -166,22 +170,22 @@ async function applyCashoutReceipts(prisma, userId, settings) {
     include: { matches: { where: { state: 'linked', record_type: 'sale' } } },
     orderBy: { last_seen: 'asc' },
   });
-  let paid = 0;
+  let received = 0;
   for (const order of orders) {
     try {
-      paid += (await applyCashoutReceipt(prisma, userId, order, order.matches.flatMap((m) => m.record_ids))).paid;
+      received += (await applyCashoutReceipt(prisma, userId, order, order.matches.flatMap((m) => m.record_ids))).received;
     } catch (err) {
       console.error(`[email] cash-out receipt ${order.id} skipped: ${err?.status || err?.code || 'error'}`);
     }
     await prisma.emailOrder.update({ where: { id: order.id }, data: { applied_status: order.status } });
   }
-  return paid;
+  return received;
 }
 
 // Sales whose payments add up to `target` cents: all of them when they do,
 // else the fewest, oldest first. Small sets only (a check covers a few weeks).
-function salesForAmount(sales, target, { maxSales = 12, maxNodes = 200000 } = {}) {
-  const amounts = sales.map((s) => Math.round(Number(s.paid_amount) * 100));
+function salesForAmount(sales, target, { maxSales = 12, maxNodes = 200000, cents = (s) => Math.round(Number(s.paid_amount) * 100) } = {}) {
+  const amounts = sales.map(cents);
   if (amounts.reduce((t, a) => t + a, 0) === target) return sales;
   const pool = sales.map((s, i) => ({ s, a: amounts[i] })).slice(-30);
   let best = null;
@@ -201,10 +205,44 @@ function salesForAmount(sales, target, { maxSales = 12, maxNodes = 200000 } = {}
   return best;
 }
 
+// What each sale waiting on a receipt from this cash-out is owed, from the
+// receipt lines (the whole receipt when it names no lines). Oldest first.
+async function owedFromReceipts(prisma, userId, merchant, before) {
+  const receipts = await prisma.emailOrder.findMany({
+    where: { user_id: userId, merchant, type: 'sale', status: 'payout', match_state: 'linked', last_seen: { lte: before, gte: new Date(before.getTime() - 180 * DAY) } },
+    include: { matches: { where: { state: 'linked', record_type: 'sale' } } },
+    orderBy: { last_seen: 'asc' },
+    take: 200,
+  });
+  const owed = [];
+  const seen = new Set();
+  for (const receipt of receipts) {
+    const ids = receipt.matches.flatMap((m) => m.record_ids);
+    if (!ids.length) continue;
+    const sales = await prisma.sales.findMany({
+      where: { id: { in: ids }, inventory: { user_id: userId } },
+      include: { platform: { select: { name: true, type: true } }, inventory: { select: { product_name: true, tracking_number: true } } },
+    });
+    const { lines, pairs } = pairCashoutLines(receipt, sales, { minScore: -Infinity });
+    const amountOf = new Map(lines.length
+      ? pairs.map((p) => [p.sale.id, Number(p.line.total || 0)])
+      : (sales.length === 1 ? [[sales[0].id, Number(receipt.total || 0)]] : []));
+    for (const sale of sales) {
+      const amount = amountOf.get(sale.id);
+      if (seen.has(sale.id) || sale.paid_at || sale.workflow_status !== 'WAITING_FOR_PAYMENT' || !(amount > 0)) continue;
+      seen.add(sale.id);
+      owed.push({ sale, cents: Math.round(amount * 100), receipt });
+    }
+  }
+  return owed;
+}
+
 // Check notices ("... has a check waiting for you for $1,478.25", check 1185):
-// the cash-out balance was paid out as a check. The sales its receipts paid
-// to the balance that add up to the check move to "<site> check #1185" (one
-// Activity entry with Undo), and a recent check becomes a To-Do to deposit.
+// the cash-out paid what it owed as a check. The sales whose receipts add up
+// to the check are marked paid to "<site> check #1185" (one Activity entry
+// with Undo), and a recent check becomes a To-Do to deposit. Sales paid to the
+// "<site> balance" before receipts stopped meaning paid are moved to the check
+// the same way as before.
 const CHECK_TODO_DAYS = 14;
 async function applyCashoutCheck(prisma, userId, order) {
   const label = labelFor(order.merchant);
@@ -213,26 +251,40 @@ async function applyCashoutCheck(prisma, userId, order) {
   const target = Math.round(Number(order.total || 0) * 100);
   const issued = order.last_seen || order.first_seen || new Date();
   const recent = Date.now() - issued.getTime() <= CHECK_TODO_DAYS * DAY;
-  let moved = [];
+  const cutoff = new Date(issued.getTime() + DAY);
+  let chosen = [];
   if (target > 0) {
-    const onBalance = await prisma.sales.findMany({
-      where: { inventory: { user_id: userId }, payout_account: `${label} balance`, paid_at: { lte: new Date(issued.getTime() + DAY) }, paid_amount: { not: null } },
+    const owed = (await owedFromReceipts(prisma, userId, order.merchant, cutoff)).map((o) => ({ ...o, kind: 'owed' }));
+    const onBalance = (await prisma.sales.findMany({
+      where: { inventory: { user_id: userId }, payout_account: `${label} balance`, paid_at: { lte: cutoff }, paid_amount: { not: null } },
       orderBy: { paid_at: 'asc' },
       take: 200,
-    });
-    moved = salesForAmount(onBalance, target) || [];
+    })).map((sale) => ({ sale, cents: Math.round(Number(sale.paid_amount) * 100), kind: 'balance' }));
+    chosen = salesForAmount([...onBalance, ...owed], target, { cents: (o) => o.cents }) || [];
   }
-  if (moved.length) {
+  const toPay = chosen.filter((o) => o.kind === 'owed');
+  const toMove = chosen.filter((o) => o.kind === 'balance').map((o) => o.sale);
+  if (toPay.length) {
+    await markSalesPaid({
+      client: prisma, userId, saleIds: toPay.map((o) => o.sale.id), source: 'email', extra: { email_order_id: order.id },
+      payoutDate: issued, payoutAmount: (toPay.reduce((t, o) => t + o.cents, 0) / 100).toFixed(2),
+      payoutAccount: checkName, payoutReference: checkName,
+    });
+  }
+  if (toMove.length) {
     await prisma.$transaction((tx) => trackChange(tx, userId, {
-      action: 'edit', recordType: 'sale', source: 'email', recordId: moved[0].id, extra: { email_order_id: order.id },
-      refs: async () => ({ sales: moved.map((s) => s.id) }),
+      action: 'edit', recordType: 'sale', source: 'email', recordId: toMove[0].id, extra: { email_order_id: order.id },
+      refs: async () => ({ sales: toMove.map((s) => s.id) }),
     }, async () => {
-      for (const s of moved) await tx.sales.update({ where: { id: s.id }, data: { payout_account: checkName, paid_reference: `${checkName}, ${s.paid_reference || 'paid to balance'}`.slice(0, 250) } });
+      for (const s of toMove) await tx.sales.update({ where: { id: s.id }, data: { payout_account: checkName, paid_reference: `${checkName}, ${s.paid_reference || 'paid to balance'}`.slice(0, 250) } });
       return null;
     }));
+  }
+  const moved = chosen.map((o) => o.sale);
+  if (moved.length) {
     await prisma.emailMatch.create({ data: {
       user_id: userId, order_id: order.id, record_type: 'sale', record_ids: moved.map((s) => s.id).sort(), score: 100, band: 'high',
-      reasons: [{ code: 'check', text: `Paid out ${moved.length} sale${moved.length === 1 ? '' : 's'} from your ${label} balance`, points: 100 }],
+      reasons: [{ code: 'check', text: `Pays ${moved.length} sale${moved.length === 1 ? '' : 's'} from your ${label} receipts`, points: 100 }],
       state: 'linked', auto: true, decided_at: new Date(),
     } });
   }

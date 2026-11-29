@@ -24,7 +24,7 @@ export const INVENTORY_RECEIVING_STATUSES = ['PRE_ORDER', 'PURCHASED', 'INBOUND'
 export const SALE_STATUSES_BY_WORKFLOW = {
   STANDARD_MARKETPLACE: ['AWAITING_SHIPMENT', 'OUTBOUND', 'WAITING_FOR_PAYMENT', 'PAID'],
   AUTH_MARKETPLACE: ['AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_AUTHENTICATOR', 'AUTHENTICATING', 'WAITING_FOR_PAYMENT', 'PAID'],
-  CASHOUT: ['AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'WAITING_FOR_SCAN_IN', 'SCANNED_IN', 'ACCEPTED', 'WAITING_FOR_PAYMENT', 'PAID'],
+  CASHOUT: ['AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'SCANNED_IN', 'WAITING_FOR_PAYMENT', 'PAID'],
   DIRECT_LOCAL: ['AWAITING_HANDOFF', 'HANDED_OVER', 'WAITING_FOR_PAYMENT', 'PAID'],
 };
 
@@ -60,9 +60,7 @@ export const DISPLAY_LABELS = {
   DELIVERED_TO_AUTHENTICATOR: 'Delivered to Authenticator',
   AUTHENTICATING: 'Authenticating',
   DELIVERED_TO_PROVIDER: 'Delivered to Provider',
-  WAITING_FOR_SCAN_IN: 'Waiting for Scan-In',
   SCANNED_IN: 'Scanned In',
-  ACCEPTED: 'Accepted',
   AWAITING_HANDOFF: 'Awaiting Handoff',
   HANDED_OVER: 'Handed Over',
   WAITING_FOR_PAYMENT: 'Waiting for Payment',
@@ -75,7 +73,10 @@ export const DISPLAY_LABELS = {
   AUTHENTICATION_FAILED: 'Authentication Failed',
 };
 
-export const displayLabel = (status) => DISPLAY_LABELS[status] || status || 'No status yet';
+// Cash-out steps removed on 2026-11-29 (their sales were moved on), still
+// named in older Activity entries.
+const RETIRED_LABELS = { WAITING_FOR_SCAN_IN: 'Waiting for Scan-In', ACCEPTED: 'Accepted' };
+export const displayLabel = (status) => DISPLAY_LABELS[status] || RETIRED_LABELS[status] || status || 'No status yet';
 
 // Friendly names for the older status codes still stored on purchases and
 // sales (Inventory.status / Sales.status). Display only: forms and filters keep
@@ -166,9 +167,7 @@ export const STATUS_VISUALS = {
   DELIVERED_TO_AUTHENTICATOR: { icon: ShieldCheck, color: '#94a3b8' },
   AUTHENTICATING: { icon: ShieldCheck, color: '#94a3b8' },
   DELIVERED_TO_PROVIDER: { icon: Store, color: '#94a3b8' },
-  WAITING_FOR_SCAN_IN: { icon: ScanLine, color: '#fbbf24' },
   SCANNED_IN: { icon: ScanLine, color: '#fbbf24' },
-  ACCEPTED: { icon: CircleCheck, color: '#34d399' },
   WAITING_FOR_PAYMENT: { icon: Banknote, color: '#fbbf24' },
   PAID: { icon: CircleCheck, color: '#10b981' },
 
@@ -188,7 +187,7 @@ export const statusVisual = (status) => STATUS_VISUALS[status] || FALLBACK_VISUA
 const SALE_FORWARD_ORDER = [
   'AWAITING_SHIPMENT', 'AWAITING_HANDOFF', 'OUTBOUND', 'HANDED_OVER',
   'DELIVERED_TO_AUTHENTICATOR', 'AUTHENTICATING', 'DELIVERED_TO_PROVIDER',
-  'WAITING_FOR_SCAN_IN', 'SCANNED_IN', 'ACCEPTED', 'WAITING_FOR_PAYMENT', 'PAID',
+  'SCANNED_IN', 'WAITING_FOR_PAYMENT', 'PAID',
 ];
 
 export const SALE_STATUS_ORDER = [...SALE_FORWARD_ORDER, ...SALE_EXCEPTION_STATUSES];

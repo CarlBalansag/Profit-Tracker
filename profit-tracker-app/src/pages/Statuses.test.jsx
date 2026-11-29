@@ -748,8 +748,8 @@ describe('Statuses board', () => {
       'AWAITING_HANDOFF', 'HANDED_OVER', 'WAITING_FOR_PAYMENT', 'PAID', ...SALE_EXCEPTIONS,
     ]);
     expect(optionValues(quick('Outbound', 'sale-sale3'))).toEqual([
-      'AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'WAITING_FOR_SCAN_IN',
-      'SCANNED_IN', 'ACCEPTED', 'WAITING_FOR_PAYMENT', 'PAID', ...SALE_EXCEPTIONS,
+      'AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER',
+      'SCANNED_IN', 'WAITING_FOR_PAYMENT', 'PAID', ...SALE_EXCEPTIONS,
     ]);
     // No receiving status ever reaches a sale card.
     for (const key of ['sale-sale1', 'sale-sale2', 'sale-sale3']) {

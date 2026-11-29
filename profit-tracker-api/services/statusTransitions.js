@@ -26,7 +26,7 @@ const SALE_WORKFLOW_TYPES = ['STANDARD_MARKETPLACE', 'AUTH_MARKETPLACE', 'CASHOU
 const SALE_STATUSES_BY_WORKFLOW = {
   STANDARD_MARKETPLACE: ['AWAITING_SHIPMENT', 'OUTBOUND', 'WAITING_FOR_PAYMENT', 'PAID'],
   AUTH_MARKETPLACE: ['AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_AUTHENTICATOR', 'AUTHENTICATING', 'WAITING_FOR_PAYMENT', 'PAID'],
-  CASHOUT: ['AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'WAITING_FOR_SCAN_IN', 'SCANNED_IN', 'ACCEPTED', 'WAITING_FOR_PAYMENT', 'PAID'],
+  CASHOUT: ['AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'SCANNED_IN', 'WAITING_FOR_PAYMENT', 'PAID'],
   DIRECT_LOCAL: ['AWAITING_HANDOFF', 'HANDED_OVER', 'WAITING_FOR_PAYMENT', 'PAID'],
 };
 
@@ -60,9 +60,7 @@ const DISPLAY_LABELS = {
   DELIVERED_TO_AUTHENTICATOR: 'Delivered to Authenticator',
   AUTHENTICATING: 'Authenticating',
   DELIVERED_TO_PROVIDER: 'Delivered to Provider',
-  WAITING_FOR_SCAN_IN: 'Waiting for Scan-In',
   SCANNED_IN: 'Scanned In',
-  ACCEPTED: 'Accepted',
   AWAITING_HANDOFF: 'Awaiting Handoff',
   HANDED_OVER: 'Handed Over',
   WAITING_FOR_PAYMENT: 'Waiting for Payment',
@@ -75,7 +73,10 @@ const DISPLAY_LABELS = {
   AUTHENTICATION_FAILED: 'Authentication Failed',
 };
 
-const displayLabel = (status) => DISPLAY_LABELS[status] || status || '';
+// Cash-out steps removed on 2026-11-29 (their sales were moved on), still
+// named in older Activity entries.
+const RETIRED_LABELS = { WAITING_FOR_SCAN_IN: 'Waiting for Scan-In', ACCEPTED: 'Accepted' };
+const displayLabel = (status) => DISPLAY_LABELS[status] || RETIRED_LABELS[status] || status || '';
 
 // Derived availability label -- deliberately NOT a stored status.
 const availabilityLabel = (inventory = {}) =>
@@ -201,15 +202,13 @@ function saleActions(record = {}) {
     case 'DELIVERED_TO_PROVIDER':
       return [
         act('check_tracking', 'Check Tracking'),
-        act('mark_waiting_for_scan_in', 'Mark Waiting for Scan-In'),
+        act('mark_scanned_in', 'Mark Scanned In'),
         ...saleCorrections({ outbound: true }),
       ];
-    case 'WAITING_FOR_SCAN_IN':
-      return [act('mark_scanned_in', 'Mark Scanned In'), ...saleCorrections({ outbound: true })];
     case 'SCANNED_IN':
-      return [act('mark_accepted', 'Mark Accepted'), ...saleCorrections({ outbound: true })];
-    case 'ACCEPTED':
-      return [act('mark_waiting_for_payment', 'Mark Waiting for Payment'), ...saleCorrections({ outbound: true })];
+      // The cash-out's receipt moves it to Waiting for Payment (they often pay
+      // weeks after the receipt). Paying straight away is still allowed.
+      return [act('mark_waiting_for_payment', 'Receipt Received'), markPaid(), ...saleCorrections({ outbound: true })];
     case 'WAITING_FOR_PAYMENT':
       return [markPaid(), ...saleCorrections({ outbound: workflow !== 'DIRECT_LOCAL' })];
     case 'PAID':
@@ -307,7 +306,7 @@ function reopensRestoredSale(sale, next = {}) {
 
 const SYSTEM_ACTION_FROM = {
   inventory: { mark_delivered: ['PRE_ORDER', 'PURCHASED', 'INBOUND'] },
-  sale: { mark_delivered: ['OUTBOUND'] },
+  sale: { mark_delivered: ['OUTBOUND'], receipt_received: ['OUTBOUND', 'DELIVERED_TO_PROVIDER', 'SCANNED_IN'] },
 };
 
 const INVENTORY_TRANSITIONS = {
@@ -396,10 +395,16 @@ const SALE_TRANSITIONS = {
   mark_authenticating: () => ({ data: { workflow_status: 'AUTHENTICATING' } }),
   mark_authentication_passed: () => ({ data: { workflow_status: 'WAITING_FOR_PAYMENT' } }),
   mark_authentication_failed: () => ({ data: { workflow_status: 'AUTHENTICATION_FAILED' } }),
-  mark_waiting_for_scan_in: () => ({ data: { workflow_status: 'WAITING_FOR_SCAN_IN' } }),
   mark_scanned_in: () => ({ data: { workflow_status: 'SCANNED_IN' } }),
-  mark_accepted: () => ({ data: { workflow_status: 'ACCEPTED' } }),
   mark_waiting_for_payment: () => ({ data: { workflow_status: 'WAITING_FOR_PAYMENT' } }),
+  // A cash-out receipt read from email: the provider scanned the items in and
+  // owes the money, which often comes weeks later. From any step before that.
+  receipt_received: (record, payload, now) => ({
+    data: {
+      workflow_status: 'WAITING_FOR_PAYMENT',
+      ...(record.delivered_at ? {} : { delivered_at: payload.received_at ? new Date(payload.received_at) : now }),
+    },
+  }),
   mark_paid: (record, payload, now) => {
     const data = paidFields(payload, now);
     // Payment before handoff records the payment but keeps the sale actionable

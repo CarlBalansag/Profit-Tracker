@@ -24,11 +24,9 @@ const STEP_HELP = {
   HANDED_OVER: 'Handed to the buyer in person.',
   DELIVERED_TO_PROVIDER: 'Delivered to the cashout provider.',
   DELIVERED_TO_AUTHENTICATOR: 'Delivered to the marketplace for checking.',
-  WAITING_FOR_SCAN_IN: 'Delivered; waiting for the provider to scan it in.',
-  SCANNED_IN: 'The provider has confirmed it arrived.',
-  ACCEPTED: 'The provider accepted it; payout comes next.',
+  SCANNED_IN: 'The provider scanned it in; no receipt yet.',
   AUTHENTICATING: 'The marketplace is checking it is authentic.',
-  WAITING_FOR_PAYMENT: 'Done on your side; the money has not arrived yet.',
+  WAITING_FOR_PAYMENT: 'Done on your side, or the cashout sent its receipt; the money has not arrived yet.',
   PAID: 'The payment or payout has arrived.',
 };
 

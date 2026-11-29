@@ -32,7 +32,7 @@ describe('buildWorkflowPipelines', () => {
       sale({ workflow_status: 'PAID' }),
     ]);
     expect(cashout.stages.map((s) => s.status)).toEqual([
-      'AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'WAITING_FOR_SCAN_IN', 'SCANNED_IN', 'ACCEPTED', 'WAITING_FOR_PAYMENT', 'PAID',
+      'AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'SCANNED_IN', 'WAITING_FOR_PAYMENT', 'PAID',
     ]);
     const outbound = stage(cashout, 'OUTBOUND');
     expect(outbound).toMatchObject({ count: 4, value: 1539.99, itemCount: 2 });
