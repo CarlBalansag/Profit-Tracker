@@ -22,13 +22,10 @@ export default function WaitingPayments({ payers, tone = {}, className = '', hea
   const more = payers.length - shown.length;
 
   return (
-    <section aria-label="Waiting on payment" className={className}>
-      <div className="flex items-baseline justify-between gap-2">
-        <Heading className={`flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider ${muted}`}>
-          <HandCoins size={13} aria-hidden="true" /> Waiting on payment
-        </Heading>
-        <span className={`text-sm font-semibold tabular-nums ${strong}`}>{money(total)}</span>
-      </div>
+    <section aria-label="Waiting on payment" className={`pb-2 ${className}`}>
+      <Heading className={`flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider ${muted}`}>
+        <HandCoins size={13} aria-hidden="true" /> Waiting on payment
+      </Heading>
       <ul className="mt-2 space-y-2">
         {shown.map((payer) => {
           const late = payer.oldest_days >= LATE_DAYS;
@@ -53,6 +50,11 @@ export default function WaitingPayments({ payers, tone = {}, className = '', hea
         })}
       </ul>
       {more > 0 && <p className={`mt-2 text-xs ${muted}`}>and {more} more</p>}
+      {/* The sum of the rows above, under a rule, like the bottom of a bill. */}
+      <div className="mt-3 flex items-baseline justify-between gap-2 border-t border-[color:var(--dp-border)] pt-2.5">
+        <span className={`text-[11px] font-semibold uppercase tracking-wider ${muted}`}>Total</span>
+        <span className={`text-sm font-semibold tabular-nums ${strong}`}>{money(total)}</span>
+      </div>
     </section>
   );
 }
