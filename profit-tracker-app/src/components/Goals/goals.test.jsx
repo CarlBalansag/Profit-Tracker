@@ -120,3 +120,24 @@ describe('Repeating goals of one type', () => {
     expect(screen.getByText('Done', { selector: '.sr-only' })).toBeInTheDocument();
   });
 });
+
+describe('Dashboard goals card paging', () => {
+  it('shows three goals at a time and pages to the rest by swipe or arrow', () => {
+    const others = Array.from({ length: 5 }, (_, i) => goal({ id: `g${i}`, name: `Goal ${i}`, progress: { status: 'on' } }));
+    render(<DashboardGoalsCard goals={[profit, ...others]} onNavigate={vi.fn()} />);
+    expect(screen.getByText('Goal 0')).toBeInTheDocument();
+    expect(screen.queryByText('Goal 3')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next goals page' }));
+    expect(screen.getByText('Goal 3')).toBeInTheDocument();
+    expect(screen.queryByText('Goal 0')).not.toBeInTheDocument();
+    const list = screen.getByText('Goal 3').closest('ul');
+    fireEvent.touchStart(list, { touches: [{ clientX: 50, clientY: 10 }] });
+    fireEvent.touchEnd(list, { changedTouches: [{ clientX: 200, clientY: 12 }] });
+    expect(screen.getByText('Goal 0')).toBeInTheDocument();
+  });
+
+  it('has no pager when three or fewer other goals', () => {
+    render(<DashboardGoalsCard goals={[profit, cardBonus, stock]} onNavigate={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Next goals page' })).not.toBeInTheDocument();
+  });
+});
