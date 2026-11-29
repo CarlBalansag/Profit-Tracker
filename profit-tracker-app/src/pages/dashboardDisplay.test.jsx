@@ -129,7 +129,7 @@ describe('Dashboard KPI cards', () => {
     expect(screen.getByText(/Unsold stock right now, at cost\. Sold items from this period/)).toBeInTheDocument();
     const onHand = screen.getByRole('button', { name: /^On Hand/ });
     expect(within(onHand).getByText('1234', { selector: '.sr-only' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Paid/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Completed/ })).toBeInTheDocument(); // the Paid step
   });
 
   it('switches the pipeline to the workflow the dashboard filter picks, and back to All', () => {
