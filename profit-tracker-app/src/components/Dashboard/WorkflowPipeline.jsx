@@ -156,9 +156,8 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
                 animate="shown"
                 exit="gone"
                 style={isPhone ? undefined : { flexBasis: 0, flexShrink: 1 }}
-                // Capped on wide screens so one or two steps don't stretch
-                // across the whole card.
-                className={isPhone ? 'flex min-w-0 items-stretch' : 'flex max-w-[280px] items-stretch'}
+                // Steps share the whole row, however many there are.
+                className={isPhone ? 'flex min-w-0 items-stretch' : 'flex items-stretch'}
               >
                 {index > 0 && !isPhone && <ChevronRight size={14} aria-hidden="true" className="mx-0.5 flex-shrink-0 self-center text-[var(--dp-text-label)]" />}
                 <button
