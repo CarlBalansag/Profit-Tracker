@@ -95,3 +95,23 @@ export function whenText(goal) {
   if (goal.repeat) return REPEAT_LABEL[goal.repeat];
   return `${shortDate(goal.start_date)} – ${shortDate(goal.end_date)}`;
 }
+
+// Repeating goals of one type (net profit every week, month and year) share a
+// card on the Goals page, one row per period. Everything else gets its own card.
+const PERIOD_ORDER = { week: 0, month: 1, quarter: 2, year: 3 };
+const STANDALONE = new Set(['cardSpend', 'custom']);
+export function groupGoals(goals) {
+  const out = [];
+  const groups = new Map();
+  for (const goal of goals) {
+    if (!goal.repeat || goal.name || STANDALONE.has(goal.metric)) { out.push({ key: goal.id, goals: [goal] }); continue; }
+    const key = [goal.metric, goal.stock_days ?? '', goal.include_expenses ? 'x' : '', goal.active === false ? 'p' : ''].join('|');
+    if (!groups.has(key)) { const item = { key, goals: [] }; groups.set(key, item); out.push(item); }
+    groups.get(key).goals.push(goal);
+  }
+  for (const item of out) item.goals.sort((a, b) => (PERIOD_ORDER[a.repeat] ?? 9) - (PERIOD_ORDER[b.repeat] ?? 9));
+  return out;
+}
+
+// "This week", "This month"… for a row in a shared card.
+export const periodTitle = (goal) => (goal.repeat ? `This ${goal.repeat}` : goalName(goal));

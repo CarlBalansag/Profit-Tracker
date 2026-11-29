@@ -6,7 +6,8 @@ import { PageLoader } from '../components/PageLoader';
 import LoadError from '../components/UI/LoadError';
 import GoalCard from '../components/Goals/GoalCard';
 import GoalBuilder from '../components/Goals/GoalBuilder';
-import { FILTERS, typeOf, goalName, formatValue } from '../components/Goals/goalMeta';
+import GoalGroupCard from '../components/Goals/GoalGroupCard';
+import { FILTERS, typeOf, goalName, formatValue, groupGoals } from '../components/Goals/goalMeta';
 
 // A custom goal's progress is whatever the user says it is.
 function UpdateProgress({ goal, cards, mutations, onClose }) {
@@ -66,8 +67,9 @@ export default function Goals() {
 
   const grid = (list, offset = 0) => (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-      {list.map((goal, i) => (
-        <GoalCard key={goal.id} goal={goal} cards={cards} delay={(offset + i) * 0.07}
+      {groupGoals(list).map(({ key, goals: group }, i) => (group.length > 1
+        ? <GoalGroupCard key={key} goals={group} delay={(offset + i) * 0.07} onEdit={(g) => setBuilder({ goal: g })} />
+        : <GoalCard key={key} goal={group[0]} cards={cards} delay={(offset + i) * 0.07}
           onEdit={(g) => setBuilder({ goal: g })} onUpdateProgress={setUpdating} />
       ))}
     </div>
