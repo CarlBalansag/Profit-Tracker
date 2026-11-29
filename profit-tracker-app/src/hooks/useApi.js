@@ -294,7 +294,7 @@ export const useCardFaces = (ids = []) => useQuery({
 // Each goal comes with its progress for the current week / month / its own
 // dates; the server is told the user's own date so "days left" is right.
 export const goalsQuery = () => ({
-  queryKey: ['goals'],
+  queryKey: ['goals', 'progress'], // not ['goals']: browsers may still hold old-format goals saved under that key
   queryFn: () => fetcher(`/api/goals?today=${localToday()}`),
 });
 export const useGoals = () => useQuery(goalsQuery());
