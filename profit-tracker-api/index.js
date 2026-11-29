@@ -292,20 +292,8 @@ app.patch('/auth/me', async (req, res) => {
   res.json(firebaseAuth.publicUser(updated));
 });
 
-// Central error handler — never expose raw error messages in production
-// eslint-disable-next-line no-unused-vars
-app.use((err, req, res, next) => {
-  console.error(err);
-  monitoring.captureException(err, {
-    request: {
-      method: req.method,
-      path: req.path,
-      userId: req.user?.id,
-    },
-  });
-  const message = isProd ? 'Internal Server Error' : err.message;
-  res.status(err.status || 500).json({ error: message });
-});
+// Central error handler: 4xx messages reach the person, 500s stay hidden in production
+app.use(require('./middleware/errorHandler').createErrorHandler({ isProd, monitoring }));
 
 // Default Port
 const PORT = process.env.PORT || 3000;

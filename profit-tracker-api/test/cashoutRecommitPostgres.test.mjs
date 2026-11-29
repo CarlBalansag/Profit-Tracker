@@ -1,4 +1,4 @@
-// Cashout commitments against a real (throwaway) Postgres, with every
+﻿// Cashout commitments against a real (throwaway) Postgres, with every
 // migration applied. A withdrawn commitment keeps its row for the sale's
 // history but must not block committing the same item again; buying more of
 // an item already committed shares one provider commitment across purchases.
@@ -405,5 +405,62 @@ describe('order numbers and the undoable add (real Postgres)', () => {
     expect(done.commitment).toMatchObject({ status: 'active', tracking_error: null });
     expect(done.commitment.tracking_codes).toEqual(['1Z999AA10123456784', '9400111899223397521787']);
     expect(ebAdapter.submitTracking.mock.calls.flatMap((c) => c[1].trackingCodes)).toEqual(['1Z999AA10123456784', '9400111899223397521787']);
+  });
+});
+
+describe('Remove on a not-committed commitment also deletes its purchase (real Postgres)', () => {
+  let activityLog;
+  beforeAll(() => { activityLog = require('../services/activityLog'); });
+
+  it('deletes the commitment, purchase and sale together, and undo brings all three back', async () => {
+    mockEb();
+    const logged = await log([]);
+    expect(logged.commitment.status).toBe('pending');
+    const [listed] = await commits.listLocalCommitments(ME);
+    expect(listed.sale.inventory._count.sales).toBe(1);
+
+    const removed = await commits.removePendingWithPurchase(ME, logged.commitment.id);
+    expect(removed).toMatchObject({ status: 'removed', purchase_deleted: true });
+    expect(removed.activity_id).toBeTruthy();
+    expect(await db.inventory.count()).toBe(0);
+    expect(await db.sales.count()).toBe(0);
+    expect(await db.cashoutCommitment.count()).toBe(0);
+    expect(ebAdapter.deleteCommit).not.toHaveBeenCalled();
+
+    await activityLog.undoActivity(ME, removed.activity_id);
+    expect(await db.inventory.count()).toBe(1);
+    expect(await db.sales.count()).toBe(1);
+    expect(await db.cashoutCommitment.findFirst()).toMatchObject({ id: logged.commitment.id, status: 'pending', sale_id: listed.sale.id });
+  });
+
+  it('keeps a purchase that has another sale and only removes the commitment', async () => {
+    mockEb();
+    const logged = await log([]);
+    const sale = await db.sales.findFirst();
+    await db.sales.create({ data: { inventory_id: sale.inventory_id, quantity: 1, unit_price: 10, status: 'Sold', sale_date: new Date('2026-11-09T12:00:00Z') } });
+
+    const removed = await commits.removePendingWithPurchase(ME, logged.commitment.id);
+    expect(removed).toMatchObject({ purchase_deleted: false, activity_id: null });
+    expect(await db.inventory.count()).toBe(1);
+    expect(await db.sales.count()).toBe(2);
+    expect(await db.cashoutCommitment.count()).toBe(0);
+  });
+
+  it('refuses a commitment already sent to the cashout and changes nothing', async () => {
+    mockEb();
+    const logged = await log();
+    expect(logged.commitment.status).toBe('active');
+    await expect(commits.removePendingWithPurchase(ME, logged.commitment.id)).rejects.toMatchObject({ status: 409 });
+    expect(await db.inventory.count()).toBe(1);
+    expect(await db.sales.count()).toBe(1);
+    expect(await db.cashoutCommitment.count()).toBe(1);
+  });
+
+  it("refuses another user's commitment", async () => {
+    mockEb();
+    const logged = await log([]);
+    await expect(commits.removePendingWithPurchase('00000000-0000-4000-8000-0000000000ff', logged.commitment.id)).rejects.toMatchObject({ status: 404 });
+    expect(await db.inventory.count()).toBe(1);
+    expect(await db.cashoutCommitment.count()).toBe(1);
   });
 });

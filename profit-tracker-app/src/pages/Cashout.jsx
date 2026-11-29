@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
+import { toastWithUndo } from '../utils/undoToast';
 import {
   useCashoutProviders,
   useCashoutConnections,
@@ -1161,6 +1162,7 @@ function TrackingEntry({ commitment }) {
 
 function CommitmentsPanel({ commitments, allDeals }) {
   const { deleteCommitment } = useCashoutMutations();
+  const invalidate = useInvalidate();
   const [openGroups, setOpenGroups] = useState(() => new Set());
   // One card per commitment until the 8-column table fits beside the sidebar
   // (the same breakpoint Live Deals switches to cards at).
@@ -1194,14 +1196,28 @@ function CommitmentsPanel({ commitments, allDeals }) {
     const account = commitment.sale?.inventory?.account?.name;
     const which = account && group && group.rows.length > 1 ? ` (bought on ${account})` : '';
     const shared = !pending && group && group.committed > commitment.quantity;
+    // Not committed yet: Remove also deletes the purchase and sale Log Purchase
+    // made for it, unless that purchase has other sales too.
+    const deletesPurchase = pending && commitment.sale && (commitment.sale.inventory?._count?.sales ?? 1) <= 1;
     if (!confirm(pending
-      ? `Remove this${account ? ` ${account} purchase` : ''} from Commitments? Nothing was committed to the cashout, so nothing is sent there. The purchase and sale stay.`
+      ? deletesPurchase
+        ? `Remove this${account ? ` ${account} purchase` : ''}? This deletes the commitment and the purchase and sale it logged. Nothing was committed to the cashout, so nothing is sent there. You can undo it.`
+        : `Remove this${account ? ` ${account} purchase` : ''} from Commitments? Nothing was committed to the cashout, so nothing is sent there. The purchase stays because it has other sales.`
       : shared
         ? `Take these ${commitment.quantity}${which} off your commitment? It goes from ${group.committed} to ${group.committed - commitment.quantity} with the cashout. The purchase and sale stay.`
         : 'Withdraw this commitment? The cashout frees the quantity back to the deal immediately.')) return;
     try {
+      if (pending) {
+        const removed = await deleteCommitment.mutateAsync({ id: commitment.id, deletePurchase: true });
+        if (removed?.purchase_deleted) {
+          toastWithUndo('Removed, with its purchase and sale.', removed.activity_id, () => invalidate.all());
+        } else {
+          toast.success('Removed. The purchase is still there.');
+        }
+        return;
+      }
       await deleteCommitment.mutateAsync({ id: commitment.id });
-      toast.success(pending ? 'Removed. The purchase and sale are still there.' : shared ? `Commitment lowered to ${group.committed - commitment.quantity}.` : 'Commitment withdrawn.');
+      toast.success(shared ? `Commitment lowered to ${group.committed - commitment.quantity}.` : 'Commitment withdrawn.');
     } catch (err) {
       toast.error(err.message);
     }

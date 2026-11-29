@@ -324,6 +324,14 @@ router.delete('/commitments/:id', isAuthenticated, async (req, res, next) => {
   try {
     // ?all=true withdraws the whole provider commitment (every purchase on
     // it); otherwise only this purchase's units come off it.
+    // ?delete_purchase=true (a not-yet-committed commitment only) also deletes
+    // the purchase and sale it was logged with, undoable from Activity.
+    if (req.query.delete_purchase === 'true') {
+      const removed = await commitsService.removePendingWithPurchase(req.user.id, req.params.id);
+      if (removed.purchase_deleted) await publishCalendarFeed(req.user.id);
+      await logCashout(req.user.id, 'withdraw', removed, { name: removed.sale?.inventory?.product_name });
+      return res.json(removed);
+    }
     const commitment = await commitsService.deleteCommitment(req.user.id, req.params.id, { all: req.query.all === 'true' });
     await logCashout(req.user.id, 'withdraw', commitment?.record || commitment);
     res.json(commitment);

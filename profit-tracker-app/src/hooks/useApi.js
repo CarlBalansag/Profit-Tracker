@@ -894,12 +894,15 @@ export const useCashoutMutations = () => {
     },
   });
 
-  // { id, all }: all withdraws the whole commitment, every purchase on it;
-  // otherwise only this purchase comes off it. A bare id works too.
+  // { id, all, deletePurchase }: all withdraws the whole commitment, every
+  // purchase on it; otherwise only this purchase comes off it. deletePurchase
+  // (not-committed only) also deletes the purchase and sale it was logged
+  // with. A bare id works too.
   const deleteCommitment = useMutation({
     mutationFn: (arg) => {
-      const { id, all } = typeof arg === 'object' ? arg : { id: arg };
-      return apiFetch(`/api/cashouts/commitments/${id}${all ? '?all=true' : ''}`, { method: 'DELETE' }).then(async (r) => {
+      const { id, all, deletePurchase } = typeof arg === 'object' ? arg : { id: arg };
+      const query = deletePurchase ? '?delete_purchase=true' : all ? '?all=true' : '';
+      return apiFetch(`/api/cashouts/commitments/${id}${query}`, { method: 'DELETE' }).then(async (r) => {
         if (!r.ok) {
           const e = await r.json().catch(() => ({}));
           throw new Error(e.error || 'Failed to withdraw this commitment');
@@ -907,7 +910,8 @@ export const useCashoutMutations = () => {
         return r.json();
       });
     },
-    onSuccess: invalidate,
+    // A deleted purchase changes totals on every page, not just Cashout.
+    onSuccess: (data) => (data?.purchase_deleted ? qc.invalidateQueries() : invalidate()),
   });
 
   return {

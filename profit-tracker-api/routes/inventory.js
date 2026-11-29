@@ -10,6 +10,7 @@ const { withReceiptLink } = require('../services/privateReceipts');
 const { checkTrackingRateLimit, refreshSharedTracking } = require('../services/tracking');
 const statusTransitions = require('../services/statusTransitions');
 const activityLog = require('../services/activityLog');
+const { deletedPurchaseRefs } = require('../services/purchaseRefs');
 const { editTransaction } = require('../services/transactionEdit');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const cashoutCommits = require('../services/cashouts/commits');
@@ -543,24 +544,6 @@ router.put('/:id', isAuthenticated, validateBody(updateInventory), async (req, r
     next(err);
   }
 });
-
-// Everything a purchase delete takes with it.
-async function deletedPurchaseRefs(tx, inventoryId) {
-  const sales = (await tx.sales.findMany({ where: { inventory_id: inventoryId }, select: { id: true } })).map((s) => s.id);
-  const refunds = await tx.refund.findMany({
-    where: { OR: [{ inventory_id: inventoryId }, ...(sales.length ? [{ sale_id: { in: sales } }] : [])] },
-    select: { id: true },
-  });
-  const commitments = sales.length
-    ? await tx.cashoutCommitment.findMany({ where: { sale_id: { in: sales } }, select: { id: true } })
-    : [];
-  return {
-    inventory: [inventoryId],
-    sales,
-    refund: refunds.map((r) => r.id),
-    cashoutCommitment: commitments.map((c) => c.id),
-  };
-}
 
 // DELETE an inventory item (and cascade-delete any linked sales)
 router.delete('/:id', isAuthenticated, async (req, res, next) => {
