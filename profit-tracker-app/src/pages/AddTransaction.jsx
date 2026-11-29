@@ -1587,30 +1587,30 @@ const AddTransaction = () => {
 
                   return (
                     <div className="space-y-2 text-sm">
+                      {/* Several items: each item's cost with its share of the
+                          receipt's tax etc. first; they add up to the Net Cost. */}
+                      {multi && (
+                        <div className="border-b border-white/[0.06] pb-2 space-y-1.5" data-testid="receipt-split">
+                          <p className="text-[11px] uppercase tracking-wider text-gray-500">Items</p>
+                          {receiptLines().map((line, i) => (
+                            <div key={line.key || i} className="flex justify-between gap-3 text-xs">
+                              {/* The name shortens; the quantity always shows, in red. */}
+                              <span className="flex min-w-0 gap-1 text-gray-400">
+                                <span className="truncate">{line.product_name || `Item ${i + 1}`}</span>
+                                {Number(line.qty_purchased) > 1 && <span className="shrink-0 font-semibold text-red-400">×{line.qty_purchased}</span>}
+                              </span>
+                              <span className="text-gray-200 tabular-nums shrink-0">${formatMoney(line.line_cost)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
                       <Row label="Subtotal" value={`$${formatMoney(subtotal)}`} />
                       {tax      > 0 && <Row label="Tax"      value={`$${formatMoney(tax)}`} />}
                       {shipping > 0 && <Row label="Shipping" value={`$${formatMoney(shipping)}`} />}
                       {fees     > 0 && <Row label="Fees"     value={`$${formatMoney(fees)}`} />}
                       {giftCard > 0 && (
                         <Row label="Gift Card" value={`-$${formatMoney(giftCard)}`} color="text-blue-400" />
-                      )}
-
-                      {/* Several items: each item's cost with its share of the
-                          receipt, which add up to the Net Cost right below. */}
-                      {multi && (
-                        <div className="border-t border-white/[0.06] pt-2 space-y-1.5" data-testid="receipt-split">
-                          <p className="text-[11px] uppercase tracking-wider text-gray-500">Each item with its share</p>
-                          {receiptLines().map((line, i) => (
-                            <div key={line.key || i} className="flex justify-between gap-3 text-xs">
-                              {/* The name shortens; the quantity always shows. */}
-                              <span className="flex min-w-0 gap-1 text-gray-400">
-                                <span className="truncate">{line.product_name || `Item ${i + 1}`}</span>
-                                {Number(line.qty_purchased) > 1 && <span className="shrink-0 text-gray-500">×{line.qty_purchased}</span>}
-                              </span>
-                              <span className="text-gray-200 tabular-nums shrink-0">${formatMoney(line.line_cost)}</span>
-                            </div>
-                          ))}
-                        </div>
                       )}
 
                       <div className="border-t border-white/[0.06] pt-2">
