@@ -3,12 +3,9 @@
 // Everything automatic is logged in Activity with Undo.
 const DEFAULTS = {
   linkMatches: true,        // link sure matches and fill blank fields
-  createExpenses: false,    // trusted merchants (E4)
-  createPurchases: false,   // order emails with no matching purchase (E5)
   updateShipping: true,     // shipped/delivered and tracking on purchases (E5)
-  cancellations: false,     // cancel purchases when the store cancels the whole order (E5); off: a To-Do asks
   returnReminders: true,    // return windows as To-Do items (E5)
-  cashoutPayouts: true,     // cash-out receipts mark their sales paid (to the cash-out balance)
+  cashoutPayouts: true,     // cash-out receipts move sales to Waiting for Payment; a check asks on the To-Do to mark them paid
   homeState: null,          // "CA": Amazon orders shipped to another state count as resale
   personalWords: [],        // words that make an order personal ("Purina")
 };

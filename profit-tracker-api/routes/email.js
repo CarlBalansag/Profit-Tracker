@@ -17,7 +17,7 @@ const { linkPreview, willFill } = require('../services/email/linkPreview');
 const { toConfirmCount, confirmEntries, rejectEntry, namePurchase } = require('../services/email/review');
 const { getSettings, saveSettings, DEFAULTS } = require('../services/email/settings');
 const { createExpenseFromOrder, suggestRules, normalizeDomain, labelFor } = require('../services/email/rules');
-const { createPurchasesFromOrder, applyCashoutReceipts } = require('../services/email/automations');
+const { createPurchasesFromOrder, applyCashoutReceipts, payCheck, declineCheck } = require('../services/email/automations');
 
 // A cash-out receipt the user just linked marks its sales paid right away.
 const payLinkedReceipts = async (userId) => applyCashoutReceipts(prisma, userId, await getSettings(prisma, userId));
@@ -531,6 +531,25 @@ router.post('/orders/:id/purchase', isAuthenticated, async (req, res, next) => {
     if (!rows) return res.status(409).json({ error: 'This order is already linked to a purchase.' });
     res.status(201).json({ purchase_ids: rows.map((r) => r.id) });
   } catch (err) { next(err); }
+});
+
+// A cash-out check's To-Do: "Mark paid" marks the sales it pays (they were
+// waiting on their receipts); "Not this" drops the suggestion.
+router.post('/orders/:id/pay-check', isAuthenticated, async (req, res, next) => {
+  try {
+    res.json(await payCheck(prisma, req.user.id, req.params.id));
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+router.post('/orders/:id/decline-check', isAuthenticated, async (req, res, next) => {
+  try {
+    res.json(await declineCheck(prisma, req.user.id, req.params.id));
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
 });
 
 // Clears a cancellation/refund reminder once the user has handled it.

@@ -187,18 +187,29 @@ describe('email orders and matching on Postgres', () => {
   describe('trusted stores and documentation (E4)', () => {
     const receipt = () => email({ merchant: 'pirateship', kind: 'receipt', total: '14.37', payment_hint: 'Visa 4242', sent_at: new Date('2026-03-03T09:01:00Z') });
 
-    it('a trusted store rule turns receipts into reviewed expenses once, with Undo', async () => {
+    it('a trusted store rule never adds the expense on its own: the To-Do asks, and Add expense makes it once, with Undo', async () => {
       await receipt();
       const rule = await send('POST', '/api/email/rules', { merchant: 'pirateship', category: 'Shipping', tax_category: 'supplies', payment_method_id: card.id });
       expect(rule.status).toBe(201);
+      // The old "automatically" switch, still saved for some users, is ignored.
       await send('PUT', '/api/email/automation', { createExpenses: true });
-      expect(await sync.organize(prisma, user.id)).toMatchObject({ created: 1 });
-      await sync.organize(prisma, user.id);
+      expect(await sync.organize(prisma, user.id)).toMatchObject({ created: 0 });
+      expect(await prisma.expense.count()).toBe(0);
+      const order = await prisma.emailOrder.findFirst();
+      // The To-Do asks about receipts from the last 30 days; this one came in today.
+      await prisma.emailOrder.update({ where: { id: order.id }, data: { first_seen: new Date() } });
+      const { listTodos } = require('../services/todos.js');
+      const today = new Date().toISOString().slice(0, 10);
+      const todo = (await listTodos(prisma, user.id, today)).items.find((t) => t.key === `email-add-expense:${order.id}`);
+      expect(todo).toMatchObject({ title: 'Add this Pirate Ship receipt as an expense?', group: 'bookkeeping', amount: 14.37, email_order: { id: order.id, kind: 'expense' } });
+
+      expect((await send('POST', `/api/email/orders/${order.id}/expense`)).status).toBe(201);
       const expenses = await prisma.expense.findMany();
       expect(expenses).toHaveLength(1);
       expect(expenses[0]).toMatchObject({ name: 'Pirate Ship', category: 'Shipping', payment_method_id: card.id, external_id: expect.stringMatching(/^email:/) });
-      expect(expenses[0].tax_details).toMatchObject({ tax_category: 'supplies', reviewed: true, payment_status: 'paid', paid_date: '2026-03-03' });
-      expect(await prisma.emailMatch.findFirst({ where: { record_type: 'expense' } })).toMatchObject({ state: 'linked', auto: true });
+      expect(expenses[0].tax_details).toMatchObject({ tax_category: 'supplies', reviewed: true, payment_status: 'paid', paid_date: today });
+      expect(await prisma.emailMatch.findFirst({ where: { record_type: 'expense' } })).toMatchObject({ state: 'linked' });
+      expect((await listTodos(prisma, user.id, today)).items.some((t) => t.key === `email-add-expense:${order.id}`)).toBe(false);
 
       const entry = await prisma.activityLog.findFirst({ where: { source: 'email', record_type: 'expense' } });
       await activity.undoActivity(user.id, entry.id);
@@ -294,10 +305,12 @@ describe('email orders and matching on Postgres', () => {
       expect(todos.items.find((t) => t.key === `email-cancelled:${order.id}`)).toMatchObject({ title: 'Walmart order 2000123-45678901 was cancelled', urgency: 'soon' });
       expect((await send('POST', `/api/email/orders/${order.id}/handled`)).body).toEqual({ handled: true });
 
+      // Never cancelled on its own, even with the old switch still saved.
       await prisma.emailOrder.update({ where: { id: order.id }, data: { applied_status: null } });
       await send('PUT', '/api/email/automation', { cancellations: true });
       await sync.organize(prisma, user.id);
-      expect((await prisma.inventory.findUnique({ where: { id: row.id } })).cancelled_at).not.toBe(null);
+      expect((await prisma.inventory.findUnique({ where: { id: row.id } })).cancelled_at).toBe(null);
+      expect((await prisma.emailOrder.findFirst()).attention).toBe('cancelled');
     });
 
     it('says which purchase a cancellation is about, clears once it is cancelled, and comes back with Undo', async () => {
@@ -373,15 +386,16 @@ describe('email orders and matching on Postgres', () => {
       expect(await prisma.inventory.count({ where: { id: { in: made.body.purchase_ids } } })).toBe(0);
     });
 
-    it('automatic purchases wait a day and skip cancelled orders', async () => {
+    it('never adds a purchase on its own: resale-looking orders ask on the To-Do', async () => {
+      // The old "automatically" switch, still saved for some users, is ignored.
       await send('PUT', '/api/email/automation', { createPurchases: true });
-      await email({ merchant: 'target', kind: 'order', order_number: '912000000003', total: '20.00', sent_at: new Date() });
-      // Resale-looking (2 of one item): added. One plain item: a To-Do asks instead.
       await email({ merchant: 'target', kind: 'order', order_number: '912000000004', total: '30.00', items: [{ name: 'Echo Show 8', quantity: 2 }], sent_at: new Date(Date.now() - 3 * 86400000) });
       await email({ merchant: 'target', kind: 'order', order_number: '912000000006', total: '15.00', items: [{ name: 'Cat food', quantity: 1 }], sent_at: new Date(Date.now() - 3 * 86400000) });
-      await email({ merchant: 'target', kind: 'cancelled', order_number: '912000000005', total: '40.00', sent_at: new Date(Date.now() - 3 * 86400000) });
-      expect(await sync.organize(prisma, user.id)).toMatchObject({ purchasesCreated: 1 });
-      expect((await prisma.inventory.findMany()).map((r) => r.product_name)).toEqual(['Echo Show 8']);
+      await sync.organize(prisma, user.id);
+      expect(await prisma.inventory.count()).toBe(0);
+      const { listTodos } = require('../services/todos.js');
+      const todos = (await listTodos(prisma, user.id, new Date().toISOString().slice(0, 10))).items.filter((t) => t.type === 'email_add_purchase');
+      expect(todos.map((t) => t.email_order.kind)).toEqual(['purchase', 'purchase']);
       expect((await prisma.emailOrder.findFirst({ where: { order_number: '912000000006' } })).leaning).toBe('ask');
     });
 
@@ -567,16 +581,18 @@ describe('email orders and matching on Postgres', () => {
     });
 
     it('"No" on a purchase made from an email deletes it and never adds it again', async () => {
-      await send('PUT', '/api/email/automation', { createPurchases: true });
       await email({ merchant: 'target', kind: 'order', order_number: '912000000004', total: '30.00', items: [{ name: 'Echo Show 8', quantity: 2 }], sent_at: new Date(Date.now() - 3 * 86400000) });
-      expect(await sync.organize(prisma, user.id)).toMatchObject({ purchasesCreated: 1 });
+      await sync.organize(prisma, user.id);
+      // One made automatically before that stopped (older users still have these).
+      const { createPurchasesFromOrder } = require('../services/email/automations.js');
+      expect(await createPurchasesFromOrder(prisma, user.id, await prisma.emailOrder.findFirst(), { auto: true })).toBeTruthy();
       const made = await prisma.activityLog.findFirst({ where: { source: 'email', record_type: 'purchase' } });
       expect(made.detail.email_order_id).toBe((await prisma.emailOrder.findFirst()).id);
       expect((await send('POST', `/api/email/automation/${made.id}/reject`)).body).toEqual({ rejected: true });
       expect(await prisma.inventory.count()).toBe(0);
       expect(await prisma.emailOrder.findFirst()).toMatchObject({ match_state: 'unmatched', leaning: 'declined' });
 
-      expect(await sync.organize(prisma, user.id)).toMatchObject({ purchasesCreated: 0 });
+      await sync.organize(prisma, user.id);
       expect(await prisma.inventory.count()).toBe(0);
       expect((await prisma.emailOrder.findFirst()).leaning).toBe('declined');
       const today = new Date().toISOString().slice(0, 10);
@@ -682,7 +698,7 @@ describe('email orders and matching on Postgres', () => {
   });
   describe('before email goes live: no copies, no stale links, no silent stops', () => {
     // Loaded when used: the test database is swapped in by beforeAll.
-    const automations = { createMissingPurchases: (...a) => require('../services/email/automations.js').createMissingPurchases(...a), unappliedOrderIds: (...a) => require('../services/email/automations.js').unappliedOrderIds(...a) };
+    const automations = { unappliedOrderIds: (...a) => require('../services/email/automations.js').unappliedOrderIds(...a) };
     const daysAgo = (n) => new Date(Date.now() - n * 86400000);
     const byNumber = (n) => prisma.emailOrder.findFirst({ where: { order_number: n } });
     const statuses = (answers) => answers.map((a) => a.status).sort();
@@ -697,14 +713,6 @@ describe('email orders and matching on Postgres', () => {
       expect(await prisma.emailMatch.count({ where: { order_id: order.id, state: 'linked' } })).toBe(1);
       expect(await prisma.activityLog.count({ where: { source: 'email', record_type: 'purchase' } })).toBe(1);
 
-      // The automatic kind, from two syncs running at once.
-      await email({ merchant: 'target', kind: 'order', order_number: '912000000111', total: '30.00', items: [{ name: 'Board Game', quantity: 2, total: '30.00' }], sent_at: daysAgo(3) });
-      await sync.organize(prisma, user.id);
-      await prisma.emailOrder.updateMany({ where: { order_number: '912000000111' }, data: { leaning: 'kept', match_state: 'unmatched' } });
-      const made = await Promise.all([automations.createMissingPurchases(prisma, user.id), automations.createMissingPurchases(prisma, user.id)]);
-      expect(made[0] + made[1]).toBe(1);
-      expect(await prisma.inventory.count()).toBe(2);
-      expect((await byNumber('912000000111')).match_state).toBe('linked');
     });
 
     it('adds a receipt as an expense once, and only an unlinked store order or receipt', async () => {

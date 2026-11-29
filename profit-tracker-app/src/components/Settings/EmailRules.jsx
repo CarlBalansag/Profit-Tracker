@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { taxCategories } from '../../../../shared/scheduleC.mjs';
-import { useEmailAutomation, useEmailOrderMutations, useEmailRuleMutations, useEmailRules } from '../../hooks/useApi';
+import { useEmailRuleMutations, useEmailRules } from '../../hooks/useApi';
 
 const PANEL = 'rounded-xl border border-gray-800 bg-[#12121A] p-5 sm:p-6 space-y-4';
 const INPUT = 'w-full rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] px-3 py-2 text-base sm:text-sm text-[var(--dp-text-primary)] focus:outline-none focus:border-[var(--accent)]';
@@ -89,8 +89,6 @@ function RuleForm({ stores, initial, onDone }) {
 
 export function EmailRules() {
   const { data } = useEmailRules();
-  const { data: automation } = useEmailAutomation();
-  const { automation: saveAutomation } = useEmailOrderMutations();
   const { remove } = useEmailRuleMutations();
   const [editing, setEditing] = useState(null);
   if (!data) return null;
@@ -100,12 +98,8 @@ export function EmailRules() {
     <section aria-labelledby="email-rules" className={PANEL}>
       <div>
         <h2 id="email-rules" className="text-sm font-bold text-white">Trusted stores</h2>
-        <p className="mt-1 max-w-prose text-xs text-gray-500">Tell us once what a store&apos;s receipts are for, and they become expenses on their own. Add subscriptions and tools by their sender.</p>
+        <p className="mt-1 max-w-prose text-xs text-gray-500">Tell us once what a store&apos;s receipts are for, and each new one asks on your To-Do to be added as an expense. Add subscriptions and tools by their sender.</p>
       </div>
-      <label className="flex min-h-[44px] items-center gap-3 text-sm text-gray-200">
-        <input type="checkbox" checked={automation?.createExpenses ?? false} onChange={(e) => saveAutomation.mutate({ createExpenses: e.target.checked })} className="h-5 w-5 accent-[var(--accent)]" />
-        Add receipts from trusted stores as expenses automatically
-      </label>
 
       {rules.length > 0 && (
         <ul className="divide-y divide-white/[0.06]">

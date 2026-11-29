@@ -11,6 +11,7 @@ const ATTENTION_FOR_STATUS = { cancelled: 'cancelled', refund: 'refund', return:
 // refund was recorded on one of them since the store's email. A note with no
 // linked purchase left stays until the user marks it done.
 function isSettled(order, records, refunds) {
+  if (order.attention === 'check_paid') return records.length > 0 && records.every((r) => r.paid);
   if (order.attention === 'deposit_check' || !records.length) return false;
   if (records.every((r) => r.cancelled_at)) return true;
   if (order.attention !== 'refund' || !order.last_seen) return false;
@@ -36,7 +37,26 @@ async function attentionDetails(prisma, userId, orders) {
     prisma.refund.findMany({ where: { user_id: userId, inventory_id: { in: ids }, sale_id: null }, select: { inventory_id: true, date: true, created_at: true } }),
   ]) : [[], []];
   const byId = new Map(purchases.map((p) => [p.id, p]));
+  // A check that pays sales waiting on their receipts: the sales it would mark paid.
+  const checks = open.filter((o) => o.attention === 'check_paid');
+  const suggested = checks.length ? await prisma.emailMatch.findMany({
+    where: { user_id: userId, order_id: { in: checks.map((o) => o.id) }, state: 'suggested', record_type: 'sale' },
+    select: { order_id: true, record_ids: true },
+  }) : [];
+  const saleIds = [...new Set(suggested.flatMap((m) => m.record_ids))];
+  const sales = saleIds.length ? await prisma.sales.findMany({
+    where: { id: { in: saleIds }, inventory: { user_id: userId } },
+    include: { inventory: { select: { product_name: true } } },
+  }) : [];
+  const saleById = new Map(sales.map((s) => [s.id, s]));
+  for (const order of checks) {
+    const records = [...new Set(suggested.filter((m) => m.order_id === order.id).flatMap((m) => m.record_ids))]
+      .map((id) => saleById.get(id)).filter(Boolean)
+      .map((s) => ({ id: s.id, inventory_id: s.inventory_id, name: s.inventory?.product_name || 'Sale', quantity: s.quantity, paid: Boolean(s.paid_at) }));
+    out.set(order.id, { settled: isSettled(order, records), records });
+  }
   for (const order of open) {
+    if (order.attention === 'check_paid') continue;
     const linked = [...new Set(matches.filter((m) => m.order_id === order.id).flatMap((m) => m.record_ids))]
       .map((id) => byId.get(id)).filter(Boolean);
     out.set(order.id, {
