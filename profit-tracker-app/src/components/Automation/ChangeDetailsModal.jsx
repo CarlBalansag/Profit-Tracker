@@ -3,40 +3,85 @@ import { createPortal } from 'react-dom';
 import { ArrowRight, ExternalLink, Mail, X } from 'lucide-react';
 import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { changeDetails } from '../../utils/changeDetails';
+import { hasRecordForm } from '../../utils/recordForm';
+import RecordForm from './RecordForm';
 
-// Details of one automatic change: each field it wrote, before -> now, read
-// from the change's own Activity snapshot. Read-only; Confirm / No stay on
-// the row (and are repeated here for a phone, where the row is far away).
+// Details of one automatic change, laid out like the Review & link window:
+// the email it came from on top, then each field it wrote, highlighted, with
+// what it was before. Read from the change's own Activity snapshot.
 
 const day = (iso) => (iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '');
 const LINK = 'inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--accent)] hover:bg-white/[0.05]';
 
-// The emails this order came from, each opening in Gmail, and the store's
-// order page when it has one.
-function SourceEmails({ source }) {
+// The email this change came from, as the Review & link window shows an
+// order: store and number on top, the email's subject, and an Open link. Older
+// emails for the same order fold under it.
+function SourceEmail({ source }) {
   const emails = (source.emails || []).filter((m) => m.subject || m.url);
-  if (!emails.length && !source.store_url) return null;
+  const main = source.email || emails.at(-1);
+  const others = emails.filter((m) => m !== main && m.subject !== main?.subject);
   return (
-    <section aria-label="From your email">
-      <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
-        From your email{source.order_number ? ` · ${source.store} ${source.order_number}` : ''}
-      </h3>
-      <ul className="divide-y divide-white/[0.05] rounded-xl bg-white/[0.03]">
-        {emails.map((m, i) => (
-          <li key={`${m.sent_at}-${i}`} className="flex items-center gap-2 px-3 py-1.5">
-            <Mail size={13} aria-hidden="true" className="shrink-0 text-gray-500" />
-            <span className="min-w-0 flex-1 truncate text-sm text-gray-200" title={m.subject || undefined}>{m.subject || 'No subject'}</span>
-            <span className="shrink-0 text-[11px] tabular-nums text-gray-500">{day(m.sent_at)}</span>
-            {m.url && <a href={m.url} target="_blank" rel="noopener noreferrer" className={LINK}>Open<span className="sr-only"> {m.subject} in Gmail (new tab)</span><ExternalLink size={11} aria-hidden="true" /></a>}
-          </li>
-        ))}
-      </ul>
-      {source.store_url && (
-        <a href={source.store_url} target="_blank" rel="noopener noreferrer" className={`${LINK} mt-1.5 -ml-2`}>
-          See the order on {source.store}<ExternalLink size={11} aria-hidden="true" />
-        </a>
+    <section aria-label="From your email" className="rounded-xl bg-white/[0.03] px-3.5 py-3">
+      <div className="flex gap-3">
+        <Mail size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-gray-500" />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium text-gray-100">
+            {[source.store, source.order_number].filter(Boolean).join(' ') || 'From your email'}
+            {main?.sent_at && <span className="ml-2 text-xs font-normal text-gray-500">{day(main.sent_at)}</span>}
+          </p>
+          {main?.subject && <p className="mt-0.5 line-clamp-2 text-xs text-gray-400 [overflow-wrap:anywhere]">{main.subject}</p>}
+          <div className="mt-1 flex flex-wrap gap-x-1 -ml-2">
+            {main?.url && <a href={main.url} target="_blank" rel="noopener noreferrer" className={LINK}>Open email<span className="sr-only"> {main.subject} (new tab)</span><ExternalLink size={11} aria-hidden="true" /></a>}
+            {source.store_url && <a href={source.store_url} target="_blank" rel="noopener noreferrer" className={LINK}>Order on {source.store}<ExternalLink size={11} aria-hidden="true" /></a>}
+          </div>
+        </div>
+      </div>
+      {others.length > 0 && (
+        <details className="mt-2 border-t border-white/[0.05] pt-2">
+          <summary className="cursor-pointer text-xs text-gray-500">{others.length === 1 ? '1 more email' : `${others.length} more emails`} for this order</summary>
+          <ul className="mt-1.5 space-y-1">
+            {others.map((m, i) => (
+              <li key={`${m.sent_at}-${i}`} className="flex items-center gap-2 text-xs">
+                <span className="min-w-0 flex-1 truncate text-gray-400" title={m.subject || undefined}>{m.subject || 'No subject'}</span>
+                <span className="shrink-0 tabular-nums text-gray-500">{day(m.sent_at)}</span>
+                {m.url && <a href={m.url} target="_blank" rel="noopener noreferrer" className={LINK}>Open<span className="sr-only"> {m.subject} (new tab)</span></a>}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </section>
+  );
+}
+
+const BLANK = new Set(['—', '', null, undefined]);
+
+// One field, the way Review & link shows a fill: highlighted, with what it was
+// (or "blank") and what it is now.
+function ChangedField({ row, removed }) {
+  if (row.before === undefined) {
+    return (
+      <div className="grid grid-cols-[minmax(84px,auto)_1fr] items-baseline gap-x-3 rounded-lg border-l-2 border-transparent px-3 py-2">
+        <dt className="text-xs text-gray-500">{row.label}</dt>
+        <dd className={`min-w-0 whitespace-pre-line text-sm [overflow-wrap:anywhere] ${removed ? 'text-gray-500 line-through' : 'text-gray-200'}`}>{row.after}</dd>
+      </div>
+    );
+  }
+  const wasBlank = BLANK.has(row.before);
+  return (
+    <div className="grid grid-cols-[minmax(84px,auto)_1fr] items-baseline gap-x-3 rounded-lg border-l-2 border-[color:var(--accent)] bg-[var(--accent-bg)] px-3 py-2">
+      <dt className="text-xs font-semibold text-[var(--dp-accent-text)]">{row.label}</dt>
+      <dd className="min-w-0 text-sm">
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          {wasBlank
+            ? <span className="text-xs italic text-gray-500">blank</span>
+            : <span className="text-gray-500 line-through decoration-gray-600 [overflow-wrap:anywhere]">{row.before}</span>}
+          <ArrowRight size={12} aria-hidden="true" className="text-[var(--dp-accent-text)]" />
+          <span className="whitespace-pre-line font-semibold text-[var(--dp-text-primary)] [overflow-wrap:anywhere]">{row.after}</span>
+          <span className="sr-only">(was {wasBlank ? 'blank' : row.before}, now {row.after})</span>
+        </span>
+      </dd>
+    </div>
   );
 }
 
@@ -73,6 +118,7 @@ export default function ChangeDetailsModal({ entry, change, actions, onClose, on
   const modalRef = useModalKeyboard(Boolean(entry), onClose, closeRef);
   if (!entry) return null;
   const { sections, note } = changeDetails(entry);
+  const asForm = hasRecordForm(entry);
 
   // Into the workspace root (as Cashout's modals do), above the sidebar and
   // with the theme's variables.
@@ -85,12 +131,13 @@ export default function ChangeDetailsModal({ entry, change, actions, onClose, on
         role="dialog"
         aria-modal="true"
         aria-labelledby="change-details-title"
-        className="relative flex max-h-[92vh] w-full flex-col rounded-t-2xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] text-[var(--dp-text-primary)] dp-elevated sm:max-w-lg sm:rounded-2xl"
+        className="relative flex max-h-[92vh] w-full flex-col rounded-t-2xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] text-[var(--dp-text-primary)] dp-elevated sm:max-w-2xl sm:rounded-2xl"
       >
         <div className="flex items-start justify-between gap-3 border-b border-[color:var(--dp-border)] px-5 pb-4 pt-5">
           <div className="min-w-0">
             <h2 id="change-details-title" className="text-base font-semibold">{change.title}</h2>
-            <p className="mt-0.5 truncate text-xs text-gray-500">{[change.subject, when(entry.created_at)].filter(Boolean).join(' · ')}</p>
+            <p className="mt-0.5 line-clamp-2 text-xs text-gray-500 [overflow-wrap:anywhere]">{[change.subject, when(entry.created_at)].filter(Boolean).join(' · ')}</p>
+            <p className="mt-1 text-xs text-gray-500">{asForm ? "Highlighted fields are what this change wrote. Greyed-out parts weren't touched." : 'What this change did.'}</p>
           </div>
           <button ref={closeRef} type="button" aria-label="Close" onClick={onClose} className="-mr-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-gray-400 hover:text-[var(--dp-text-primary)]">
             <X size={16} aria-hidden="true" />
@@ -99,32 +146,17 @@ export default function ChangeDetailsModal({ entry, change, actions, onClose, on
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {entry.purchase?.placeholder && onName && <NameForm purchase={entry.purchase} busy={busy} onName={onName} />}
-          {sections.map((section) => (
+          {entry.email_source && <SourceEmail source={entry.email_source} />}
+          {asForm && <RecordForm entry={entry} />}
+          {!asForm && sections.map((section) => (
             <section key={section.title} aria-label={section.title}>
-              <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-500">{section.title}</h3>
-              <dl className="divide-y divide-white/[0.05] rounded-xl bg-white/[0.03]">
-                {section.rows.map((row) => (
-                  <div key={row.label} className="grid grid-cols-[minmax(84px,auto)_1fr] items-baseline gap-x-3 px-3 py-2">
-                    <dt className="text-xs text-gray-500">{row.label}</dt>
-                    <dd className="min-w-0 text-sm">
-                      {row.before !== undefined ? (
-                        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                          <span className="break-words text-gray-500 line-through decoration-gray-600">{row.before}</span>
-                          <ArrowRight size={12} aria-hidden="true" className="text-[var(--accent)]" />
-                          <span className="break-words font-semibold text-[var(--dp-text-primary)]">{row.after}</span>
-                          <span className="sr-only">(was {row.before}, now {row.after})</span>
-                        </span>
-                      ) : (
-                        <span className={`whitespace-pre-line break-words ${section.removed ? 'text-gray-500 line-through' : 'text-gray-200'}`}>{row.after}</span>
-                      )}
-                    </dd>
-                  </div>
-                ))}
+              <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-500">{sections.length === 1 && !section.created && !section.removed ? 'What changed' : section.title}</h3>
+              <dl className="space-y-0.5">
+                {section.rows.map((row) => <ChangedField key={row.label} row={row} removed={section.removed} />)}
               </dl>
             </section>
           ))}
-          {!sections.length && <p className="text-sm text-gray-500">No field details were saved for this change.</p>}
-          {entry.email_source && <SourceEmails source={entry.email_source} />}
+          {!asForm && !sections.length && <p className="text-sm text-gray-500">No field details were saved for this change.</p>}
           {note && <p className="text-xs text-gray-500">{note}</p>}
         </div>
 

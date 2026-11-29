@@ -186,7 +186,67 @@ async function namePurchase(userId, entryId, name) {
 // made from an email, `purchase`: { id, name, placeholder, hints }.
 async function attachSources(userId, entries) {
   const withPurchases = await attachPurchases(userId, entries);
-  return attachEmails(userId, withPurchases);
+  const withRecords = await attachRecords(userId, withPurchases);
+  return attachEmails(userId, withRecords);
+}
+
+// The record a change touched, as it is now, for the Details window (shown as
+// the whole form, with the fields the change wrote highlighted):
+// `record`: { purchase: {...}, sale: {...} | null }. A link points at the
+// record its order is linked to.
+const num = (exact, plain) => (exact != null ? Number(exact) : plain != null ? Number(plain) : null);
+function purchaseFields(row) {
+  return {
+    id: row.id, product_name: row.product_name, category: row.category, store: row.vendor?.name || null,
+    unit_purchase_cost: num(row.unit_purchase_cost_decimal, row.unit_purchase_cost), qty_purchased: row.qty_purchased,
+    sales_tax: num(row.sales_tax_decimal, row.sales_tax), shipping_cost_inbound: num(row.shipping_cost_inbound_decimal, row.shipping_cost_inbound),
+    fees: num(row.fees_decimal, row.fees), purchase_date: row.purchase_date, return_by_date: row.return_by_date ?? null,
+    receiving_status: row.receiving_status ?? null, order_number: row.order_number ?? null, tracking_number: row.tracking_number ?? null,
+  };
+}
+function saleFields(row) {
+  return {
+    id: row.id, platform: row.platform?.name || null, unit_price: num(row.unit_price_decimal, row.unit_price), quantity: row.quantity,
+    commission_fee: num(row.commission_fee_decimal, row.commission_fee), sale_shipping: num(row.sale_shipping_decimal, row.sale_shipping),
+    sale_date: row.sale_date, payout_date: row.payout_date, workflow_status: row.workflow_status ?? null, tracking_number: row.tracking_number ?? null,
+    paid_at: row.paid_at, paid_amount: row.paid_amount != null ? Number(row.paid_amount) : null, payout_account: row.payout_account ?? null,
+    paid_reference: row.paid_reference ?? null, notes: row.notes ?? null,
+  };
+}
+async function attachRecords(userId, entries) {
+  const wants = new Map();
+  for (const entry of entries) {
+    const d = entry.detail || {};
+    let sale = entry.record_type === 'sale' ? entry.record_id : null;
+    let purchase = entry.record_type === 'purchase' ? entry.record_id : null;
+    if (entry.record_type === 'email_link' && entry.record_id) {
+      const match = await prisma.emailMatch.findFirst({ where: { user_id: userId, order_id: entry.record_id, state: 'linked' }, orderBy: { decided_at: 'desc' } }).catch(() => null);
+      if (match?.record_type === 'sale') sale = match.record_ids[0] || null;
+      if (match?.record_type === 'purchase') purchase = match.record_ids[0] || null;
+    }
+    for (const row of d.rows || []) {
+      if (row.model === 'sales' && !sale) sale = row.id;
+      if (row.model === 'inventory' && !purchase) purchase = row.id;
+    }
+    if (sale || purchase) wants.set(entry.id, { sale, purchase });
+  }
+  if (!wants.size) return entries;
+  const saleIds = [...new Set([...wants.values()].map((w) => w.sale).filter(Boolean))];
+  const sales = saleIds.length ? await prisma.sales.findMany({ where: { id: { in: saleIds }, inventory: { user_id: userId } }, select: { id: true, inventory_id: true } }) : [];
+  const saleInventory = new Map(sales.map((s) => [s.id, s.inventory_id]));
+  const inventoryIds = [...new Set([...wants.values()].map((w) => w.purchase || saleInventory.get(w.sale)).filter(Boolean))];
+  const rows = await prisma.inventory.findMany({
+    where: { id: { in: inventoryIds }, user_id: userId },
+    include: { vendor: { select: { name: true } }, sales: { include: { platform: { select: { name: true } } } } },
+  });
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  return entries.map((entry) => {
+    const want = wants.get(entry.id);
+    const row = want && byId.get(want.purchase || saleInventory.get(want.sale));
+    if (!row) return entry;
+    const sale = want.sale ? row.sales.find((s) => s.id === want.sale) : null;
+    return { ...entry, record: { purchase: purchaseFields(row), sale: sale ? saleFields(sale) : null } };
+  });
 }
 
 async function attachPurchases(userId, entries) {
