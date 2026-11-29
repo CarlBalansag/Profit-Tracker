@@ -1,5 +1,6 @@
 import React from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
+import { Check } from 'lucide-react';
 import { STATUS } from './goalMeta';
 
 // Capitalised so the linter sees them used in JSX.
@@ -46,11 +47,11 @@ export function GoalBar({ goal, thin = false, delay = 0 }) {
 }
 
 /** A small ring for a goal's share done, with the percent inside. */
-export function GoalRing({ goal, size = 44, delay = 0 }) {
+export function GoalRing({ goal, size = 52, delay = 0 }) {
   const reduce = useReducedMotion();
   const p = goal.progress || {};
   const pct = Math.max(0, Math.min(100, p.pct ?? 0));
-  const stroke = 5;
+  const stroke = 4;
   const r = (size - stroke) / 2;
   const circumference = 2 * Math.PI * r;
   const color = (STATUS[p.status] || STATUS.on).bar;
@@ -66,8 +67,11 @@ export function GoalRing({ goal, size = 44, delay = 0 }) {
           transition={{ duration: 1.1, ease: EASE, delay }}
         />
       </svg>
-      <span className="absolute inset-0 flex items-center justify-center text-[11px] font-bold tabular-nums text-[var(--dp-text-primary)]">
-        {Math.round(p.pct ?? 0)}%
+      {/* A reached goal shows a check, not "4194%", which no ring can hold. */}
+      <span className="absolute inset-0 flex items-center justify-center text-[10px] font-bold tabular-nums text-[var(--dp-text-primary)]">
+        {p.status === 'done' || pct >= 100
+          ? <><Check size={Math.round(size * 0.36)} strokeWidth={3} aria-hidden="true" style={{ color }} /><span className="sr-only">Done</span></>
+          : `${Math.round(p.pct ?? 0)}%`}
       </span>
     </div>
   );

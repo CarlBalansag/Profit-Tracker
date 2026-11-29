@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import DashboardGoalsCard from './DashboardGoalsCard';
 import GoalCard from './GoalCard';
-import { goalName, neededText, formatValue, byUrgency } from './goalMeta';
+import GoalGroupCard from './GoalGroupCard';
+import { goalName, neededText, formatValue, byUrgency, groupGoals } from './goalMeta';
+import { fireEvent } from '@testing-library/react';
 
 afterEach(cleanup);
 
@@ -90,5 +92,31 @@ describe('Dashboard goals card', () => {
     const old = { id: 'old', metric: 'netProfit', target_30d: 2500, active: true };
     const { container } = render(<DashboardGoalsCard goals={[old]} onNavigate={vi.fn()} />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('Repeating goals of one type', () => {
+  const week = goal({ id: 'w', repeat: 'week', target: 10, progress: { current: 419, pct: 4190, status: 'done' } });
+  const year = goal({ id: 'y', repeat: 'year', target: 1000 });
+  const month = goal({ id: 'm', repeat: 'month', target: 100 });
+
+  it('share one card, week then month then year; card bonuses and named goals stay on their own', () => {
+    const groups = groupGoals([year, cardBonus, week, tax, month]);
+    expect(groups.map((g) => g.goals.map((x) => x.id))).toEqual([['w', 'm', 'y'], ['ink'], ['tax']]);
+  });
+
+  it('shows a row per period that opens that goal for editing', () => {
+    const onEdit = vi.fn();
+    render(<GoalGroupCard goals={[week, month, year]} onEdit={onEdit} />);
+    expect(screen.getByRole('heading', { name: 'Net profit' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Net profit this month' }));
+    expect(onEdit).toHaveBeenCalledWith(month);
+    expect(screen.getAllByRole('button', { name: /^Edit Net profit/ })).toHaveLength(3);
+  });
+
+  it('shows a reached goal on the Dashboard as a check, not a huge percent', () => {
+    render(<DashboardGoalsCard goals={[profit, week]} onNavigate={vi.fn()} />);
+    expect(screen.queryByText('4190%')).not.toBeInTheDocument();
+    expect(screen.getByText('Done', { selector: '.sr-only' })).toBeInTheDocument();
   });
 });
