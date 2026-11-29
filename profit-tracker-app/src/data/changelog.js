@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.58',
+    date: '2026-11-29',
+    notes: "Add Transaction can now hold several items from one receipt, like the same item in two colors: enter the store, card and tax once, and the tax is split by price. Purchases from the same receipt show a tag on Transactions that shows just that receipt.",
+  },
+  {
     version: '1.57',
     date: '2026-11-28',
     notes: "Removing a cashout commitment that wasn't committed yet now also deletes the purchase and sale it logged, with Undo. When a save can't go through, the message now says why instead of \"Internal Server Error\".",
