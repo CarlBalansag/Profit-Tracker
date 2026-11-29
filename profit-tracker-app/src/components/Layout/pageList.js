@@ -1,9 +1,9 @@
 // Every page you can go to, with the words people might type for it.
 export function pageList({ hasCashoutAccess = false, scheduleC = false } = {}) {
   return [
-    { label: 'Dashboard', to: '/', group: 'Today', words: 'home overview profit' },
-    { label: 'To-Do', to: '/todos', group: 'Today', words: 'tasks attention reminders' },
-    { label: 'Calendar', to: '/calendar', group: 'Today', words: 'dates schedule' },
+    { label: 'Dashboard', to: '/', group: 'Overview', words: 'home overview profit' },
+    { label: 'To-Do', to: '/todos', group: 'Overview', words: 'tasks attention reminders' },
+    { label: 'Calendar', to: '/calendar', group: 'Overview', words: 'dates schedule' },
     { label: 'Log a buy', to: '/add-transaction', group: 'Action', words: 'add transaction purchase buy log new' },
     { label: 'Record sale', to: '/add-sale', group: 'Action', words: 'record sell sold new' },
     { label: 'Transactions', to: '/transactions', group: 'Stock', words: 'history purchases sales' },

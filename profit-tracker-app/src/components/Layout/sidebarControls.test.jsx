@@ -143,7 +143,7 @@ describe('Collapse on narrow screens', () => {
 describe('Sidebar groups', () => {
   it('groups pages by how you work; Books starts open on desktop and remembers a fold', async () => {
     renderSidebar();
-    expect(screen.queryByRole('button', { name: /^today$/i })).toBeNull(); // Today can't be folded away
+    expect(screen.queryByRole('button', { name: /^overview$/i })).toBeNull(); // Overview can't be folded away
     for (const name of [/^stock$/i, /^money$/i, /^books$/i]) {
       expect(screen.getByRole('button', { name })).toHaveAttribute('aria-expanded', 'true');
     }

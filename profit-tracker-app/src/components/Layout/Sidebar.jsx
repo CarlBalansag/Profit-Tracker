@@ -268,7 +268,7 @@ const Sidebar = ({ isOpen, setIsOpen, isCollapsed: collapsedPref, setIsCollapsed
           <NavMarker marker={marker} className="!mt-0 rounded-md bg-[var(--dp-accent-bg)]" />
           {/* A ledger: each place carries the one live figure that says whether
               it needs you, in a single right-aligned column. */}
-          <SidebarSection title="Today" isCollapsed={isCollapsed} foldable={false}>
+          <SidebarSection title="Overview"isCollapsed={isCollapsed} foldable={false}>
             {!inBar && <NavItem icon={LayoutDashboard} label="Dashboard" to="/" isCollapsed={isCollapsed} />}
             <NavItem icon={ListChecks} label="To-Do" to="/todos" isCollapsed={isCollapsed} figure={fig('/todos')} />
             <NavItem icon={CalendarDays} label="Calendar" to="/calendar" isCollapsed={isCollapsed} />
