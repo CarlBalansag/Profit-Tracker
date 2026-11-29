@@ -88,7 +88,7 @@ describe('theme colour rules', () => {
 
 describe('page width', () => {
   it.each([
-    ['AddSale', 'max-w-5xl 3xl:max-w-6xl'],
+    ['AddSale', 'max-w-7xl'],
     ['AddTransaction', 'max-w-7xl'],
     ['Analytics', 'max-w-7xl'],
     ['CashFlow', 'max-w-6xl'],

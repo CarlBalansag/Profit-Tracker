@@ -71,7 +71,7 @@ describe('Add Transaction sold section: label paid with', () => {
   it('shows the card picker next to Sale Shipping and sends the chosen card with the new purchase', async () => {
     render(<MemoryRouter><AddTransaction /></MemoryRouter>);
     expect(screen.queryByLabelText('Label Paid With')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Has this item been sold/ }));
+    fireEvent.click(screen.getByRole('switch', { name: /Has this item been sold/ }));
     const select = screen.getByLabelText('Label Paid With');
     expect(Array.from(select.options).map((o) => o.textContent)).toEqual(['From payout', 'Chase Freedom Flex', 'Wells Fargo Debit']);
     fireEvent.change(document.querySelector('input[name="product_name"]'), { target: { name: 'product_name', value: 'New thing' } });

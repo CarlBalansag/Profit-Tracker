@@ -1,11 +1,15 @@
 import { formatMoney, formatSignedDollars } from '../utils/money';
-import { batchCost, allocatedCost, effectiveCashbackRate, saleEconomics } from '../../../shared/finance.mjs';
-import React, { useState, useEffect, useId, useRef } from 'react';
+import { batchCost, effectiveCashbackRate, saleEconomics } from '../../../shared/finance.mjs';
+import React, { useState, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import {
   Package, ShoppingCart, Truck, CreditCard, DollarSign, Plus,
-  Paperclip, X, Hash, MapPin, ChevronDown, CheckCircle2, StickyNote, AlertTriangle, Copy, Trash2
+  Paperclip, X, Hash, MapPin, ChevronDown, CheckCircle2, StickyNote, AlertTriangle, Copy, Trash2, Check, Receipt
 } from 'lucide-react';
+import CountUp from '../components/UI/CountUp';
+import { useMatchMedia } from '../hooks/useMatchMedia';
+import { Field, QtyStepper, SlideTabs, SectionTitle, SumRow, SaveResult } from '../components/UI/FormBits';
+import { inputCls, useFirstInvalidFocus } from '../utils/formHelpers';
 import { useNavigate } from 'react-router-dom';
 import { addDays, localToday } from '../utils/returnWindow';
 import { usePaymentMethods, usePlatforms, useBuyers, useInvalidate, apiFetch, useProductNote, useProductNoteMutations, useProductNames, useRecentTransaction } from '../hooks/useApi';
@@ -32,39 +36,7 @@ const CATEGORIES = ['Electronics', 'Apparel', 'Home', 'Grocery', 'Auto', 'Sports
 const newLineKey = () => `line-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 const blankLine = () => ({ key: newLineKey(), product_name: '', category: '', unit_purchase_cost: '', qty_purchased: 1 });
 
-// ── Stable module-level components (MUST be outside the component to avoid focus loss) ──
-const Field = ({ label, children, className, tip, tipName, tipAlign, tipWidth = 'w-72' }) => {
-  const generatedId = useId();
-  const wrapperRef = useRef(null);
-  const labelRef = useRef(null);
-  // Fields hold anything from a plain input to a wrapped or swapped control, so
-  // the label links to whichever real control is inside after each render.
-  useEffect(() => {
-    const control = wrapperRef.current?.querySelector('input:not([type="hidden"]), select, textarea');
-    if (control) {
-      control.id ||= generatedId;
-      labelRef.current.htmlFor = control.id;
-    } else {
-      labelRef.current.removeAttribute('for');
-    }
-  });
-  return (
-    <div ref={wrapperRef} className={className}>
-      {tip ? (
-        <div className="flex items-center gap-1.5 mb-1.5">
-          <label ref={labelRef} className="block text-xs font-medium text-gray-400">{label}</label>
-          <InfoTip name={tipName || label} text={tip} align={tipAlign} width={tipWidth} />
-        </div>
-      ) : (
-        <label ref={labelRef} className="block text-xs font-medium text-gray-400 mb-1.5">{label}</label>
-      )}
-      {children}
-    </div>
-  );
-};
-
-const inputCls = (accent = 'purple') =>
-  `w-full bg-white/[0.02] border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-${accent}-500/50 transition-colors`;
+// Field, inputCls and the other form pieces are shared with Record Sale (components/UI/FormBits.jsx).
 
 // One more item on the same receipt (item 2 onwards). Item 1 is the form's own
 // product fields. `share` is this item's cost with its part of the receipt's
@@ -188,13 +160,21 @@ const AddTransaction = () => {
 
   const saved = loadDraft();
   const [formData, setFormData] = useState(saved?.form ?? defaultForm);
+  // A purchase left unsaved in the last 30 minutes comes back; say so, so the
+  // next item isn't logged with the last one's store, card and quantity.
+  const [draftRestored, setDraftRestored] = useState(() => !!saved?.form?.product_name?.trim());
   const [cashbackOverrideMode, setCashbackOverrideMode] = useState(() =>
     saved?.form?.cashback_earned !== '' && saved?.form?.cashback_earned !== undefined ? 'amount'
       : saved?.form?.cashback_rate !== '' && saved?.form?.cashback_rate !== undefined ? 'rate'
         : 'default'
   );
   const [itemSold, setItemSold] = useState(false);
-  const [showCashbackProfit, setShowCashbackProfit] = useState(false);
+  // What was just saved, shown in place of the form.
+  const [result, setResult] = useState(null);
+  const scrollRef = useRef(null);
+  const focusFirstInvalid = useFirstInvalidFocus();
+  // Phones keep Save in a bar at the bottom; wider screens under the summary.
+  const isPhone = useMatchMedia('(max-width: 767px), (max-height: 500px) and (pointer: coarse)');
 
   const { data: paymentMethods = [] } = usePaymentMethods();
   const { data: platforms = [] } = usePlatforms();
@@ -375,6 +355,59 @@ const AddTransaction = () => {
   // receipt's tax, shipping, fees, gift card and cashback.
   const receiptLines = () => splitReceipt([firstLine(), ...extraItems], formData, Number(cashbackAmount.toFixed(2)));
 
+  // What the saved screen shows, taken when Save is pressed.
+  const savedSnapshot = (count) => {
+    const giftCard = parseFloat(formData.gift_card_amount) || 0;
+    const salePrice = parseFloat(formData.sale_price) || 0;
+    const sold = itemSold && !multi && salePrice > 0;
+    const economics = sold ? saleEconomics(cashbackInventory, { quantity: parseInt(formData.qty_sold) || 1, unit_price: salePrice,
+      commission_fee: formData.commission_fee, sale_shipping: formData.sale_shipping }, cashbackRate) : null;
+    return {
+      count,
+      name: formData.product_name.trim() || 'the item',
+      vendor: platforms.find(p => p.id === formData.vendor_id)?.name,
+      netCost: Math.max(0, totalCost - giftCard),
+      cashback: cashbackAmount,
+      points: isPointsCard(selectedCard),
+      profit: economics ? economics.netProfit : null,
+    };
+  };
+
+  const showSaved = (snapshot) => {
+    setResult(snapshot);
+    scrollRef.current?.scrollTo?.({ top: 0 });
+  };
+
+  // Back to an empty form for the next purchase. Store, card and date are
+  // usually the same on a haul, so they stay.
+  const logAnother = () => {
+    setFormData(prev => ({
+      ...defaultForm,
+      purchase_date: prev.purchase_date || localToday(),
+      vendor_id: prev.vendor_id,
+      account_id: prev.account_id,
+      payment_method_id: prev.payment_method_id,
+      status: prev.status,
+    }));
+    setCashbackOverrideMode('default');
+    setItemSold(false);
+    setShowExtra(false);
+    setAttachedFiles([]);
+    setSuggestionDismissed(false);
+    setRecentQueryName('');
+    setResult(null);
+    scrollRef.current?.scrollTo?.({ top: 0 });
+  };
+
+  // Drop a restored draft and start from an empty form.
+  const startOver = () => {
+    setFormData({ ...defaultForm, purchase_date: localToday() });
+    setCashbackOverrideMode('default');
+    setItemSold(false);
+    setAttachedFiles([]);
+    setDraftRestored(false);
+  };
+
   const submitBatch = () => {
     const shared = {
       vendor_id: formData.vendor_id,
@@ -412,6 +445,7 @@ const AddTransaction = () => {
         throw err;
       }
     })();
+    const snapshot = savedSnapshot(items.length);
     const toastId = toast.loading(pendingReceiptIds ? 'Attaching receipt...' : `Saving ${items.length} items...`);
     submitPromise.then(({ attachedReceipt, activityId }) => {
       localStorage.removeItem(DRAFT_KEY);
@@ -424,12 +458,12 @@ const AddTransaction = () => {
         else if (noteData?.note) removeNote.mutate();
       }
       invalidate.all();
-      setTimeout(() => navigate('/transactions'), 800);
       toastWithUndo(
         `${items.length} items added${attachedReceipt ? ' with the receipt' : ''}`,
         activityId, invalidate.all, { id: toastId },
       );
-    }, (err) => toast.error(`Failed: ${err.message}`, { id: toastId }));
+      showSaved(snapshot);
+    }, (err) => toast.error(`Couldn't save: ${err.message}`, { id: toastId }));
   };
 
   const handleSubmit = async (e) => {
@@ -462,6 +496,7 @@ const AddTransaction = () => {
 
     // A loading toast that turns into the success toast, which carries Undo
     // (removes the purchase you just added).
+    const snapshot = savedSnapshot(1);
     const toastId = toast.loading(pendingReceiptInventoryId ? 'Attaching receipt...' : 'Saving transaction...');
     submitPromise.then(({ attachedReceipt, activityId }) => {
         localStorage.removeItem(DRAFT_KEY);
@@ -478,12 +513,12 @@ const AddTransaction = () => {
           }
         }
         invalidate.all();
-        setTimeout(() => navigate('/transactions'), 800);
         toastWithUndo(
-          attachedReceipt ? 'Transaction and receipt added successfully!' : 'Transaction added successfully!',
+          attachedReceipt ? `Added ${snapshot.name} with its receipt` : `Added ${snapshot.name}`,
           activityId, invalidate.all, { id: toastId },
         );
-    }, (err) => toast.error(`Failed: ${err.message}`, { id: toastId }));
+        showSaved(snapshot);
+    }, (err) => toast.error(`Couldn't save: ${err.message}`, { id: toastId }));
   };
 
   // With several items, the subtotal is the whole receipt's.
@@ -591,6 +626,9 @@ const AddTransaction = () => {
         })
       : null;
 
+    // Phones show the rate under Payment Method instead: a toast would cover Save.
+    if (isPhone) return;
+
     if (match) {
       const base = card.default_cashback_rate || 0;
       const boosted = match.rate > base;
@@ -622,139 +660,148 @@ const AddTransaction = () => {
   }, [formData.payment_method_id, formData.vendor_id]);
 
   // dollarInput is a render helper (not a component) — safe inside the component
-  const dollarInput = (name, placeholder = '0.00', accent = 'blue') => (
+  const dollarInput = (name, placeholder = '0.00', { required = false } = {}) => (
     <div className="relative">
-      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
       <input
         type="number" inputMode="decimal" step="0.01" name={name}
         value={formData[name]} onChange={handleChange}
-        className={`${inputCls(accent)} pl-7`}
+        className={`${inputCls()} pl-7 tabular-nums`}
         placeholder={placeholder}
+        min="0"
+        required={required}
       />
     </div>
   );
 
+  const giftCard = parseFloat(formData.gift_card_amount) || 0;
+  const netCost = Math.max(0, totalCost - giftCard);
+  const saveLabel = multi ? `Add ${extraItems.length + 1} items` : 'Add Transaction';
+  // The reminder only matters once there's a purchase to remind about.
+  const showProofReminder = !!formData.vendor_id && Number(formData.unit_purchase_cost) > 0
+    && !formData.tracking_number && attachedFiles.length === 0;
+
+  // Sold right away: what the sale comes to (single item only).
+  const salePrice = parseFloat(formData.sale_price) || 0;
+  const qtySold = parseInt(formData.qty_sold) || 1;
+  const showSale = itemSold && !multi && salePrice > 0;
+  const saleEcon = saleEconomics(cashbackInventory, { quantity: qtySold, unit_price: salePrice,
+    commission_fee: formData.commission_fee, sale_shipping: formData.sale_shipping }, cashbackRate);
+  const saleShipping = parseFloat(formData.sale_shipping) || 0;
+  const saleFees = parseFloat(formData.commission_fee) || 0;
+
+  if (result) {
+    return (
+      <div ref={scrollRef} className="h-full overflow-auto">
+        <div className="pt-form w-full max-w-7xl mx-auto px-4 py-6 sm:px-6">
+          <div className="mb-6">
+            <h1 className="text-2xl font-bold text-white">Add Transaction</h1>
+            <p className="text-gray-400 text-sm mt-1">Saved. Undo is on the message at the bottom for a few seconds.</p>
+          </div>
+          <SaveResult
+            title={result.count > 1 ? `${result.count} items added` : 'Purchase added'}
+            detail={`${result.count > 1 ? `${result.name} and ${result.count - 1} more` : result.name}${result.vendor ? ` from ${result.vendor}` : ''}`}
+            rows={[
+              { label: 'Net cost', value: `$${formatMoney(result.netCost)}` },
+              ...(result.cashback > 0 ? [{ label: result.points ? 'Points value' : 'Cashback earned', value: `+$${formatMoney(result.cashback)}`, tone: 'plus' }] : []),
+              ...(result.profit != null ? [{ label: 'Est. profit', value: formatSignedDollars(result.profit), strong: true, tone: result.profit >= 0 ? 'gain' : 'loss' }] : []),
+            ]}
+            primaryLabel="Log another"
+            onPrimary={logAnother}
+            secondaryLabel="View in Transactions"
+            onSecondary={() => navigate('/transactions')}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     // The app shell never scrolls; each page owns its scroll container.
     // scroll-pb keeps a focused field above the sticky "Net cost" bar on
     // phones (the browser scrolls fields into view against this padding).
-    <div className="h-full overflow-auto max-md:scroll-pb-24">
-    <div className="w-full max-w-7xl mx-auto px-4 py-6 sm:px-6">
+    <div ref={scrollRef} className="h-full overflow-auto max-md:scroll-pb-24">
+    <div className="pt-form w-full max-w-7xl mx-auto px-4 py-6 sm:px-6">
 
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Add Transaction</h1>
-          <p className="text-gray-400 text-sm mt-1">Record a new purchase — fill in the details below</p>
-        </div>
+      <div className="mb-6">
+        <h1 className="text-2xl font-bold text-white">Add Transaction</h1>
+        <p className="text-gray-400 text-sm mt-1">Log what you bought. The net cost and cashback update as you type.</p>
       </div>
 
-      <form onSubmit={handleSubmit} data-show-extra={showExtra}>
+      {draftRestored && (
+        <div className="pt-reveal mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 text-sm">
+          <span className="text-gray-300 min-w-0 flex-1">Picked up where you left off with <span className="font-medium text-white break-words">{formData.product_name}</span>.</span>
+          <span className="flex gap-2">
+            <button type="button" onClick={startOver} className="page-btn page-btn-secondary page-btn-sm pt-press">Start over</button>
+            <button type="button" onClick={() => setDraftRestored(false)} className="page-btn page-btn-secondary page-btn-sm pt-press">Keep it</button>
+          </span>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} onInvalidCapture={focusFirstInvalid} data-show-extra={showExtra}>
         <div className={`grid grid-cols-1 gap-6 ${showSuggestionPanel ? 'lg:grid-cols-5' : 'lg:grid-cols-3'}`}>
 
           {/* ── Recent Transaction Suggestion Panel ──────────────── */}
           {showSuggestionPanel && (
-            <div className="lg:col-span-1 order-first">
+            <div className="lg:col-span-1 order-first pt-reveal">
               <div className="lg:sticky lg:top-6">
-                <div className="rounded-xl p-4 space-y-3 bg-[#16181d] border border-white/6 border-l-2 border-l-indigo-500/40">
-                  <div className="flex items-center justify-between">
+                <div className="card p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <div className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
-                      <p className="text-xs font-semibold text-gray-200">Recent match found</p>
+                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--dp-accent)] animate-pulse" aria-hidden="true" />
+                      <h2 className="text-sm font-semibold text-gray-200">Recent match found</h2>
                     </div>
-                    <button aria-label="Dismiss suggestion" type="button" onClick={() => setSuggestionDismissed(true)} className="text-gray-600 hover:text-gray-400 transition-colors">
-                      <X className="w-3 h-3" />
+                    <button aria-label="Dismiss suggestion" type="button" onClick={() => setSuggestionDismissed(true)} className="p-1.5 rounded-md text-gray-500 hover:text-gray-300 hover:bg-white/5">
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <p className="text-[11px] text-gray-500">Same product added 1hr ago — use these details?</p>
+                  <p className="text-xs text-gray-400">You added this product recently. Use the same details?</p>
 
-                  <div className="space-y-1.5 text-[11px]">
-                    {recentTxn.vendor?.name && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-gray-500">Store</span>
-                        <span className="text-gray-300 truncate text-right">{recentTxn.vendor.name}</span>
-                      </div>
-                    )}
-                    {recentTxn.payment_method?.name && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-gray-500">Pay</span>
-                        <span className="text-gray-300 truncate text-right">{recentTxn.payment_method.name}</span>
-                      </div>
-                    )}
-                    {recentTxn.category && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-gray-500">Category</span>
-                        <span className="text-gray-300">{recentTxn.category}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-between gap-2">
-                      <span className="text-gray-500">Cost</span>
-                      <span className="text-gray-300">${formatMoney(Number(recentTxn.unit_purchase_cost || 0))}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-gray-500">Qty</span>
-                      <span className="text-gray-300">{recentTxn.qty_purchased}</span>
-                    </div>
-                    {Number(recentTxn.sales_tax) > 0 && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-gray-500">Tax</span>
-                        <span className="text-gray-300">${formatMoney(Number(recentTxn.sales_tax))}</span>
-                      </div>
-                    )}
-                    {Number(recentTxn.shipping_cost_inbound) > 0 && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-gray-500">Ship</span>
-                        <span className="text-gray-300">${formatMoney(Number(recentTxn.shipping_cost_inbound))}</span>
-                      </div>
-                    )}
-                    {Number(recentTxn.fees) > 0 && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-gray-500">Fees</span>
-                        <span className="text-gray-300">${formatMoney(Number(recentTxn.fees))}</span>
-                      </div>
-                    )}
-                    {Number(recentTxn.gift_card_amount) > 0 && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-gray-500">Gift Card</span>
-                        <span className="text-gray-300">${formatMoney(Number(recentTxn.gift_card_amount))}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-between gap-2">
-                      <span className="text-gray-500">Date</span>
-                      <span className="text-gray-400 italic">Today</span>
-                    </div>
+                  <div className="space-y-1.5 text-xs tabular-nums">
+                    {recentTxn.vendor?.name && <SumRow label="Store" value={recentTxn.vendor.name} />}
+                    {recentTxn.payment_method?.name && <SumRow label="Card" value={recentTxn.payment_method.name} />}
+                    {recentTxn.category && <SumRow label="Category" value={recentTxn.category} />}
+                    <SumRow label="Cost" value={`$${formatMoney(Number(recentTxn.unit_purchase_cost || 0))}`} />
+                    <SumRow label="Qty" value={recentTxn.qty_purchased} />
+                    {Number(recentTxn.sales_tax) > 0 && <SumRow label="Tax" value={`$${formatMoney(Number(recentTxn.sales_tax))}`} />}
+                    {Number(recentTxn.shipping_cost_inbound) > 0 && <SumRow label="Shipping" value={`$${formatMoney(Number(recentTxn.shipping_cost_inbound))}`} />}
+                    {Number(recentTxn.fees) > 0 && <SumRow label="Fees" value={`$${formatMoney(Number(recentTxn.fees))}`} />}
+                    {Number(recentTxn.gift_card_amount) > 0 && <SumRow label="Gift card" value={`$${formatMoney(Number(recentTxn.gift_card_amount))}`} />}
+                    <SumRow label="Date" value="Today" />
                   </div>
 
-                  <div className="space-y-1.5 pt-1 border-t border-white/[0.06]">
-                    <button type="button" onClick={acceptSuggestion} className="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold transition-colors">✓ Accept</button>
-                    <button type="button" onClick={() => setSuggestionDismissed(true)} className="w-full py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-400 text-[11px] transition-colors">✗ Reject</button>
+                  <div className="flex gap-2 pt-1">
+                    <button type="button" onClick={acceptSuggestion} className="page-btn page-btn-primary page-btn-sm pt-press flex-1">
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" /> Use these
+                    </button>
+                    <button type="button" onClick={() => setSuggestionDismissed(true)} className="page-btn page-btn-secondary page-btn-sm pt-press flex-1">
+                      No thanks
+                    </button>
                   </div>
                 </div>
               </div>
             </div>
           )}
 
-          <div className={`${showSuggestionPanel ? 'lg:col-span-3' : 'lg:col-span-2'} space-y-5`}>
+          <div className={`${showSuggestionPanel ? 'lg:col-span-3' : 'lg:col-span-2'} space-y-5 pt-form-in`}>
 
             {/* ── Product Information ────────────────────────────────── */}
             <div className="card p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <Package className="w-4 h-4 text-purple-400" />
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-purple-400">{multi ? 'Items on this receipt' : 'Product Information'}</h3>
-              </div>
+              <SectionTitle icon={Package}>{multi ? 'Items on this receipt' : 'Product Information'}</SectionTitle>
               {multi && (
-                <p className="text-[11px] text-gray-500 -mt-2">
+                <p className="text-xs text-gray-400 -mt-1">
                   Each item is saved as its own purchase. Tax, shipping, fees and gift card below are for the whole receipt and are split by price.
                 </p>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="sm:col-span-2">
-                  <Field label="Product Name *">
+                  <Field label="Product Name *" requiredText="Enter what you bought.">
                     {(() => {
                       const suggestions = formData.product_name.trim().length > 0
                         ? productNames.filter(n => n.toLowerCase().includes(formData.product_name.toLowerCase().trim())).slice(0, 3)
                         : [];
+                      const open = showSuggestions && suggestions.length > 0;
                       return (
                         <div className="relative">
                           <input
@@ -773,18 +820,26 @@ const AddTransaction = () => {
                               }
                               else if (e.key === 'Escape') setShowSuggestions(false);
                             }}
-                            className={inputCls('purple')}
+                            className={inputCls()}
                             placeholder="e.g. Apple AirPods Pro 2nd Gen"
                             autoComplete="off"
+                            role="combobox"
+                            aria-autocomplete="list"
+                            aria-expanded={open}
+                            aria-controls="product-name-suggestions"
+                            aria-activedescendant={open && highlightedIndex >= 0 ? `product-suggestion-${highlightedIndex}` : undefined}
                             required
                           />
-                          {showSuggestions && suggestions.length > 0 && (
-                            <ul className="absolute z-50 top-full left-0 right-0 mt-1 bg-[#1a1d21] border border-white/10 rounded-lg shadow-xl overflow-hidden">
+                          {open && (
+                            <ul id="product-name-suggestions" role="listbox" className="pt-pop-in absolute z-50 top-full left-0 right-0 mt-1 bg-[var(--dp-card-bg)] border border-white/10 rounded-lg shadow-xl overflow-hidden">
                               {suggestions.map((name, i) => (
                                 <li
                                   key={name}
+                                  id={`product-suggestion-${i}`}
+                                  role="option"
+                                  aria-selected={i === highlightedIndex}
                                   onMouseDown={() => { setFormData(prev => ({ ...prev, product_name: name })); setShowSuggestions(false); setRecentQueryName(name); setSuggestionDismissed(false); }}
-                                  className={`px-3 py-2 text-sm cursor-pointer transition-colors ${i === highlightedIndex ? 'bg-purple-500/20 text-white' : 'text-gray-300 hover:bg-white/5'}`}
+                                  className={`px-3 py-2.5 text-sm cursor-pointer transition-colors ${i === highlightedIndex ? 'bg-[var(--dp-accent-bg)] text-white' : 'text-gray-300 hover:bg-white/5'}`}
                                 >
                                   {name}
                                 </li>
@@ -797,7 +852,7 @@ const AddTransaction = () => {
                   </Field>
                 </div>
                 <Field label="Category">
-                  <select name="category" value={formData.category} onChange={handleChange} className={`${inputCls('purple')} appearance-none`}>
+                  <select name="category" value={formData.category} onChange={handleChange} className={`${inputCls()} appearance-none`}>
                     <option value="">Select category...</option>
                     {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
                   </select>
@@ -806,16 +861,16 @@ const AddTransaction = () => {
                   // Item 1's price and quantity move up here; Purchase Details
                   // below is then only what the whole receipt shares.
                   <div className="grid grid-cols-2 gap-4">
-                    <Field label="Unit Price *">
+                    <Field label="Unit Price *" requiredText="Enter the price of one.">
                       <div className="relative">
-                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                         <input type="number" inputMode="decimal" step="0.01" min="0" required name="unit_purchase_cost"
-                          value={formData.unit_purchase_cost} onChange={handleChange} className={`${inputCls('blue')} pl-7`} placeholder="0.00" />
+                          value={formData.unit_purchase_cost} onChange={handleChange} className={`${inputCls()} pl-7`} placeholder="0.00" />
                       </div>
                     </Field>
                     <Field label="Quantity">
                       <input type="number" inputMode="numeric" min="1" step="1" required value={formData.qty_purchased} onChange={handleQtyInput}
-                        className={`${inputCls('blue')} text-center`} />
+                        className={`${inputCls()} text-center`} />
                     </Field>
                   </div>
                 )}
@@ -826,8 +881,8 @@ const AddTransaction = () => {
                 return (
                   <>
                     <div className="flex items-center gap-1 -mt-1">
-                      <p className="text-[11px] text-gray-500">Item 1</p>
-                      <span className="ml-auto pr-1 text-[11px] text-gray-500 tabular-nums">${formatMoney(shares[0])} with tax</span>
+                      <p className="text-xs text-gray-400">Item 1</p>
+                      <span className="ml-auto pr-1 text-xs text-gray-400 tabular-nums">${formatMoney(shares[0])} with tax</span>
                       <button type="button" onClick={() => duplicateLine({ ...firstLine(), key: undefined })} aria-label="Duplicate item 1" className="p-1.5 rounded-md text-gray-400 hover:text-white hover:bg-white/5">
                         <Copy className="w-3.5 h-3.5" />
                       </button>
@@ -836,8 +891,10 @@ const AddTransaction = () => {
                       {productNames.slice(0, 200).map(n => <option key={n} value={n} />)}
                     </datalist>
                     {extraItems.map((line, i) => (
-                      <ItemLine key={line.key} number={i + 2} line={line} share={shares[i + 1]} listId="receipt-product-names"
-                        onChange={updateLine} onDuplicate={() => duplicateLine(line)} onRemove={() => removeLine(line.key)} />
+                      <div key={line.key} className="pt-reveal">
+                        <ItemLine number={i + 2} line={line} share={shares[i + 1]} listId="receipt-product-names"
+                          onChange={updateLine} onDuplicate={() => duplicateLine(line)} onRemove={() => removeLine(line.key)} />
+                      </div>
                     ))}
                   </>
                 );
@@ -845,61 +902,58 @@ const AddTransaction = () => {
 
               <div className="flex flex-wrap gap-2">
                 {!multi && (
-                  <button type="button" onClick={() => duplicateLine({ ...firstLine(), key: undefined })} className="page-btn page-btn-secondary">
+                  <button type="button" onClick={() => duplicateLine({ ...firstLine(), key: undefined })} className="page-btn page-btn-secondary pt-press">
                     <Copy className="w-4 h-4" />
                     Same item, another color
                   </button>
                 )}
-                <button type="button" onClick={addLine} className="page-btn page-btn-secondary">
+                <button type="button" onClick={addLine} className="page-btn page-btn-secondary pt-press">
                   <Plus className="w-4 h-4" />
                   Add another item
                 </button>
               </div>
             </div>
 
+            {/* Phones open with the essentials; this shows the rest in place. */}
+            <button
+              type="button"
+              onClick={() => setShowExtra(open => !open)}
+              aria-expanded={showExtra}
+              className="md:hidden page-btn page-btn-secondary pt-press w-full"
+              // The long label wraps on a 320px phone instead of overflowing.
+              style={{ whiteSpace: 'normal', height: 'auto', minHeight: 44, paddingTop: 8, paddingBottom: 8 }}
+            >
+              {showExtra ? 'Show fewer fields' : 'All fields: shipping, order number, cashback, note'}
+              <ChevronDown className={`w-4 h-4 shrink-0 transition-transform duration-300 ${showExtra ? 'rotate-180' : ''}`} aria-hidden="true" />
+            </button>
+
             {/* ── Purchase Details ───────────────────────────────────── */}
             <div className="card p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <ShoppingCart className="w-4 h-4 text-blue-400" />
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-blue-400">Purchase Details</h3>
-              </div>
+              <SectionTitle icon={ShoppingCart}>Purchase Details</SectionTitle>
 
               {/* Row 1: Unit Price, Qty, Total, Date */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 {!multi && (<>
-                <Field label="Unit Price *">
-                  {dollarInput('unit_purchase_cost', '0.00', 'blue')}
+                <Field label="Unit Price *" requiredText="Enter the price of one.">
+                  {dollarInput('unit_purchase_cost', '0.00', { required: true })}
                 </Field>
 
                 <Field label="Quantity">
-                  <div className="flex bg-white/[0.02] border border-white/10 rounded-lg overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => handleQtyChange(-1)}
-                      className="px-3 py-1.5 text-gray-400 hover:text-white transition-colors border-r border-white/10 flex-shrink-0"
-                    >-</button>
-                    <input
-                      type="number" inputMode="decimal"
-                      value={formData.qty_purchased}
-                      onChange={handleQtyInput}
-                      min="1"
-                      className="w-full bg-transparent px-2 py-1.5 text-sm text-white text-center focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleQtyChange(1)}
-                      className="px-3 py-1.5 text-gray-400 hover:text-white transition-colors border-l border-white/10 flex-shrink-0"
-                    >+</button>
-                  </div>
+                  <QtyStepper
+                    label="quantity"
+                    value={formData.qty_purchased}
+                    onStep={handleQtyChange}
+                    onInput={handleQtyInput}
+                  />
                 </Field>
                 </>)}
 
                 <Field label={multi ? 'Receipt subtotal' : 'Total Price'}>
                   <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                     <input
-                      type="number" readOnly value={subtotal.toFixed(2)}
-                      className="w-full bg-white/[0.02] border border-white/10 rounded-lg pl-7 pr-3 py-2 text-sm text-gray-500 focus:outline-none"
+                      type="number" readOnly tabIndex={-1} value={subtotal.toFixed(2)}
+                      className={`${inputCls()} pl-7 text-gray-500 tabular-nums`}
                     />
                   </div>
                 </Field>
@@ -907,17 +961,17 @@ const AddTransaction = () => {
                 <Field label="Date">
                   <input
                     type="date" name="purchase_date" value={formData.purchase_date} onChange={handleChange}
-                    className={inputCls('blue')}
+                    className={inputCls()}
                   />
                 </Field>
               </div>
 
-              {/* With several items the receipt's tax matters for every item's
-                  cost, so it stays visible on phones too. */}
-              <div className={`${multi ? '' : 'phone-extra '}grid grid-cols-1 sm:grid-cols-3 gap-4`}>
-                <Field label={multi ? 'Tax (whole receipt)' : 'Tax'}>{dollarInput('sales_tax', '0.00', 'blue')}</Field>
-                <Field label={multi ? 'Shipping (whole receipt)' : 'Shipping Cost'}>{dollarInput('shipping_cost_inbound', '0.00', 'blue')}</Field>
-                <Field label={multi ? 'Fees (whole receipt)' : 'Fees'}>{dollarInput('fees', '0.00', 'blue')}</Field>
+              {/* Tax is on almost every store receipt, so it shows on phones too
+                  and the Net cost matches the receipt. */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <Field label={multi ? 'Tax (whole receipt)' : 'Tax'}>{dollarInput('sales_tax')}</Field>
+                <Field className={multi ? '' : 'phone-extra'} label={multi ? 'Shipping (whole receipt)' : 'Shipping Cost'}>{dollarInput('shipping_cost_inbound')}</Field>
+                <Field className={multi ? '' : 'phone-extra'} label={multi ? 'Fees (whole receipt)' : 'Fees'}>{dollarInput('fees')}</Field>
               </div>
 
               <div className="phone-extra grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
@@ -926,23 +980,23 @@ const AddTransaction = () => {
                     type="number" inputMode="numeric" min="0" step="1" name="return_window_days" aria-label="Return window (days)"
                     value={formData.return_window_days}
                     onChange={e => setFormData(prev => ({ ...prev, return_window_days: e.target.value, return_days_edited: true }))}
-                    className={inputCls('blue')} placeholder="e.g. 30"
+                    className={inputCls()} placeholder="e.g. 30"
                   />
                 </Field>
-                <p className="sm:col-span-2 text-xs text-gray-500 pb-2">
+                <p className="sm:col-span-2 text-xs text-gray-400 pb-2.5">
                   {!formData.return_days_edited && vendorReturnDays !== '' && <>{selectedVendor.name}&apos;s usual window. </>}
                   {addDays(formData.purchase_date, formData.return_window_days)
-                    ? <>Return to the store by <span className="text-gray-300">{addDays(formData.purchase_date, formData.return_window_days)}</span>. Record Sale and Inventory will count down the days left.</>
+                    ? <>Return to the store by <span className="text-gray-200">{addDays(formData.purchase_date, formData.return_window_days)}</span>. Record Sale and Inventory will count down the days left.</>
                     : <>The store&apos;s return policy. Leave blank if you won&apos;t return it.</>}
                 </p>
               </div>
 
-              <label className="phone-extra flex items-center gap-2.5 cursor-pointer select-none w-fit">
+              <label className="phone-extra flex items-center gap-2.5 min-h-[44px] cursor-pointer select-none w-fit">
                 <input
                   type="checkbox"
                   checked={formData.tax_exempt}
                   onChange={e => setFormData(p => ({ ...p, tax_exempt: e.target.checked }))}
-                  className="w-4 h-4 rounded border-gray-600 accent-blue-500"
+                  className="w-4 h-4 rounded"
                 />
                 <span className="text-sm text-gray-300">Tax Exempt</span>
               </label>
@@ -950,17 +1004,14 @@ const AddTransaction = () => {
 
             {/* ── Purchase Location ──────────────────────────────────── */}
             <div className="card p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-amber-400" />
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-400">Purchase Location</h3>
-              </div>
+              <SectionTitle icon={MapPin}>Purchase Location</SectionTitle>
 
               {/* Row 1: Store, Status */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label="Store">
                   <select
                     name="vendor_id" value={formData.vendor_id} onChange={handleChange}
-                    className={`${inputCls('amber')} appearance-none`}
+                    className={`${inputCls()} appearance-none`}
                   >
                     <option value="">Select store...</option>
                     {platforms.filter(p => p.type === 'Vendor').map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -971,12 +1022,12 @@ const AddTransaction = () => {
                     under Store on phones; on wider screens Status takes the
                     space beside Store and this goes on the next row. */}
                 {storeAccounts.length > 0 && (
-                  <Field label="Account (optional)" className="sm:order-last">
+                  <Field label="Account (optional)" className="sm:order-last pt-reveal">
                     <select
                       name="account_id"
                       value={validAccountId(platforms, formData.vendor_id, formData.account_id)}
                       onChange={handleChange}
-                      className={`${inputCls('amber')} appearance-none`}
+                      className={`${inputCls()} appearance-none`}
                     >
                       <option value="">No account</option>
                       {storeAccounts.map(a => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)}
@@ -987,22 +1038,28 @@ const AddTransaction = () => {
                 <Field label="Status" className="phone-extra">
                   <select
                     name="status" value={formData.status} onChange={handleChange}
-                    className={`${inputCls('amber')} appearance-none`}
+                    className={`${inputCls()} appearance-none`}
                   >
-                    <option value="Pre Order">Pre Order</option>
-                    <option value="PURCHASED">Purchased</option>
-                    <option value="SHIPPED_IN">Shipped In</option>
-                    <option value="DELIVERED">Delivered</option>
-                    <option value="SCANNED_IN">Scanned In</option>
-                    <option value="LISTED">Listed</option>
-                    <option value="SOLD">Sold</option>
-                    <option value="SHIPPED_OUT">Shipped Out</option>
-                    <option value="AUTHENTICATION">Authentication</option>
-                    <option value="PAID">Paid</option>
-                    <option value="COMPLETED">Completed</option>
-                    <option value="RETURNED">Returned</option>
-                    <option value="DISPUTED">Disputed</option>
-                    <option value="CANCELLED">Cancelled</option>
+                    <optgroup label="Buying">
+                      <option value="Pre Order">Pre Order</option>
+                      <option value="PURCHASED">Purchased</option>
+                      <option value="SHIPPED_IN">Shipped In</option>
+                      <option value="DELIVERED">Delivered</option>
+                      <option value="SCANNED_IN">Scanned In</option>
+                    </optgroup>
+                    <optgroup label="Selling">
+                      <option value="LISTED">Listed</option>
+                      <option value="SOLD">Sold</option>
+                      <option value="SHIPPED_OUT">Shipped Out</option>
+                      <option value="AUTHENTICATION">Authentication</option>
+                      <option value="PAID">Paid</option>
+                      <option value="COMPLETED">Completed</option>
+                    </optgroup>
+                    <optgroup label="Problems">
+                      <option value="RETURNED">Returned</option>
+                      <option value="DISPUTED">Disputed</option>
+                      <option value="CANCELLED">Cancelled</option>
+                    </optgroup>
                   </select>
                 </Field>
               </div>
@@ -1011,10 +1068,10 @@ const AddTransaction = () => {
               <div className="phone-extra grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label="Order Number">
                   <div className="relative">
-                    <Hash className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
+                    <Hash className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500 pointer-events-none" />
                     <input
                       type="text" name="order_number" value={formData.order_number} onChange={handleChange}
-                      className={`${inputCls('amber')} pl-8`}
+                      className={`${inputCls()} pl-8`}
                       placeholder="e.g. 112-3456789"
                     />
                   </div>
@@ -1022,10 +1079,10 @@ const AddTransaction = () => {
 
                 <Field label="Tracking Number">
                   <div className="relative">
-                    <Truck className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
+                    <Truck className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500 pointer-events-none" />
                     <input
                       type="text" name="tracking_number" value={formData.tracking_number} onChange={handleChange}
-                      className={`${inputCls('amber')} pl-8`}
+                      className={`${inputCls()} pl-8`}
                       placeholder="e.g. 1Z999AA10123456784"
                     />
                   </div>
@@ -1034,11 +1091,11 @@ const AddTransaction = () => {
 
               {/* Attach Receipt */}
               <div>
-                <label htmlFor="transaction-receipt" className="block text-xs font-medium text-gray-400 mb-1.5">
-                  Attach Receipt <span className="text-gray-600">(optional)</span>
+                <label htmlFor="transaction-receipt" className="pt-label mb-1.5">
+                  Attach Receipt <span className="text-gray-500 font-normal">(optional)</span>
                 </label>
                 <div
-                  className="flex items-center gap-3 p-3 rounded-lg bg-white/[0.02] border border-white/10 border-dashed cursor-pointer hover:border-amber-500/30 transition-colors"
+                  className="flex items-center gap-3 min-h-[44px] px-3 py-2.5 rounded-lg bg-white/[0.02] border border-white/10 border-dashed cursor-pointer hover:border-[var(--dp-border-hover)] transition-colors"
                   role="button"
                   tabIndex={0}
                   aria-label="Attach receipt"
@@ -1051,9 +1108,9 @@ const AddTransaction = () => {
                   }}
                 >
                   <Paperclip className="w-4 h-4 text-gray-500 flex-shrink-0" />
-                  <span className="text-xs text-gray-500">
+                  <span className="text-sm text-gray-400">
                     {attachedFiles.length === 0
-                      ? 'Choose a receipt or take a photo...'
+                      ? 'Choose a receipt or take a photo'
                       : '1 receipt selected'}
                   </span>
                   <input
@@ -1072,14 +1129,14 @@ const AddTransaction = () => {
                     {attachedFiles.map((f, i) => (
                       <div
                         key={i}
-                        className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/5 border border-white/10 text-xs text-gray-300"
+                        className="pt-pop-in flex items-center gap-1.5 pl-2 rounded-lg bg-white/5 border border-white/10 text-xs text-gray-300"
                       >
                         <Paperclip className="w-3 h-3 text-gray-500" />
-                        <span className="max-w-[120px] truncate">{f.name}</span>
+                        <span className="max-w-[160px] truncate">{f.name}</span>
                         <button aria-label="Remove file"
                           type="button"
                           onClick={() => removeFile(i)}
-                          className="text-gray-600 hover:text-red-400 transition-colors ml-0.5"
+                          className="p-1.5 text-gray-500 hover:text-red-400 transition-colors"
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -1087,11 +1144,11 @@ const AddTransaction = () => {
                     ))}
                   </div>
                 )}
-                <p className="text-[11px] text-gray-600 mt-1.5">
+                <p className="pt-field-hint">
                   JPEG, PNG, WebP, GIF, or PDF up to {MAX_RECEIPT_BYTES / (1024 * 1024)} MB. One receipt is stored per transaction.
                 </p>
                 {pendingReceiptInventoryId && (
-                  <p className="text-[11px] text-amber-400 mt-1.5">
+                  <p className="pt-field-hint text-amber-400">
                     Transaction saved. Select a receipt and submit again to finish the attachment.
                   </p>
                 )}
@@ -1100,17 +1157,19 @@ const AddTransaction = () => {
 
             {/* ── Payment & Cashback ─────────────────────────────────── */}
             <div className="card p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-pink-400" />
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-pink-400">Payment & Cashback</h3>
-              </div>
+              <SectionTitle icon={CreditCard}>Payment & Cashback</SectionTitle>
 
               {/* Row 1: Payment Method, Cashback Rate, Cashback Amount */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <Field label="Payment Method">
+                <Field
+                  label="Payment Method"
+                  hint={isPhone && !showExtra && cashbackAmount > 0
+                    ? `Earns ${isPointsCard(selectedCard) ? '≈' : ''}$${formatMoney(cashbackAmount)} back at ${cashbackRate}%${categoryRateMatch && cashbackOverrideMode === 'default' ? ` (${categoryRateMatch.store} rate)` : ''}.`
+                    : undefined}
+                >
                   <select
                     name="payment_method_id" value={formData.payment_method_id} onChange={handleChange}
-                    className={`${inputCls('pink')} appearance-none`}
+                    className={`${inputCls()} appearance-none`}
                   >
                     <option value="">Select card...</option>
                     {paymentMethods.map(pm => (
@@ -1126,36 +1185,36 @@ const AddTransaction = () => {
                       aria-label={isPointsCard(selectedCard) ? 'Points Value %' : 'Cashback Rate %'}
                       value={cashbackRate}
                       onChange={e => handleCashbackRateChange(e.target.value)}
-                      className={`w-full bg-white/[0.02] border rounded-lg px-3 pr-8 py-2 text-sm text-white focus:outline-none focus:border-pink-500/50 ${categoryRateMatch && cashbackOverrideMode === 'default' ? 'border-emerald-500/40' : 'border-white/10'}`}
+                      className={`${inputCls()} pr-8 tabular-nums`}
                     />
-                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">%</span>
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">%</span>
                   </div>
                   {categoryRateMatch && cashbackOverrideMode === 'default' && (
-                    <p className="text-[11px] text-emerald-500/80 mt-1">
+                    <p className="pt-field-hint text-emerald-400">
                       {categoryRateMatch.store} rate
                       {categoryRateMatch.expires ? ` · expires ${new Date(categoryRateMatch.expires).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}
                     </p>
                   )}
                   {isPointsCard(selectedCard) && (
-                    <p className="text-[11px] text-amber-300/80 mt-1">
+                    <p className="pt-field-hint text-amber-300">
                       {formatEarnRate(multiplierFor(selectedCard, cashbackRate, cashbackOverrideMode === 'default' ? categoryRateMatch : null), 'points')} {programOf(selectedCard)} × {pointValueOf(selectedCard)}¢ ≈ {Number(cashbackRate) || 0}%
                     </p>
                   )}
                 </Field>
 
-                <Field className="phone-extra" label={<span>{isPointsCard(selectedCard) ? 'Points Value' : 'Cashback Amount'} <span className="text-gray-600 normal-case font-normal">(editable)</span></span>}>
+                <Field className="phone-extra" label={<span>{isPointsCard(selectedCard) ? 'Points Value' : 'Cashback Amount'} <span className="text-gray-500 font-normal">(editable)</span></span>}>
                   <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                     <input
                       type="number" inputMode="decimal" min="0" step="0.01"
                       aria-label={isPointsCard(selectedCard) ? 'Points Value' : 'Cashback Amount'}
                       value={cashbackOverrideMode === 'amount' ? formData.cashback_earned : cashbackAmount.toFixed(2)}
                       onChange={e => handleCashbackAmountChange(e.target.value)}
-                      className="w-full bg-white/[0.02] border border-white/10 rounded-lg pl-7 pr-3 py-2 text-sm text-emerald-400 focus:outline-none focus:border-pink-500/50"
+                      className={`${inputCls()} pl-7 tabular-nums`}
                     />
                   </div>
                   {isPointsCard(selectedCard) && (
-                    <p className="text-[11px] text-amber-300/80 mt-1">
+                    <p className="pt-field-hint text-amber-300">
                       ≈ {pointsFromDollars(cashbackAmount, pointValueOf(selectedCard)).toLocaleString('en-US')} {pointsUnit(selectedCard.rewards_label)}
                     </p>
                   )}
@@ -1163,7 +1222,7 @@ const AddTransaction = () => {
               </div>
 
               {cashbackOverrideMode !== 'default' && (
-                <button type="button" onClick={resetCashbackOverride} className="text-[11px] text-pink-300 hover:text-pink-200 underline">
+                <button type="button" onClick={resetCashbackOverride} className="pt-reveal text-sm font-medium text-[var(--dp-accent-text)] underline underline-offset-2 min-h-[36px]">
                   Reset to payment method rate ({suggestedCashbackRate}%)
                 </button>
               )}
@@ -1172,23 +1231,27 @@ const AddTransaction = () => {
               <div className="phone-extra grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Field label="Gift Card Used">
                   <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                     <input
-                      type="number" inputMode="decimal" step="0.01"
+                      type="number" inputMode="decimal" step="0.01" min="0"
                       name="gift_card_amount" value={formData.gift_card_amount} onChange={handleChange}
-                      className={`${inputCls('pink')} pl-7`}
+                      className={`${inputCls()} pl-7`}
                       placeholder="0.00"
                     />
                   </div>
                 </Field>
                 {Number(formData.gift_card_amount) > 0 && (
-                  <Field label="What the gift card cost you" tip={GIFT_CARD_COST_TIP} tipName="gift card cost" tipAlign="right" tipWidth="w-56">
+                  <Field
+                    className="pt-reveal"
+                    label="What the gift card cost you"
+                    tip={<InfoTip name="gift card cost" text={GIFT_CARD_COST_TIP} align="right" width="w-56" />}
+                  >
                     <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                       <input
                         type="number" inputMode="decimal" step="0.01" min="0"
                         name="gift_card_cost" value={formData.gift_card_cost ?? ''} onChange={handleChange}
-                        className={`${inputCls('pink')} pl-7`}
+                        className={`${inputCls()} pl-7`}
                         placeholder="Optional"
                       />
                     </div>
@@ -1199,82 +1262,46 @@ const AddTransaction = () => {
               <p className="phone-extra text-xs text-gray-400">Cashback uses purchase cost including tax, shipping and fees, less gift cards.</p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowExtra(open => !open)}
-              aria-expanded={showExtra}
-              className="md:hidden page-btn page-btn-secondary w-full justify-center text-center"
-              // The long label wraps on a 320px phone instead of overflowing.
-              style={{ whiteSpace: 'normal', height: 'auto', minHeight: 36, paddingTop: 8, paddingBottom: 8 }}
-            >
-              {showExtra ? 'Fewer details' : 'More details: tax, shipping, order number, cashback'}
-            </button>
-
-            {/* ── "Has item been sold?" toggle ──────────────────── */}
+            {/* ── "Has item been sold?" switch ──────────────────── */}
             {/* Several items on one receipt: sales are recorded later, per item. */}
             {multi ? (
-              <p className="text-xs text-gray-500 px-1">Several items are saved without a sale. Record each sale later from Transactions.</p>
+              <p className="text-sm text-gray-400 px-1">Several items are saved without a sale. Record each sale later from Transactions.</p>
             ) : (
             <button
               type="button"
+              role="switch"
+              aria-checked={itemSold}
               onClick={() => setItemSold(v => !v)}
-              className={`w-full flex items-center justify-between px-5 py-4 rounded-xl border transition-all ${
-                itemSold
-                  ? 'bg-green-500/10 border-green-500/30 text-green-400'
-                  : 'bg-white/[0.02] border-white/10 text-gray-400 hover:border-white/20 hover:text-gray-300'
-              }`}
+              className="pt-switch-row pt-press"
             >
-              <div className="flex items-center gap-3">
-                <CheckCircle2 className={`w-4 h-4 ${itemSold ? 'text-green-400' : 'text-gray-600'}`} />
-                <div className="text-left">
-                  <p className={`text-sm font-semibold ${itemSold ? 'text-green-400' : 'text-gray-300'}`}>
-                    Has this item been sold?
-                  </p>
-                  <p className="text-[11px] text-gray-500 mt-0.5">
-                    {itemSold ? 'Sale details are shown below.' : 'Toggle on to enter sale information.'}
-                  </p>
-                </div>
-              </div>
-              <div className={`w-10 h-5 rounded-full flex items-center transition-colors px-0.5 ${
-                itemSold ? 'bg-green-500 justify-end' : 'bg-white/10 justify-start'
-              }`}>
-                <div className="w-4 h-4 rounded-full bg-white shadow" />
-              </div>
+              <span className="flex items-center gap-3 min-w-0">
+                <CheckCircle2 className="pt-switch-icon w-5 h-5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0">
+                  <span className="pt-switch-title block">Has this item been sold?</span>
+                  <span className="pt-switch-sub block">
+                    {itemSold ? 'Sale details are shown below.' : 'Switch on to enter the sale too.'}
+                  </span>
+                </span>
+              </span>
+              <span className="pt-switch-track" aria-hidden="true" />
             </button>
             )}
 
             {/* ── Sale Details (revealed when itemSold) ───────── */}
             {itemSold && !multi && (
-            <div className="card p-5 space-y-4 border-green-500/20">
-              <div className="flex items-center gap-2">
-                <DollarSign className="w-4 h-4 text-green-400" />
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-green-400">
-                  Sale Details
-                </h3>
-              </div>
-              <p className="text-[11px] text-gray-500">
+            <div className="card p-5 space-y-4 pt-reveal">
+              <SectionTitle icon={DollarSign}>Sale Details</SectionTitle>
+              <p className="text-xs text-gray-400 -mt-1">
                 Fill these in if you already have sale info. You can always update later from the Transactions page.
               </p>
 
-              {/* Chrome-style Tab Strip */}
-              <div className="flex border-b border-white/[0.07]">
-                {[{ id: 'cashout', label: 'Cashout' }, { id: 'marketplace', label: 'Marketplace' }].map(tab => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setFormData(p => ({ ...p, sale_tab: tab.id }))}
-                    className={`px-5 py-2 text-xs font-semibold border-b-2 transition-colors -mb-px ${
-                      formData.sale_tab === tab.id
-                        ? 'border-green-400 text-green-400'
-                        : 'border-transparent text-gray-500 hover:text-gray-300'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
+              <SlideTabs
+                label="Sold through"
+                tabs={[{ id: 'cashout', label: 'Cashout' }, { id: 'marketplace', label: 'Marketplace' }]}
+                value={formData.sale_tab}
+                onChange={(id) => setFormData(p => ({ ...p, sale_tab: id }))}
+              />
 
-              {/* Tab Content */}
               <div className="space-y-4 pt-1">
                 {/* Platform dropdown */}
                 <Field label={formData.sale_tab === 'cashout' ? 'Cashout Platform' : 'Marketplace'}>
@@ -1284,7 +1311,7 @@ const AddTransaction = () => {
                       const key = formData.sale_tab === 'cashout' ? 'cashout_platform_id' : 'marketplace_platform_id';
                       setFormData(p => ({ ...p, [key]: e.target.value }));
                     }}
-                    className={`${inputCls('green')} appearance-none`}
+                    className={`${inputCls()} appearance-none`}
                   >
                     <option value="">
                       {formData.sale_tab === 'cashout' ? 'Select cashout platform...' : 'Select marketplace...'}
@@ -1302,7 +1329,7 @@ const AddTransaction = () => {
                 {/* Buyer / who actually paid — separate from the platform above */}
                 <Field
                   label="Buyer (who paid)"
-                  tip="Optional. The person or business that actually pays you for this sale, like a friend or local buyer. Pick one when you sell directly to someone, so Invoices can track what they still owe you. Leave it blank if the platform pays you itself (for example, P4D)."
+                  tip={<InfoTip name="Buyer (who paid)" text="Optional. The person or business that actually pays you for this sale, like a friend or local buyer. Pick one when you sell directly to someone, so Invoices can track what they still owe you. Leave it blank if the platform pays you itself (for example, P4D)." width="w-72" />}
                 >
                   {!addingBuyer ? (
                     <select
@@ -1311,30 +1338,30 @@ const AddTransaction = () => {
                         if (e.target.value === '__add_new__') { setAddingBuyer(true); return; }
                         setFormData(p => ({ ...p, buyer_id: e.target.value }));
                       }}
-                      className={`${inputCls('green')} appearance-none`}
+                      className={`${inputCls()} appearance-none`}
                     >
                       <option value="">Select buyer...</option>
                       {buyers.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
                       <option value="__add_new__">+ Add new buyer...</option>
                     </select>
                   ) : (
-                    <div className="flex gap-2">
+                    <div className="flex gap-2 pt-reveal">
                       <input
                         type="text" autoFocus value={newBuyerName}
                         onChange={e => setNewBuyerName(e.target.value)}
                         onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addBuyer(); } }}
                         placeholder="e.g. Windy City, Blake..."
-                        className={inputCls('green')}
+                        className={inputCls()}
                       />
                       <button
                         type="button" onClick={addBuyer} disabled={savingBuyer || !newBuyerName.trim()}
-                        className="px-3 py-2 rounded-lg bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap"
+                        className="page-btn page-btn-primary pt-press disabled:opacity-50"
                       >
                         {savingBuyer ? 'Adding...' : 'Add'}
                       </button>
                       <button
                         type="button" onClick={() => { setAddingBuyer(false); setNewBuyerName(''); }}
-                        className="px-3 py-2 rounded-lg border border-white/10 text-gray-400 hover:text-white text-xs"
+                        className="page-btn page-btn-secondary pt-press"
                       >
                         Cancel
                       </button>
@@ -1346,37 +1373,24 @@ const AddTransaction = () => {
                 <div className="grid grid-cols-2 gap-4">
                   <Field label="Sale Price (per unit)">
                     <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                       <input
-                        type="number" inputMode="decimal" step="0.01" name="sale_price"
+                        type="number" inputMode="decimal" step="0.01" min="0" name="sale_price"
                         value={formData.sale_price} onChange={handleChange}
-                        className={`${inputCls('green')} pl-7`}
+                        className={`${inputCls()} pl-7`}
                         placeholder="0.00"
                       />
                     </div>
                   </Field>
 
                   <Field label="Quantity Sold">
-                    <div className="flex bg-white/[0.02] border border-white/10 rounded-lg overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => setFormData(p => ({ ...p, qty_sold: Math.max(1, (parseInt(p.qty_sold) || 1) - 1) }))}
-                        className="px-3 py-1.5 text-gray-400 hover:text-white transition-colors border-r border-white/10 flex-shrink-0"
-                      >-</button>
-                      <input
-                        type="number" inputMode="decimal"
-                        value={formData.qty_sold}
-                        min="1"
-                        max={formData.qty_purchased || 1}
-                        onChange={e => setFormData(p => ({ ...p, qty_sold: e.target.value === '' ? '' : Math.min(parseInt(e.target.value) || 1, parseInt(p.qty_purchased) || 1) }))}
-                        className="w-full bg-transparent px-2 py-1.5 text-sm text-white text-center focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setFormData(p => ({ ...p, qty_sold: Math.min((parseInt(p.qty_sold) || 1) + 1, parseInt(p.qty_purchased) || 1) }))}
-                        className="px-3 py-1.5 text-gray-400 hover:text-white transition-colors border-l border-white/10 flex-shrink-0"
-                      >+</button>
-                    </div>
+                    <QtyStepper
+                      label="quantity sold"
+                      value={formData.qty_sold}
+                      max={parseInt(formData.qty_purchased) || 1}
+                      onStep={(d) => setFormData(p => ({ ...p, qty_sold: Math.min(Math.max(1, (parseInt(p.qty_sold) || 1) + d), parseInt(p.qty_purchased) || 1) }))}
+                      onInput={e => setFormData(p => ({ ...p, qty_sold: e.target.value === '' ? '' : Math.min(parseInt(e.target.value) || 1, parseInt(p.qty_purchased) || 1) }))}
+                    />
                   </Field>
                 </div>
 
@@ -1384,11 +1398,11 @@ const AddTransaction = () => {
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
                   <Field label="Sale Shipping">
                     <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                       <input
-                        type="number" inputMode="decimal" step="0.01" name="sale_shipping"
+                        type="number" inputMode="decimal" step="0.01" min="0" name="sale_shipping"
                         value={formData.sale_shipping} onChange={handleChange}
-                        className={`${inputCls('green')} pl-7`}
+                        className={`${inputCls()} pl-7`}
                         placeholder="0.00"
                       />
                     </div>
@@ -1397,7 +1411,7 @@ const AddTransaction = () => {
                     <select
                       name="sale_shipping_payment_method_id" aria-label="Label Paid With"
                       value={formData.sale_shipping_payment_method_id} onChange={handleChange}
-                      className={`${inputCls('green')} appearance-none`}
+                      className={`${inputCls()} appearance-none`}
                     >
                       <option value="">From payout</option>
                       {paymentMethods.map(pm => (
@@ -1405,13 +1419,13 @@ const AddTransaction = () => {
                       ))}
                     </select>
                   </Field>
-                  <Field label="Sale Fees">
+                  <Field label="Sale Fees" className="col-span-2 sm:col-span-1">
                     <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                       <input
-                        type="number" inputMode="decimal" step="0.01" name="commission_fee"
+                        type="number" inputMode="decimal" step="0.01" min="0" name="commission_fee"
                         value={formData.commission_fee} onChange={handleChange}
-                        className={`${inputCls('green')} pl-7`}
+                        className={`${inputCls()} pl-7`}
                         placeholder="0.00"
                       />
                     </div>
@@ -1419,12 +1433,12 @@ const AddTransaction = () => {
                 </div>
 
                 {/* Sale Date, Payout Date — row 3 */}
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <Field label="Sale Date">
                     <input
                       type="date" name="sale_date"
                       value={formData.sale_date} onChange={handleChange}
-                      className={inputCls('green')}
+                      className={inputCls()}
                     />
                   </Field>
 
@@ -1432,107 +1446,77 @@ const AddTransaction = () => {
                     <input
                       type="date" name="payout_date"
                       value={formData.payout_date} onChange={handleChange}
-                      className={inputCls('green')}
+                      className={inputCls()}
                     />
                   </Field>
                 </div>
 
                 {/* Tax Info */}
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <Field label="Sale Tax Collected">
                     <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                       <input
-                        type="number" inputMode="decimal" step="0.01" name="sale_tax_collected"
+                        type="number" inputMode="decimal" step="0.01" min="0" name="sale_tax_collected"
                         value={formData.sale_tax_collected} onChange={handleChange}
-                        className={`${inputCls('green')} pl-7`}
+                        className={`${inputCls()} pl-7`}
                         placeholder="0.00"
                       />
                     </div>
                   </Field>
-                  <Field label="Exemption Type">
+                  <Field label="Exemption Type" hint={formData.customer_tax_exempt ? undefined : 'Tick "Customer Tax Exempt" to fill this in.'}>
                     <input
                       type="text" name="exemption_type"
                       value={formData.exemption_type} onChange={handleChange}
-                      className={inputCls('green')}
+                      className={inputCls()}
                       placeholder="e.g. Resale, Nonprofit..."
                       disabled={!formData.customer_tax_exempt}
                     />
                   </Field>
                 </div>
-                <div className="flex items-center gap-6">
-                  <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                <div className="flex flex-wrap gap-x-6">
+                  <label className="flex items-center gap-2.5 min-h-[44px] cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={formData.taxable}
                       onChange={e => setFormData(p => ({ ...p, taxable: e.target.checked }))}
-                      className="w-4 h-4 rounded border-gray-600 accent-green-500"
+                      className="w-4 h-4 rounded"
                     />
                     <span className="text-sm text-gray-300">Taxable Sale</span>
                   </label>
-                  <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                  <label className="flex items-center gap-2.5 min-h-[44px] cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={formData.customer_tax_exempt}
                       onChange={e => setFormData(p => ({ ...p, customer_tax_exempt: e.target.checked, exemption_type: e.target.checked ? p.exemption_type : '' }))}
-                      className="w-4 h-4 rounded border-gray-600 accent-green-500"
+                      className="w-4 h-4 rounded"
                     />
                     <span className="text-sm text-gray-300">Customer Tax Exempt</span>
                   </label>
                 </div>
 
-                {/* Per-unit note + mini summary */}
-                {(() => {
-                  const sp = parseFloat(formData.sale_price) || 0;
-                  const qs = parseInt(formData.qty_sold) || 1;
-                  const purchaseTotal = allocatedCost(formData, qs);
-                  const saleTotal = sp * qs;
-                  return (
-                    <>
-                      <label className="flex items-center gap-2 cursor-pointer select-none">
-                        <input type="checkbox" defaultChecked className="w-3.5 h-3.5 rounded border-gray-600 accent-green-500" />
-                        <span className="text-xs text-gray-400">
-                          Sale price is{' '}
-                          <span className="text-green-400 font-medium">per unit</span>
-                          {sp > 0 && qs > 0 && (
-                            <span className="text-gray-600"> (${formatMoney(sp)} × {qs} = ${formatMoney(saleTotal)})</span>
-                          )}
-                        </span>
-                      </label>
-
-                      {(sp > 0 || purchaseTotal > 0) && (
-                        <div className="rounded-lg bg-white/[0.03] border border-white/[0.06] divide-y divide-white/[0.04] text-xs overflow-hidden">
-                          <div className="flex justify-between px-4 py-2.5">
-                            <span className="text-gray-400">Purchase total</span>
-                            <span className="text-gray-200">${formatMoney(purchaseTotal)}</span>
-                          </div>
-                          {sp > 0 && (
-                            <div className="flex justify-between px-4 py-2.5">
-                              <span className="text-gray-400">Sale total ({qs} × ${formatMoney(sp)})</span>
-                              <span className="text-green-400">${formatMoney(saleTotal)}</span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </>
-                  );
-                })()}
+                <p className="text-sm text-gray-400">
+                  Sale price is per unit
+                  {salePrice > 0 && (
+                    <span className="tabular-nums"> (${formatMoney(salePrice)} × {qtySold} = ${formatMoney(salePrice * qtySold)})</span>
+                  )}
+                  . The summary shows the profit on the {qtySold === 1 ? 'unit' : `${qtySold} units`} sold.
+                </p>
               </div>
             </div>
             )}
 
             {/* ── Product Note ───────────────────────────────────── */}
             <div className="phone-extra card p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <StickyNote className="w-4 h-4 text-gray-400" />
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-400">Product Note</h3>
-                {noteLoading && debouncedProductName && (
-                  <span className="text-[11px] text-gray-600 ml-1">Loading...</span>
-                )}
-              </div>
+              <SectionTitle
+                icon={StickyNote}
+                aside={noteLoading && debouncedProductName ? <span className="text-xs text-gray-500 ml-1">Loading...</span> : null}
+              >
+                Product Note
+              </SectionTitle>
               <div>
-                <label htmlFor="transaction-note" className="block text-xs font-medium text-gray-400 mb-1.5">
-                  Note <span className="text-gray-600 normal-case font-normal">(shared across all items with this product name)</span>
+                <label htmlFor="transaction-note" className="pt-label mb-1.5">
+                  Note <span className="text-gray-500 font-normal">(shared across all items with this product name)</span>
                 </label>
                 <textarea
                   id="transaction-note"
@@ -1545,9 +1529,9 @@ const AddTransaction = () => {
                   rows={3}
                   maxLength={2000}
                   placeholder="e.g. 'Check eBay comps before listing', 'Bought during outlet drop'..."
-                  className={`${inputCls('gray')} resize-none`}
+                  className={`${inputCls()} resize-none`}
                 />
-                <p className="text-[11px] text-gray-600 mt-1 text-right">{(formData.note || '').length}/2000</p>
+                <p className="pt-field-hint text-right tabular-nums">{(formData.note || '').length}/2000</p>
               </div>
             </div>
 
@@ -1555,167 +1539,106 @@ const AddTransaction = () => {
 
           {/* ── Right Summary Sidebar ──────────────────────────────── */}
           <div className="lg:col-span-1 space-y-5">
-            <div className="lg:sticky lg:top-6 space-y-5">
-              <div className="rounded-2xl p-5 space-y-3 bg-gradient-to-br from-purple-500/10 to-blue-500/5 border border-purple-500/20">
-                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-                  <DollarSign className="w-4 h-4 text-purple-400" />
-                  Transaction Summary
-                </h3>
+            <div className="lg:sticky lg:top-6 space-y-4 pt-reveal">
+              <div className="card p-5 space-y-3 pt-summary">
+                <SectionTitle icon={Receipt}>Transaction Summary</SectionTitle>
 
-                {(() => {
-                  const tax        = parseFloat(formData.sales_tax) || 0;
-                  const shipping   = parseFloat(formData.shipping_cost_inbound) || 0;
-                  const fees       = parseFloat(formData.fees) || 0;
-                  const giftCard   = parseFloat(formData.gift_card_amount) || 0;
-                  const salePrice  = parseFloat(formData.sale_price) || 0;
-                  const qtySold    = parseInt(formData.qty_sold) || 1;
-                  const totalSale  = salePrice * qtySold;
-                  const economics = saleEconomics(cashbackInventory, { quantity: qtySold, unit_price: salePrice,
-                    commission_fee: formData.commission_fee, sale_shipping: formData.sale_shipping }, cashbackRate);
-                  const totalUnitCost = economics.cost;
-                  const allocatedCashback = economics.cashback;
-                  const saleShipping = parseFloat(formData.sale_shipping) || 0;
-                  const saleFees = parseFloat(formData.commission_fee) || 0;
-                  const profit = economics.grossProfit;
-
-                  const Row = ({ label, value, color = 'text-gray-200' }) => (
-                    <div className="flex justify-between items-center">
-                      <span className="text-gray-400">{label}</span>
-                      <span className={color}>{value}</span>
-                    </div>
-                  );
-
-                  return (
-                    <div className="space-y-2 text-sm">
-                      {/* Several items: each item's cost with its share of the
-                          receipt's tax etc. first; they add up to the Net Cost. */}
-                      {multi && (
-                        <div className="border-b border-white/[0.06] pb-2 space-y-1.5" data-testid="receipt-split">
-                          <p className="text-[11px] uppercase tracking-wider text-gray-500">Items</p>
-                          {receiptLines().map((line, i) => (
-                            <div key={line.key || i} className="flex justify-between gap-3 text-xs">
-                              {/* The name shortens; the quantity always shows, in red. */}
-                              <span className="flex min-w-0 gap-1 text-gray-400">
-                                <span className="truncate">{line.product_name || `Item ${i + 1}`}</span>
-                                {Number(line.qty_purchased) > 1 && <span className="shrink-0 font-semibold text-red-400">×{line.qty_purchased}</span>}
-                              </span>
-                              <span className="text-gray-200 tabular-nums shrink-0">${formatMoney(line.line_cost)}</span>
-                            </div>
-                          ))}
+                <div className="space-y-2">
+                  {/* Several items: each item's cost with its share of the
+                      receipt's tax etc. first; they add up to the Net Cost. */}
+                  {multi && (
+                    <div className="border-b border-white/[0.06] pb-2 space-y-1.5" data-testid="receipt-split">
+                      <p className="text-xs text-gray-400">Items</p>
+                      {receiptLines().map((line, i) => (
+                        <div key={line.key || i} className="flex justify-between gap-3 text-xs">
+                          {/* The name shortens; the quantity always shows, in red. */}
+                          <span className="flex min-w-0 gap-1 text-gray-400">
+                            <span className="truncate">{line.product_name || `Item ${i + 1}`}</span>
+                            {Number(line.qty_purchased) > 1 && <span className="shrink-0 font-semibold text-red-400">×{line.qty_purchased}</span>}
+                          </span>
+                          <span className="text-gray-200 tabular-nums shrink-0">${formatMoney(line.line_cost)}</span>
                         </div>
-                      )}
-
-                      <Row label="Subtotal" value={`$${formatMoney(subtotal)}`} />
-                      {tax      > 0 && <Row label="Tax"      value={`$${formatMoney(tax)}`} />}
-                      {shipping > 0 && <Row label="Shipping" value={`$${formatMoney(shipping)}`} />}
-                      {fees     > 0 && <Row label="Fees"     value={`$${formatMoney(fees)}`} />}
-                      {giftCard > 0 && (
-                        <Row label="Gift Card" value={`-$${formatMoney(giftCard)}`} color="text-blue-400" />
-                      )}
-
-                      <div className="border-t border-white/[0.06] pt-2">
-                        <Row label="Net Cost" value={`$${formatMoney(Math.max(0, totalCost - giftCard))}`} color="text-white font-semibold" />
-                      </div>
-
-                      {cashbackAmount > 0 && (
-                        <Row
-                          label={isPointsCard(selectedCard) ? 'Points earned' : 'Cashback earned'}
-                          value={isPointsCard(selectedCard)
-                            ? `+$${formatMoney(cashbackAmount)} (${pointsFromDollars(cashbackAmount, pointValueOf(selectedCard)).toLocaleString('en-US')} ${pointsUnit(selectedCard.rewards_label)})`
-                            : `+$${formatMoney(cashbackAmount)}`}
-                          color="text-emerald-400"
-                        />
-                      )}
-
-                      {itemSold && !multi && salePrice > 0 && (
-                        <>
-                          <div className="border-t border-white/[0.06] pt-2 space-y-2">
-                            <Row label="Sale Revenue" value={`$${formatMoney(totalSale)}`} color="text-green-400" />
-                          </div>
-
-                          <div className="border-t border-white/[0.06] pt-2 space-y-2">
-                            {saleShipping > 0 && (
-                              <Row label="Sale shipping" value={`-$${formatMoney(saleShipping)}`} color="text-red-400" />
-                            )}
-                            {saleFees > 0 && (
-                              <Row label="Sale fees" value={`-$${formatMoney(saleFees)}`} color="text-red-400" />
-                            )}
-
-                            {/* Profit / Profit+Cashback toggle — only shown when cashback exists */}
-                            {cashbackAmount > 0 && (
-                              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.04] border border-white/[0.06] text-[11px] font-semibold">
-                                <button
-                                  type="button"
-                                  onClick={() => setShowCashbackProfit(false)}
-                                  className={`flex-1 py-1 rounded-md transition-colors ${!showCashbackProfit ? 'bg-white/10 text-white' : 'text-gray-500 hover:text-gray-300'}`}
-                                >
-                                  Profit
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setShowCashbackProfit(true)}
-                                  className={`flex-1 py-1 rounded-md transition-colors ${showCashbackProfit ? 'bg-emerald-500/20 text-emerald-400' : 'text-gray-500 hover:text-gray-300'}`}
-                                >
-                                  + Cashback
-                                </button>
-                              </div>
-                            )}
-
-                            <div className="flex justify-between items-center">
-                              <span className="font-medium text-gray-200">
-                                {showCashbackProfit && cashbackAmount > 0 ? 'Est. Profit + Cashback' : 'Est. Profit'}
-                              </span>
-                              <span className={`font-bold text-base ${(showCashbackProfit ? profit + allocatedCashback : profit) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                                {formatSignedDollars(showCashbackProfit ? profit + allocatedCashback : profit)}
-                              </span>
-                            </div>
-
-                            {showCashbackProfit && cashbackAmount > 0 && (
-                              <p className="text-[11px] text-gray-600">
-                                Includes ${formatMoney(allocatedCashback)} cashback ({cashbackRate}% on ${formatMoney(totalUnitCost)})
-                              </p>
-                            )}
-                          </div>
-                        </>
-                      )}
+                      ))}
                     </div>
-                  );
-                })()}
+                  )}
+
+                  <SumRow label="Subtotal" value={`$${formatMoney(subtotal)}`} />
+                  {Number(formData.sales_tax) > 0 && <SumRow label="Tax" value={`$${formatMoney(parseFloat(formData.sales_tax))}`} />}
+                  {Number(formData.shipping_cost_inbound) > 0 && <SumRow label="Shipping" value={`$${formatMoney(parseFloat(formData.shipping_cost_inbound))}`} />}
+                  {Number(formData.fees) > 0 && <SumRow label="Fees" value={`$${formatMoney(parseFloat(formData.fees))}`} />}
+                  {giftCard > 0 && <SumRow label="Gift Card" value={`-$${formatMoney(giftCard)}`} tone="minus" />}
+                </div>
+
+                <div className="border-t border-white/[0.06] pt-3">
+                  <p className="text-sm text-gray-400">Net Cost</p>
+                  <p className="pt-summary-total text-white mt-0.5"><CountUp value={`$${formatMoney(netCost)}`} /></p>
+                  {cashbackAmount > 0 && (
+                    <p className="pt-field-hint text-emerald-400">
+                      {isPointsCard(selectedCard)
+                        ? `+$${formatMoney(cashbackAmount)} in points (${pointsFromDollars(cashbackAmount, pointValueOf(selectedCard)).toLocaleString('en-US')} ${pointsUnit(selectedCard.rewards_label)})`
+                        : `+$${formatMoney(cashbackAmount)} cashback earned`}
+                    </p>
+                  )}
+                </div>
+
+                {showSale && (
+                  <div className="border-t border-white/[0.06] pt-3 space-y-2 pt-reveal">
+                    <SumRow label={`Sale (${qtySold} × $${formatMoney(salePrice)})`} value={`$${formatMoney(salePrice * qtySold)}`} />
+                    {saleFees > 0 && <SumRow label="Sale fees" value={`-$${formatMoney(saleFees)}`} tone="minus" />}
+                    {saleShipping > 0 && <SumRow label="Sale shipping" value={`-$${formatMoney(saleShipping)}`} tone="minus" />}
+                    <SumRow label={`Cost of ${qtySold} sold`} value={`-$${formatMoney(saleEcon.cost)}`} tone="minus" />
+                    {saleEcon.cashback > 0 && <SumRow label="Card cashback" value={`+$${formatMoney(saleEcon.cashback)}`} tone="plus" />}
+                    <div className="pt-2">
+                      <p className="text-sm text-gray-400">Est. Profit</p>
+                      <p className={`pt-summary-total mt-0.5 ${saleEcon.netProfit >= 0 ? 'pt-gain' : 'pt-loss'}`}>
+                        <CountUp value={formatSignedDollars(saleEcon.netProfit)} />
+                      </p>
+                      <p className="pt-field-hint">
+                        {saleEcon.cashback > 0
+                          ? `Includes $${formatMoney(saleEcon.cashback)} cashback (${cashbackRate}% on $${formatMoney(saleEcon.cost)}) · ${formatSignedDollars(saleEcon.grossProfit)} before cashback`
+                          : 'No card cashback on this purchase.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* ideas.md #12: flag missing receipt/tracking at entry time
                   instead of only discovering the gap later on the Receipts
                   or Shipping pages. Both remain optional -- this is a
                   reminder, not a block. */}
-              {!formData.tracking_number && attachedFiles.length === 0 && (
-                <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/5 border border-amber-500/15 text-xs text-amber-400/90">
-                  <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-                  <span>No tracking number or receipt attached. You can add either later from the Receipts or Shipping pages, but this transaction will show as incomplete there until you do.</span>
+              {showProofReminder && (
+                <div className="pt-reveal flex items-start gap-2 p-3 rounded-lg bg-amber-500/5 border border-amber-500/15 text-sm text-amber-400">
+                  <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>No receipt or tracking number yet. You can add either later from Receipts or Shipping.</span>
                 </div>
               )}
 
-              <button
-                type="submit"
-                className="max-md:hidden w-full flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold transition-all text-white bg-indigo-600 hover:bg-indigo-500 shadow-lg shadow-indigo-500/20"
-              >
-                <Plus className="w-4 h-4" />
-                {multi ? `Add ${extraItems.length + 1} items` : 'Add Transaction'}
-              </button>
+              {!isPhone && (
+                <button type="submit" className="page-btn page-btn-primary pt-press w-full" style={{ height: 44 }}>
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  {saveLabel}
+                </button>
+              )}
             </div>
           </div>
         </div>
 
         {/* Phones: Save stays reachable instead of sitting at the end of the page */}
-        <div className="md:hidden sticky bottom-0 z-10 -mx-4 mt-4 flex items-center gap-3 border-t border-white/10 bg-[var(--dp-bg)] px-4 py-2">
-          <div className="min-w-0">
-            <p className="text-[11px] text-gray-400">Net cost</p>
-            <p className="text-sm font-semibold tabular-nums text-white">${formatMoney(Math.max(0, totalCost - (parseFloat(formData.gift_card_amount) || 0)))}</p>
+        {isPhone && (
+          <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 mt-4 flex items-center gap-3 border-t border-white/10 bg-[var(--dp-bg)] px-4 sm:px-6 py-2">
+            <div className="min-w-0">
+              <p className="text-xs text-gray-400">{showSale ? 'Est. profit' : 'Net cost'}</p>
+              <p className={`text-sm font-semibold tabular-nums ${showSale ? (saleEcon.netProfit >= 0 ? 'pt-gain' : 'pt-loss') : 'text-white'}`}>
+                <CountUp value={showSale ? formatSignedDollars(saleEcon.netProfit) : `$${formatMoney(netCost)}`} />
+              </p>
+            </div>
+            <button type="submit" className="page-btn page-btn-primary pt-press ml-auto">
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              {saveLabel}
+            </button>
           </div>
-          <button type="submit" className="page-btn page-btn-primary ml-auto">
-            <Plus className="w-4 h-4" />
-            {multi ? `Add ${extraItems.length + 1} items` : 'Add Transaction'}
-          </button>
-        </div>
+        )}
       </form>
     </div>
     </div>

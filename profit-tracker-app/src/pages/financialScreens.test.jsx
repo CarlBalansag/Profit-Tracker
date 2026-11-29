@@ -46,8 +46,7 @@ describe('financial screen regression', () => {
       data: { ...purchase, qty_sold: 1, sale_price: 140, commission_fee: 10, sale_shipping: 8, sale_tab: 'marketplace' },
     }));
     render(<MemoryRouter><AddTransaction /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: /Has this item been sold/ }));
-    fireEvent.click(screen.getByRole('button', { name: '+ Cashback', exact: true }));
+    fireEvent.click(screen.getByRole('switch', { name: /Has this item been sold/ }));
     expect(screen.getByText('+$24.00')).toBeTruthy();
     expect(screen.getByText(/Includes \$2.00 cashback/)).toBeTruthy();
     expect(screen.queryByText('Include tax in cashback')).toBeNull();
