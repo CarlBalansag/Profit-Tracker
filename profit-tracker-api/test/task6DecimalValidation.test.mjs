@@ -84,38 +84,38 @@ describe('currency migration Task 6: expenses, recurring expenses, payment metho
   });
 
   it('requires at most 2 decimal places for a money-metric goal target', async () => {
-    const res = await post('/api/goals', { metric: 'netProfit', target_30d: '100.999' });
+    const res = await post('/api/goals', { metric: 'netProfit', target: '100.999', repeat: 'month' });
     expect(res.status).toBe(400);
   });
 
   it('accepts a 2-decimal money-metric goal target', async () => {
-    const res = await post('/api/goals', { metric: 'totalRevenue', target_30d: '2500.50' });
+    const res = await post('/api/goals', { metric: 'totalRevenue', target: '2500.50', repeat: 'month' });
     expect(res.status).toBe(200);
-    expect(res.body.target_30d).toBe(2500.5);
+    expect(res.body.target).toBe(2500.5);
   });
 
   it('rejects a non-integer target for a unitsSold goal', async () => {
-    const res = await post('/api/goals', { metric: 'unitsSold', target_30d: '10.5' });
+    const res = await post('/api/goals', { metric: 'unitsSold', target: '10.5', repeat: 'month' });
     expect(res.status).toBe(400);
   });
 
   it('accepts an integer target for a unitsSold goal', async () => {
-    const res = await post('/api/goals', { metric: 'unitsSold', target_30d: '10' });
+    const res = await post('/api/goals', { metric: 'unitsSold', target: '10', repeat: 'month' });
     expect(res.status).toBe(200);
-    expect(res.body.target_30d).toBe(10);
+    expect(res.body.target).toBe(10);
   });
 
   it('validates an update against the existing goal\'s metric when the update omits it', async () => {
-    const created = await post('/api/goals', { metric: 'unitsSold', target_7d: '5' });
+    const created = await post('/api/goals', { metric: 'unitsSold', target: '5', repeat: 'week' });
     expect(created.status).toBe(200);
 
     // metric is not resent -- must still be validated as a count (integer),
     // inheriting the existing record's metric, not treated as money.
-    const badUpdate = await put(`/api/goals/${created.body.id}`, { target_30d: '10.5' });
+    const badUpdate = await put(`/api/goals/${created.body.id}`, { target: '10.5' });
     expect(badUpdate.status).toBe(400);
 
-    const goodUpdate = await put(`/api/goals/${created.body.id}`, { target_30d: '10' });
+    const goodUpdate = await put(`/api/goals/${created.body.id}`, { target: '10' });
     expect(goodUpdate.status).toBe(200);
-    expect(goodUpdate.body.target_30d).toBe(10);
+    expect(goodUpdate.body.target).toBe(10);
   });
 });

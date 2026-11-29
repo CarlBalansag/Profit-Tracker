@@ -325,14 +325,27 @@ describe('listing by group', () => {
 
 describe('goals and recurring expenses', () => {
   it('goal add, edit and remove are each logged once and can be undone', async () => {
-    const added = await call('POST', '/api/goals', { metric: 'totalRevenue', target_30d: 1000 });
+    const added = await call('POST', '/api/goals', { metric: 'totalRevenue', target: 1000, repeat: 'month' });
     expect(added.status).toBe(200);
-    const edited = await call('PUT', `/api/goals/${added.body.id}`, { target_30d: 2000 });
+    const edited = await call('PUT', `/api/goals/${added.body.id}`, { target: 2000 });
     const removed = await call('DELETE', `/api/goals/${added.body.id}`);
     expect(await db.activityLog.count({ where: { record_type: 'goal' } })).toBe(3);
     expect((await undo(removed.body.activity_id)).status).toBe(200);
     expect((await undo(edited.body.activity_id)).status).toBe(200);
-    expect(Number((await db.goal.findUnique({ where: { id: added.body.id } })).target_30d)).toBe(1000);
+    expect(Number((await db.goal.findUnique({ where: { id: added.body.id } })).target)).toBe(1000);
+  });
+
+  it('removing a card clears it from a card-bonus goal; undo puts it back', async () => {
+    const cardRes = await call('POST', '/api/payment-methods', { name: 'Bonus Card', type: 'Credit', default_cashback_rate: 1 });
+    const goal = await call('POST', '/api/goals', {
+      metric: 'cardSpend', target: 3000, payment_method_id: cardRes.body.id, start_date: '2026-10-01', end_date: '2027-01-01',
+    });
+    expect(goal.status).toBe(200);
+    const removed = await call('DELETE', `/api/payment-methods/${cardRes.body.id}`);
+    expect(removed.status).toBe(200);
+    expect((await db.goal.findUnique({ where: { id: goal.body.id } })).payment_method_id).toBeNull();
+    expect((await undo(removed.body.activity_id)).status).toBe(200);
+    expect((await db.goal.findUnique({ where: { id: goal.body.id } })).payment_method_id).toBe(cardRes.body.id);
   });
 
   it('removing a recurring expense logs its generated expenses; undo brings them all back', async () => {
