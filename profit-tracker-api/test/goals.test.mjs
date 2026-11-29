@@ -136,6 +136,17 @@ describe('goal progress', () => {
     expect(september.progress.current).toBe(0);
   });
 
+  it('previews a goal\'s progress without saving it', async () => {
+    const preview = await request('POST', '/api/goals/preview?today=2026-09-15', {
+      metric: 'cardSpend', target: 3000, payment_method_id: card, start_date: '2026-08-01', end_date: '2026-10-31',
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.body).toMatchObject({ id: null, payment_method_name: 'QA Credit Card', progress: { days_left: 47 } });
+    expect(preview.body.progress.current).toBeGreaterThan(0);
+    expect(harness.db.goal).toHaveLength(0);
+    expect((await request('POST', '/api/goals/preview', { metric: 'cardSpend', target: 3000, end_date: '2026-10-31' })).status).toBe(400);
+  });
+
   it('uses the number a custom goal is given', async () => {
     const goal = (await request('POST', '/api/goals?today=2026-11-29', { metric: 'custom', name: 'Listings', target: 50, manual_progress: 20, repeat: 'month' })).body;
     expect(goal.progress).toMatchObject({ current: 20, remaining: 30, pct: 40, from: '2026-11-01', to: '2026-11-30', days_left: 2, per_day: 15 });

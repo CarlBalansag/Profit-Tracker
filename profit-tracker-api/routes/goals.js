@@ -103,6 +103,29 @@ router.get('/', isAuthenticated, async (req, res, next) => {
   }
 });
 
+// POST preview: a goal's progress before it is saved (the goal builder shows
+// "you've already spent $X on this card"). Saves nothing. With `id`, the
+// edit is previewed on top of that goal.
+router.post('/preview', isAuthenticated, validateBody(updateGoal.extend({ id: goalSchema.shape.payment_method_id })), async (req, res, next) => {
+  try {
+    const today = todayOf(req);
+    let existing = null;
+    if (req.body.id) {
+      existing = await prisma.goal.findUnique({ where: { id: req.body.id } });
+      if (!existing || existing.user_id !== req.user.id) return res.status(404).json({ error: 'Not found' });
+    }
+    if (!existing && !req.body.metric) throw badRequest('Pick what the goal tracks.');
+    const data = await resolveGoal(req.user.id, req.body, existing, today);
+    const card = data.payment_method_id
+      ? await prisma.paymentMethod.findFirst({ where: { id: data.payment_method_id, user_id: req.user.id }, select: { name: true } })
+      : null;
+    const draft = { ...data, id: existing?.id ?? null, created_at: existing?.created_at ?? new Date(), payment_method: card };
+    res.json(await withProgress(draft, req.user.id, today));
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST create a goal
 router.post('/', isAuthenticated, validateBody(goalSchema), async (req, res, next) => {
   try {

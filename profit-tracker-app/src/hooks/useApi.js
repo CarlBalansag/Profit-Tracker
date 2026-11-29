@@ -291,31 +291,32 @@ export const useCardFaces = (ids = []) => useQuery({
 });
 
 // ─── Goals ────────────────────────────────────────────────────────────────────
+// Each goal comes with its progress for the current week / month / its own
+// dates; the server is told the user's own date so "days left" is right.
 export const goalsQuery = () => ({
   queryKey: ['goals'],
-  queryFn: () => fetcher('/api/goals'),
+  queryFn: () => fetcher(`/api/goals?today=${localToday()}`),
 });
 export const useGoals = () => useQuery(goalsQuery());
 
 export const useGoalsMutations = () => {
   const qc = useQueryClient();
   const invalidate = () => qc.invalidateQueries({ queryKey: ['goals'] });
+  const send = (method, path, data) => apiFetch(`${path}?today=${localToday()}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error || e.message || 'Failed'); }); return r.json(); });
 
   const create = useMutation({
-    mutationFn: (data) => apiFetch('/api/goals', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error || 'Failed'); }); return r.json(); }),
+    mutationFn: (data) => send('POST', '/api/goals', data),
     onSuccess: invalidate,
   });
+  // Progress for a goal that isn't saved yet (or an edit not saved yet).
+  const preview = (data) => send('POST', '/api/goals/preview', data);
 
   const update = useMutation({
-    mutationFn: ({ id, ...data }) => apiFetch(`/api/goals/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.error || 'Failed'); }); return r.json(); }),
+    mutationFn: ({ id, ...data }) => send('PUT', `/api/goals/${id}`, data),
     onSuccess: invalidate,
   });
 
@@ -325,7 +326,7 @@ export const useGoalsMutations = () => {
     onSuccess: invalidate,
   });
 
-  return { create, update, remove };
+  return { create, update, remove, preview };
 };
 
 // ─── Product Notes ────────────────────────────────────────────────────────────
