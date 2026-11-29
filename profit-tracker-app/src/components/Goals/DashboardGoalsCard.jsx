@@ -10,7 +10,7 @@ import { byUrgency, goalName, formatValue, neededText, daysLeftText } from './go
  * Goals page. Goals that are done or haven't started yet come last.
  */
 export default function DashboardGoalsCard({ goals, onNavigate, className = '' }) {
-  const list = byUrgency(goals.filter((g) => g.active !== false && g.progress?.status !== 'no_target'));
+  const list = byUrgency(goals.filter((g) => g.progress && g.active !== false && g.progress?.status !== 'no_target'));
   if (list.length === 0) return null;
   const [top, ...rest] = list;
   const p = top.progress;

@@ -85,4 +85,10 @@ describe('Dashboard goals card', () => {
     const { container } = render(<DashboardGoalsCard goals={[{ ...profit, active: false }]} onNavigate={vi.fn()} />);
     expect(container).toBeEmptyDOMElement();
   });
+
+  it('skips old-format goals with no progress (a browser cache from before the update) instead of crashing', () => {
+    const old = { id: 'old', metric: 'netProfit', target_30d: 2500, active: true };
+    const { container } = render(<DashboardGoalsCard goals={[old]} onNavigate={vi.fn()} />);
+    expect(container).toBeEmptyDOMElement();
+  });
 });
