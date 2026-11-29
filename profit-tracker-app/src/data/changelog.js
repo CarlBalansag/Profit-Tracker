@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.57',
+    date: '2026-11-28',
+    notes: "Removing a cashout commitment that wasn't committed yet now also deletes the purchase and sale it logged, with Undo. When a save can't go through, the message now says why instead of \"Internal Server Error\".",
+  },
+  {
     version: '1.56',
     date: '2026-11-25',
     notes: "LA and Points4Days deals are now checked once a day instead of every minute, at their request, and EB deals still update every minute. Sync now on the Cashout page is the only way to refresh them sooner (LA and Points4Days up to once an hour); your AI assistant can no longer trigger it.",
