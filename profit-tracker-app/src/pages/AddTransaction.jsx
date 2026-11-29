@@ -80,16 +80,19 @@ const ItemLine = ({ number, line, share, onChange, onDuplicate, onRemove, listId
       <div className="flex items-center gap-1">
         <p className="text-xs font-semibold text-gray-300">Item {number}</p>
         <span className="ml-auto pr-1 text-[11px] text-gray-500 tabular-nums">{share != null ? `$${formatMoney(share)} with tax` : ''}</span>
-        <button type="button" onClick={onDuplicate} aria-label={`Duplicate item ${number}`} className="p-1.5 rounded-md text-gray-400 hover:text-white hover:bg-white/5">
-          <Copy className="w-3.5 h-3.5" />
-        </button>
-        <button type="button" onClick={onRemove} aria-label={`Remove item ${number}`} className="p-1.5 rounded-md text-gray-400 hover:text-red-400 hover:bg-white/5">
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
+        {/* 16px apart so their touch hit zones (index.css) don't overlap. */}
+        <div className="flex items-center gap-4">
+          <button type="button" onClick={onDuplicate} aria-label={`Duplicate item ${number}`} className="p-1.5 rounded-md text-gray-400 hover:text-white hover:bg-white/5">
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+          <button type="button" onClick={onRemove} aria-label={`Remove item ${number}`} className="p-1.5 rounded-md text-gray-400 hover:text-red-400 hover:bg-white/5">
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
       <Field label="Product Name *">
         <input value={line.product_name} onChange={set('product_name')} list={listId} required autoComplete="off"
-          className={inputCls('purple')} placeholder="e.g. the same item in another colour" />
+          className={inputCls('purple')} placeholder="e.g. the same item in another color" />
       </Field>
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <Field label="Unit Price *">
@@ -337,7 +340,7 @@ const AddTransaction = () => {
   const firstLine = () => ({ key: 'item-1', product_name: formData.product_name, category: formData.category,
     unit_purchase_cost: formData.unit_purchase_cost, qty_purchased: formData.qty_purchased });
   const addLine = () => setExtraItems(items => [...items, blankLine()]);
-  // Same item in another colour: copy everything, then change the name.
+  // Same item in another color: copy everything, then change the name.
   const duplicateLine = (line) => setExtraItems(items => {
     const copy = { ...line, key: newLineKey() };
     const at = items.findIndex(i => i.key === line.key);
@@ -414,6 +417,12 @@ const AddTransaction = () => {
       localStorage.removeItem(DRAFT_KEY);
       setPendingReceiptIds(null);
       setAttachedFiles([]);
+      // The product note belongs to item 1's name, as with one item.
+      const noteText = formData.note?.trim();
+      if (formData.product_name?.trim()) {
+        if (noteText) upsertNote.mutate({ note: noteText });
+        else if (noteData?.note) removeNote.mutate();
+      }
       invalidate.all();
       setTimeout(() => navigate('/transactions'), 800);
       toastWithUndo(
@@ -838,7 +847,7 @@ const AddTransaction = () => {
                 {!multi && (
                   <button type="button" onClick={() => duplicateLine({ ...firstLine(), key: undefined })} className="page-btn page-btn-secondary">
                     <Copy className="w-4 h-4" />
-                    Same item, another colour
+                    Same item, another color
                   </button>
                 )}
                 <button type="button" onClick={addLine} className="page-btn page-btn-secondary">

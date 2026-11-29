@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import AddTransaction from './AddTransaction';
 
-const mocks = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), upsertNote: vi.fn() }));
 vi.mock('../hooks/useApi', () => ({
   apiFetch: mocks.apiFetch,
   usePlatforms: () => ({ data: [{ id: 'v1', name: 'Best Buy', type: 'Vendor' }] }),
@@ -16,7 +16,7 @@ vi.mock('../hooks/useApi', () => ({
   useProductNames: () => ({ data: ['JBL Speaker - Black'] }),
   useRecentTransaction: () => ({ data: null }),
   useProductNote: () => ({ data: null }),
-  useProductNoteMutations: () => ({ upsert: { mutate: vi.fn() }, remove: { mutate: vi.fn() } }),
+  useProductNoteMutations: () => ({ upsert: { mutate: mocks.upsertNote }, remove: { mutate: vi.fn() } }),
   useInvalidate: () => ({ all: vi.fn() }),
 }));
 
@@ -35,14 +35,15 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Add Transaction: several items on one receipt', () => {
-  it('duplicates item 1 for another colour, splits the tax by price, and saves both together', async () => {
+  it('duplicates item 1 for another color, splits the tax by price, and saves both together', async () => {
     render(<MemoryRouter><AddTransaction /></MemoryRouter>);
     type(named('product_name'), 'JBL Speaker - Black');
     type(named('unit_purchase_cost'), '60');
     fireEvent.change(document.querySelector('select[name="vendor_id"]'), { target: { name: 'vendor_id', value: 'v1' } });
     type(named('order_number'), 'R-77');
+    fireEvent.change(document.querySelector('textarea[name="note"]'), { target: { name: 'note', value: 'Check comps' } });
 
-    fireEvent.click(screen.getByRole('button', { name: /Same item, another colour/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Same item, another color/ }));
     const item2 = screen.getByTestId('receipt-item');
     expect(within(item2).getByText('Item 2')).toBeInTheDocument();
     const name2 = within(item2).getByRole('combobox', { name: /Product Name/ });
@@ -67,6 +68,7 @@ describe('Add Transaction: several items on one receipt', () => {
     expect(items.every((i) => i.vendor_id === 'v1' && i.order_number === 'R-77')).toBe(true);
     expect(items[0]).not.toHaveProperty('extra_items');
     expect(mocks.apiFetch).not.toHaveBeenCalledWith('/api/inventory', expect.anything());
+    await waitFor(() => expect(mocks.upsertNote).toHaveBeenCalledWith({ note: 'Check comps' }));
   });
 
   it('goes back to a single purchase when the extra item is removed', async () => {
