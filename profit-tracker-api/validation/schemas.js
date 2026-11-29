@@ -189,6 +189,17 @@ const createInventory = z.object({
   status: inventoryStatus,
 }).passthrough();
 
+// Several purchases from one receipt (POST /api/inventory/batch). Each line is
+// a purchase with no sale; the route checks the lines share store, account,
+// card, date and order number.
+const createInventoryBatch = z.object({
+  items: z.array(createInventory.omit({
+    sale_price: true, payout_date: true, sale_tab: true, cashout_platform_id: true,
+    marketplace_platform_id: true, buyer_id: true, commission_fee: true, sale_shipping: true,
+    sale_shipping_payment_method_id: true, sale_tax_collected: true, sale_date: true, qty_sold: true,
+  }).strip()).min(1, 'Add at least one item').max(25, 'One receipt can have at most 25 items'),
+});
+
 // Update schemas must not be derived from create schemas with .partial().
 // Defaults in a create schema are still applied by Zod after .partial(), which
 // would turn omitted fields into updates that overwrite stored values.
@@ -700,6 +711,7 @@ module.exports = {
   updateCashoutConnection,
   createRefund,
   createInventory,
+  createInventoryBatch,
   updateInventory,
   createSale,
   updateSale,

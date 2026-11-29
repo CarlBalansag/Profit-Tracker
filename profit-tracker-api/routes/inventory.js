@@ -3,7 +3,7 @@ const router = express.Router();
 const { z } = require('zod');
 const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
-const { createInventory, updateInventory, updateSale, createSale, statusActionBody } = require('../validation/schemas');
+const { createInventory, createInventoryBatch, updateInventory, updateSale, createSale, statusActionBody } = require('../validation/schemas');
 const { publishCalendarFeed } = require('../services/calendarFeed');
 const { requireOwned, requireStoreAccount, resolveStoreAccountUpdate } = require('../services/ownership');
 const { withReceiptLink } = require('../services/privateReceipts');
@@ -104,29 +104,119 @@ router.get('/', isAuthenticated, async (req, res, next) => {
   }
 });
 
+// The inventory row a new purchase is saved as, from a validated create body.
+// Shared by POST / (one purchase) and POST /batch (several from one receipt).
+function purchaseCreateData(userId, body) {
+  const {
+    product_name, vendor_id, account_id, payment_method_id, purchase_date, return_by_date,
+    unit_purchase_cost, qty_purchased, sales_tax, shipping_cost_inbound, fees,
+    gift_card_amount, gift_card_cost, cashback_rate, cashback_earned,
+    order_number, tracking_number, category, tax_exempt, status,
+  } = body;
+  const qty = parseInt(qty_purchased, 10) || 1;
+  // A tracking number entered at creation time advances status the same
+  // way adding one later does — unless the caller explicitly chose a status.
+  // The legacy `status` column keeps the exact values it has always had; the
+  // status-workflow columns are written alongside it from the same decision.
+  let resolvedStatus = status || 'PURCHASED';
+  let workflowData = statusTransitions.legacyReceivingPatch(resolvedStatus);
+  if (!status && tracking_number) {
+    const advanced = statusTransitions.trackingAttached(
+      'inventory',
+      { status: resolvedStatus, qty_on_hand: qty, ...workflowData },
+      tracking_number,
+    );
+    if (advanced.legacy_status) resolvedStatus = advanced.legacy_status;
+    workflowData = { ...workflowData, ...advanced.data };
+  }
+  // The receiving status starts its life right now, so the "last status
+  // updated" stamp starts with it rather than being NULL until the first
+  // action. One clock for the purchase and for any sale created with it, so
+  // the two cannot be stamped microseconds apart. A legacy status with no
+  // new-column equivalent sets no receiving_status at all, and so gets no
+  // stamp either.
+  const statusChangedAt = new Date();
+  if (workflowData.receiving_status) workflowData.receiving_status_changed_at = statusChangedAt;
+  const data = {
+    user_id: userId,
+    product_name,
+    vendor_id: vendor_id || null,
+    account_id: account_id || null,
+    payment_method_id: payment_method_id || null,
+    purchase_date: parseLocalDate(purchase_date) || new Date(),
+    return_by_date: return_by_date ? parseLocalDate(return_by_date) : null,
+    unit_purchase_cost: parseFloat(unit_purchase_cost) || 0,
+    qty_purchased: qty,
+    qty_on_hand: qty, // Initialize to purchased qty
+    sales_tax: parseFloat(sales_tax) || 0,
+    shipping_cost_inbound: parseFloat(shipping_cost_inbound) || 0,
+    fees: parseFloat(fees) || 0,
+    gift_card_amount: parseFloat(gift_card_amount) || 0,
+    // Only meaningful alongside a gift card amount; NULL means not entered.
+    gift_card_cost: (parseFloat(gift_card_amount) || 0) > 0 && gift_card_cost != null ? gift_card_cost : null,
+    order_number: order_number || null,
+    tracking_number: tracking_number || null,
+    // A non-null rate marks this purchase as a snapshotted/overridden
+    // cashback value. Callers that omit it retain legacy dynamic rates.
+    cashback_rate: cashback_rate !== undefined ? parseFloat(cashback_rate) : null,
+    cashback_earned: cashback_earned !== undefined ? parseFloat(cashback_earned) || 0 : 0,
+    category: category || null,
+    tax_exempt: tax_exempt === true || tax_exempt === 'true',
+    status: resolvedStatus,
+    ...workflowData,
+  };
+  return { qty, statusChangedAt, data };
+}
+
+// POST several purchases from one receipt (Add Transaction with more than one
+// item). Every line is its own purchase; they share the store, account, card,
+// date and order number, and are saved and logged as one change so a single
+// Undo removes the whole receipt. Sales are not recorded here.
+router.post('/batch', isAuthenticated, validateBody(createInventoryBatch), async (req, res, next) => {
+  try {
+    const { items } = req.body;
+    const shared = items[0];
+    const sameAsFirst = (key) => items.every((it) => (it[key] || null) === (shared[key] || null));
+    for (const key of ['vendor_id', 'account_id', 'payment_method_id', 'purchase_date', 'order_number']) {
+      if (!sameAsFirst(key)) {
+        return res.status(400).json({ error: 'Every item on one receipt must have the same store, account, card, date and order number.' });
+      }
+    }
+    await requireOwned('platform', shared.vendor_id, req.user.id, 'Vendor');
+    await requireStoreAccount(shared.account_id, shared.vendor_id, req.user.id);
+    await requireOwned('paymentMethod', shared.payment_method_id, req.user.id, 'Payment method');
+
+    const rows = items.map((it) => purchaseCreateData(req.user.id, it).data);
+    const names = [...new Set(rows.map((r) => r.product_name))];
+    const { result: created, activity } = await prisma.$transaction(async (tx) => activityLog.trackChange(tx, req.user.id, {
+      action: 'create',
+      recordType: 'purchase',
+      refs: async (_t, made) => (made ? { inventory: made.map((m) => m.id) } : {}),
+      recordId: (made) => made[0].id,
+      productName: names.length === 1 ? names[0] : `${names[0]} + ${rows.length - 1} more`,
+    }, async () => {
+      const made = [];
+      // One at a time so the rows keep the receipt's order.
+      for (const data of rows) made.push(await tx.inventory.create({ data }));
+      return made;
+    }));
+
+    await publishCalendarFeed(req.user.id);
+    res.json({ items: created.map((c) => exactInventory(c)), activity_id: activity?.id ?? null });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST new inventory explicitly
 router.post('/', isAuthenticated, validateBody(createInventory), async (req, res, next) => {
   try {
+    // The purchase row itself comes from purchaseCreateData(req.body).
     const {
-      product_name,
       vendor_id,
       account_id,
       payment_method_id,
       purchase_date,
-      return_by_date,
-      unit_purchase_cost,
-      qty_purchased,
-      sales_tax,
-      shipping_cost_inbound,
-      fees,
-      gift_card_amount,
-      gift_card_cost,
-      cashback_rate,
-      cashback_earned,
-      order_number,
-      tracking_number,
-      category,
-      tax_exempt,
       // optional direct sale posting
       sale_price,
       payout_date,
@@ -139,37 +229,13 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
       sale_shipping_payment_method_id,
       sale_date,
       qty_sold,
-      status,
       taxable,
       sale_tax_collected,
       customer_tax_exempt,
       exemption_type,
     } = req.body;
 
-    const qty = parseInt(qty_purchased, 10) || 1;
-    // A tracking number entered at creation time advances status the same
-    // way adding one later does — unless the caller explicitly chose a status.
-    // The legacy `status` column keeps the exact values it has always had; the
-    // status-workflow columns are written alongside it from the same decision.
-    let resolvedStatus = status || 'PURCHASED';
-    let workflowData = statusTransitions.legacyReceivingPatch(resolvedStatus);
-    if (!status && tracking_number) {
-      const advanced = statusTransitions.trackingAttached(
-        'inventory',
-        { status: resolvedStatus, qty_on_hand: qty, ...workflowData },
-        tracking_number,
-      );
-      if (advanced.legacy_status) resolvedStatus = advanced.legacy_status;
-      workflowData = { ...workflowData, ...advanced.data };
-    }
-    // The receiving status starts its life right now, so the "last status
-    // updated" stamp starts with it rather than being NULL until the first
-    // action. One clock for the purchase and for any sale created with it, so
-    // the two cannot be stamped microseconds apart. A legacy status with no
-    // new-column equivalent sets no receiving_status at all, and so gets no
-    // stamp either.
-    const statusChangedAt = new Date();
-    if (workflowData.receiving_status) workflowData.receiving_status_changed_at = statusChangedAt;
+    const { qty, statusChangedAt, data: purchaseData } = purchaseCreateData(req.user.id, req.body);
     await requireOwned('platform', vendor_id, req.user.id, 'Vendor');
     await requireStoreAccount(account_id, vendor_id, req.user.id);
     await requireOwned('paymentMethod', payment_method_id, req.user.id, 'Payment method');
@@ -196,36 +262,7 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
         : {}),
       recordId: (made) => made.id,
     }, async () => {
-      const created = await tx.inventory.create({
-        data: {
-        user_id: req.user.id,
-        product_name,
-        vendor_id: vendor_id || null,
-        account_id: account_id || null,
-        payment_method_id: payment_method_id || null,
-        purchase_date: parseLocalDate(purchase_date) || new Date(),
-        return_by_date: return_by_date ? parseLocalDate(return_by_date) : null,
-        unit_purchase_cost: parseFloat(unit_purchase_cost) || 0,
-        qty_purchased: qty,
-        qty_on_hand: qty, // Initialize to purchased qty
-        sales_tax: parseFloat(sales_tax) || 0,
-        shipping_cost_inbound: parseFloat(shipping_cost_inbound) || 0,
-        fees: parseFloat(fees) || 0,
-        gift_card_amount: parseFloat(gift_card_amount) || 0,
-        // Only meaningful alongside a gift card amount; NULL means not entered.
-        gift_card_cost: (parseFloat(gift_card_amount) || 0) > 0 && gift_card_cost != null ? gift_card_cost : null,
-        order_number: order_number || null,
-        tracking_number: tracking_number || null,
-        // A non-null rate marks this purchase as a snapshotted/overridden
-        // cashback value. Callers that omit it retain legacy dynamic rates.
-        cashback_rate: cashback_rate !== undefined ? parseFloat(cashback_rate) : null,
-        cashback_earned: cashback_earned !== undefined ? parseFloat(cashback_earned) || 0 : 0,
-        category: category || null,
-        tax_exempt: tax_exempt === true || tax_exempt === 'true',
-        status: resolvedStatus,
-        ...workflowData,
-        }
-      });
+      const created = await tx.inventory.create({ data: purchaseData });
 
       if (sale_price) {
         await tx.sales.create({
