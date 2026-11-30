@@ -109,11 +109,11 @@ const AddSale = () => {
     if (fee !== null) setFormData(prev => ({ ...prev, commission_fee: fee }));
   };
 
+  // Clicking a product adds it; clicking one already in the sale takes it
+  // off, like its X.
   const addProduct = (group, preferId = null) => {
-    const existing = lines.find(l => l.key === group.key);
-    if (existing) {
-      if (!isWide) setPanelOpen(true);
-      else document.getElementById(`sale-line-${group.batches[0].id}`)?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    if (lines.some(l => l.key === group.key)) {
+      removeLine(group.key);
       return;
     }
     applyLines([...lines, { key: group.key, name: group.name, batches: group.batches, preferId, quantity: 1, unit_price: '' }]);
@@ -515,9 +515,9 @@ const AddSale = () => {
         <h1 className="text-2xl font-bold text-white">Record Sale</h1>
         <p className="text-gray-400 text-sm mt-1">
           {saved ? 'Saved. Undo is on the message at the bottom for a few seconds.'
-            : isWide ? 'Click each item you sold. They add up on the right as one sale.'
+            : isWide ? 'Click each item you sold to add it to the sale on the right. Click it again to take it off.'
               : panelOpen ? 'Enter what each item sold for. The profit updates as you type.'
-                : 'Tap each item you sold, then open the sale.'}
+                : 'Tap each item you sold (tap again to take it off), then open the sale.'}
         </p>
       </div>
 

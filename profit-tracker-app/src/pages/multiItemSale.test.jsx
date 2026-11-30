@@ -49,8 +49,12 @@ describe('Record Sale: items list and the sale', () => {
     const listed = within(screen.getByRole('list', { name: 'In-stock items' }));
     expect(listed.getByRole('button', { name: /Echo Spot/ })).toHaveAttribute('aria-pressed', 'true');
     expect(listed.getByRole('button', { name: /Switch 2/ })).toHaveAttribute('aria-pressed', 'false');
-    // Tapping it again doesn't add it twice: it opens the sale.
+    // Tapping one already in the sale takes it off again.
     add('Echo Spot');
+    expect(screen.getByTestId('sale-bar')).toHaveTextContent('Sale · 1 item');
+    expect(listed.getByRole('button', { name: /Echo Spot/ })).toHaveAttribute('aria-pressed', 'false');
+    add('Echo Spot');
+    open();
     expect(items()).toHaveLength(2);
     // With several items the product note gives way.
     expect(screen.queryByText('Product note')).toBeNull();
