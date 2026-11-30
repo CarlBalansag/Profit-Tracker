@@ -4,3 +4,4 @@ Shared ledger for agents/developers working on different branches at the same ti
 
 | Branch | Task | Files / folders owned | Status | Started |
 |---|---|---|---|---|
+| remove-discord-deals | Remove the Discord LA deal reader (no longer needed) | profit-tracker-api/services/cashouts/discordDeals.js (deleted), services/cashouts/syncScheduler.js (call), test/discordDeals.test.mjs (deleted), comments in services/errorReports.js + routes/discordInteractions.js + prisma/schema.prisma | In progress | 2026-11-30 |
