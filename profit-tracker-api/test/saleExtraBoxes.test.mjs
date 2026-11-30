@@ -62,6 +62,18 @@ describe('more boxes on one sale', () => {
     expect(db.sales.find((s) => s.id === id).extra_tracking_numbers).toEqual(['C1']);
   });
 
+  it('changing the boxes on one item of a sale changes them on the rest, and one Undo puts them back', async () => {
+    const boxes = { tracking_number: 'A1', extra_tracking_numbers: ['B1'] };
+    const res = await send('POST', '/api/sales/batch', { items: [{ ...base, ...boxes, inventory_id: ids.inventory }, { ...base, ...boxes, inventory_id: SECOND }] });
+    const [first, second] = db.sales.filter((s) => s.sale_group_id === res.body.sale_group_id);
+    const edited = await send('PUT', `/api/sales/${first.id}`, { extra_tracking_numbers: ['B1', 'C1'] });
+    expect(edited.status).toBe(200);
+    expect([first, second].map((s) => db.sales.find((x) => x.id === s.id).extra_tracking_numbers)).toEqual([['B1', 'C1'], ['B1', 'C1']]);
+    const undo = await send('POST', `/api/activity/${edited.body.activity_id}/undo`, {});
+    expect(undo.status).toBe(200);
+    expect([first, second].map((s) => db.sales.find((x) => x.id === s.id).extra_tracking_numbers)).toEqual([['B1'], ['B1']]);
+  });
+
   it('counts as delivered only when every extra box is', () => {
     const delivered = { trackable: true, status: 'Delivered' };
     expect(extraBoxesDelivered({ extra_tracking_numbers: [] })).toBe(true);

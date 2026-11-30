@@ -10,6 +10,7 @@ import ContextualActions from '../components/UI/ContextualActions';
 import MoreActionsMenu from '../components/UI/MoreActionsMenu';
 import QuickStatusSelect from '../components/UI/QuickStatusSelect';
 import { detectCarrier } from '../utils/carrier';
+import ExtraBoxes from '../components/Sales/ExtraBoxes';
 import LoadError from '../components/UI/LoadError';
 import {
   INVENTORY_RECEIVING_STATUSES,
@@ -262,7 +263,7 @@ const RECORD_PATH = { inventory: '/api/inventory', sale: '/api/sales' };
 // Following QuickStatusSelect's rule rather than inventing a modal: an explicit
 // apply press writes, never a raw input change, and the caches invalidated are
 // the same three every other action on this board refreshes.
-function TrackingNumberRow({ record }) {
+function TrackingNumberRow({ record, inPackage = false }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(record.tracking_number || '');
   const [saving, setSaving] = useState(false);
@@ -344,6 +345,7 @@ function TrackingNumberRow({ record }) {
   }
 
   return (
+    <>
     <div className="mt-2 flex flex-wrap items-center gap-1.5">
       {chip && (
         <span className={`px-2 py-0.5 rounded text-[11px] font-bold tracking-wider border ${chip.color}`}>
@@ -361,13 +363,16 @@ function TrackingNumberRow({ record }) {
         <Pencil className="w-3 h-3" />
       </button>
     </div>
+    {/* A sale shipped in more than one box shows the rest here. */}
+    {record.__kind === 'sale' && !inPackage && <ExtraBoxes sale={record} />}
+    </>
   );
 }
 
 // `quickStatus` adds the inline status dropdown. Only the three board columns set
 // it: a record under "Not in the workflow yet" has no status to change and no
 // workflow to scope a list from, so it keeps its dedicated Set Status form alone.
-function RecordCard({ record, quickStatus = false }) {
+function RecordCard({ record, quickStatus = false, inPackage = false }) {
   const storeAccount = storeAccountOf(record);
   const statusKey = statusKeyOf(record);
   const visual = statusVisual(statusKey);
@@ -437,7 +442,7 @@ function RecordCard({ record, quickStatus = false }) {
 
       {/* Its own row under the tags, not squeezed in beside them: a tracking number
           is long enough to wrap, and the edit control needs to stay next to it. */}
-      <TrackingNumberRow record={record} />
+      <TrackingNumberRow record={record} inPackage={inPackage} />
 
       <div className="mt-2.5 pt-2.5 border-t border-white/5 space-y-2">
         <ContextualActions record={record} kind={record.__kind} />
@@ -537,6 +542,9 @@ function GroupedRecordCard({ records, quickStatus = false }) {
           )}
           <span className="text-xs text-gray-400 tabular-nums break-all">{first.tracking_number}</span>
         </div>
+        {/* Items of one sale shipped in more than one box: the rest, once
+            for the package rather than on every item under it. */}
+        {first.__kind === 'sale' && <ExtraBoxes sale={first} />}
 
         {descriptor && (
           <button
@@ -557,7 +565,7 @@ function GroupedRecordCard({ records, quickStatus = false }) {
       {expanded && (
         <ul className="pl-5 pr-3 pb-3 pt-3 space-y-2.5 border-t border-white/5">
           {records.map((record) => (
-            <RecordCard key={`${record.__kind}-${record.id}`} record={record} quickStatus={quickStatus} />
+            <RecordCard key={`${record.__kind}-${record.id}`} record={record} quickStatus={quickStatus} inPackage />
           ))}
         </ul>
       )}

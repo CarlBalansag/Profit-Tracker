@@ -277,10 +277,18 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
       // same "last status updated" stamp an action endpoint would write.
       if (advanced.data.workflow_status) workflowData.workflow_status_changed_at = new Date();
     }
+    // The items of one sale share their boxes: changing them on one changes
+    // them on the rest, in the same change (one Undo).
+    const boxSiblings = extra_tracking_numbers !== undefined && existing.sale_group_id
+      ? await prisma.sales.findMany({ where: { sale_group_id: existing.sale_group_id, id: { not: existing.id }, inventory: { user_id: req.user.id } }, select: { id: true, inventory_id: true } })
+      : [];
     const { result: updated, activity } = await prisma.$transaction(async (tx) => activityLog.trackChange(tx, req.user.id, {
       action: 'edit',
       recordType: 'sale',
-      refs: async () => ({ inventory: [existing.inventory_id], sales: [req.params.id] }),
+      refs: async () => ({
+        inventory: [...new Set([existing.inventory_id, ...boxSiblings.map((s) => s.inventory_id)])],
+        sales: [req.params.id, ...boxSiblings.map((s) => s.id)],
+      }),
       recordId: req.params.id,
     }, async () => {
       // Claim the inventory row first, using the same lock order as the
@@ -337,6 +345,10 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
         }
       });
       if (claim.count !== 1) throw requestError(409, 'Sale changed while saving. Reload and retry.');
+      if (boxSiblings.length) {
+        const boxes = cleanExtraTracking(extra_tracking_numbers, tracking_number !== undefined ? tracking_number : existing.tracking_number);
+        await tx.sales.updateMany({ where: { id: { in: boxSiblings.map((s) => s.id) } }, data: { extra_tracking_numbers: boxes } });
+      }
       return tx.sales.findUnique({ where: { id: req.params.id } });
     }));
 
