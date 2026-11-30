@@ -5,7 +5,7 @@ export const cashFlowFixture = (over = {}) => ({
   asOf: '2026-11-17',
   summary: {
     owedTotal: 296, owedCount: 2, lateCount: 1, billsDue30: 520, coverageGap: -224,
-    inStock: 312, stockUnits: 3, netThisMonth: 150, netLastMonth: -272,
+    inStock: 312, stockUnits: 3, onTheWay: 96, awaitingPayout: 200, netThisMonth: 150, netLastMonth: -272,
   },
   owed: [{
     name: 'eBay Buyer', amount: 296, count: 2, oldestDays: 30, maxLateDays: 16, expectedDays: 14,
@@ -27,7 +27,7 @@ export const cashFlowFixture = (over = {}) => ({
     const m = `${i < 2 ? 2025 : 2026}-${String(((i + 10) % 12) + 1).padStart(2, '0')}`;
     return { month: m, payouts: 100, storeRefunds: 0, purchases: 50, expenses: 25, buyerRefunds: 0, in: 100, out: 75, net: 25 };
   }),
-  tiedUp: Array.from({ length: 16 }, (_, i) => ({ date: `2026-08-${String(i + 1).padStart(2, '0')}`, inventory: 312, unpaid: 296, total: 608 })),
-  map: { putIn: 1040, inStock: 312, stockUnits: 3, unpaid: 296, unpaidCount: 2, paidBack: 400 },
+  tiedUp: Array.from({ length: 16 }, (_, i) => ({ date: `2026-08-${String(i + 1).padStart(2, '0')}`, inventory: 312, onTheWay: 96, awaitingPayout: 200, unpaid: 296, total: 608 })),
+  map: { putIn: 1040, inStock: 312, stockUnits: 3, unpaid: 296, unpaidCount: 2, onTheWay: 96, onTheWayCount: 1, awaitingPayout: 200, awaitingPayoutCount: 1, paidBack: 400 },
   ...over,
 });

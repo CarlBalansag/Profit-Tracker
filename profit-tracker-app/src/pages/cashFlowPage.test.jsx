@@ -97,7 +97,7 @@ describe('Cash Flow page', () => {
 
   it('describes the money map for screen readers', () => {
     page();
-    expect(screen.getByRole('img', { name: /Put in \$1,040: \$312 in stock, \$296 sold and unpaid, \$400 paid back/ })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /Put in \$1,040: \$312 in stock, \$96 sold and not delivered yet, \$200 delivered and waiting for payout, \$400 paid back/ })).toBeInTheDocument();
   });
 });
 

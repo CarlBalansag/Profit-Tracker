@@ -135,6 +135,41 @@ describe('GET /api/analytics/cashflow', () => {
     expect(beforePurchase.total).toBe(0);
   });
 
+  it('splits unpaid sales into on the way vs delivered and waiting for payout', async () => {
+    // Legacy SOLD with no delivery: still on its way.
+    let cf = await at('2026-09-30T12:00:00Z');
+    expect(cf.map.onTheWay).toBeCloseTo(273, 2);
+    expect(cf.map.onTheWayCount).toBe(1);
+    expect(cf.map.awaitingPayout).toBe(0);
+    expect(cf.map.awaitingPayoutCount).toBe(0);
+    expect(cf.summary.onTheWay).toBeCloseTo(273, 2);
+    let last = cf.tiedUp[cf.tiedUp.length - 1];
+    expect(last.onTheWay).toBeCloseTo(273, 2);
+    expect(last.awaitingPayout).toBe(0);
+
+    // Delivered on 2026-09-20: waiting for payout now, on its way before that.
+    Object.assign(harness.db.sales[0], { workflow_status: 'WAITING_FOR_PAYMENT', delivered_at: new Date('2026-09-20T12:00:00Z') });
+    cf = await at('2026-09-30T12:00:00Z');
+    expect(cf.map.onTheWay).toBe(0);
+    expect(cf.map.awaitingPayout).toBeCloseTo(273, 2);
+    expect(cf.map.awaitingPayoutCount).toBe(1);
+    expect(cf.map.unpaid).toBeCloseTo(273, 2);
+    last = cf.tiedUp[cf.tiedUp.length - 1];
+    expect(last.awaitingPayout).toBeCloseTo(273, 2);
+    expect(last.unpaid).toBeCloseTo(273, 2);
+    const weekBefore = cf.tiedUp.find((w) => w.date === '2026-09-16');
+    expect(weekBefore.onTheWay).toBeCloseTo(273, 2);
+    expect(weekBefore.awaitingPayout).toBe(0);
+
+    // A new-workflow status past delivery counts as delivered even without a date.
+    Object.assign(harness.db.sales[0], { workflow_status: 'SCANNED_IN', delivered_at: null });
+    cf = await at('2026-09-30T12:00:00Z');
+    expect(cf.map.awaitingPayout).toBeCloseTo(273, 2);
+    Object.assign(harness.db.sales[0], { workflow_status: 'OUTBOUND' });
+    cf = await at('2026-09-30T12:00:00Z');
+    expect(cf.map.onTheWay).toBeCloseTo(273, 2);
+  });
+
   it('only reads the signed-in user\'s records', async () => {
     harness.db.expense.push({ id: 'other-exp', user_id: harness.ids.other, name: 'Not mine', amount: 999, date: new Date('2026-09-05T12:00:00Z'), tax_version: 0 });
     const cf = await at('2026-09-30T12:00:00Z');

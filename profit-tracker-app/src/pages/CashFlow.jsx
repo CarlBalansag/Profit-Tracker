@@ -17,6 +17,7 @@ const signed = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}$${fmt(Math.abs(n ?? 0
 const axisMoney = (v) => `${v < 0 ? '−' : ''}$${Math.abs(v) >= 1000 ? (Math.abs(v) / 1000).toFixed(1) + 'k' : Math.round(Math.abs(v))}`;
 const monthLabel = (key) => new Date(`${key}-01T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
 const dayLabel = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const dollars = (n) => `${Math.round(n ?? 0) < 0 ? '−' : ''}$${Math.abs(Math.round(n ?? 0)).toLocaleString('en-US')}`;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const TOOLTIP = {
@@ -209,7 +210,13 @@ function CashFlow() {
             tone={s.netThisMonth >= 0 ? 'text-[var(--dp-green-text)]' : 'text-[var(--dp-red-text)]'}
             sub={`${netDelta >= 0 ? '▲' : '▼'} ${usd(Math.abs(netDelta))} vs last month`} />
           <Kpi label="Tied up now" icon={Package} value={usd(tiedNow)} number={tiedNow} pending={refreshing}
-            sub={`${usd(s.inStock)} in stock + ${usd(s.owedTotal)} unpaid`} />
+            sub={s.awaitingPayout != null ? (
+              <>
+                <span className="block">{dollars(s.inStock)} in stock</span>
+                <span className="block">{dollars(s.onTheWay)} not delivered</span>
+                <span className="block">{dollars(s.awaitingPayout)} awaiting payout</span>
+              </>
+            ) : `${usd(s.inStock)} in stock + ${usd(s.owedTotal)} unpaid`} />
         </Rise>
 
         <TaxReservePanel />
@@ -283,7 +290,7 @@ function CashFlow() {
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Cash tied up */}
-          <Panel title="Cash tied up" sub="Unsold stock at cost plus sold-but-unpaid sales, week by week. Rising means cash is getting stuck.">
+          <Panel title="Cash tied up" sub="Week by week: unsold stock at cost, sales not delivered yet, and delivered sales waiting for payout. Rising means cash is getting stuck.">
             <div className="w-full" style={{ height: 220 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={tiedUp} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
@@ -292,7 +299,8 @@ function CashFlow() {
                   <YAxis {...AXIS} tickFormatter={axisMoney} width={56} />
                   <Tooltip {...TOOLTIP} formatter={(v, name) => [usd(v), name]} />
                   <Area dataKey="inventory" name="In stock" stackId="t" type="linear" stroke="var(--yellow)" fill="var(--yellow)" fillOpacity={0.25} isAnimationActive animationDuration={1200} />
-                  <Area dataKey="unpaid" name="Sold, unpaid" stackId="t" type="linear" stroke="var(--dp-info-text)" fill="var(--dp-info-text)" fillOpacity={0.25} isAnimationActive animationDuration={1200} animationBegin={200} />
+                  <Area dataKey="onTheWay" name="Sold, not delivered yet" stackId="t" type="linear" stroke="var(--dp-neutral-text)" fill="var(--dp-neutral-text)" fillOpacity={0.25} isAnimationActive animationDuration={1200} animationBegin={150} />
+                  <Area dataKey="awaitingPayout" name="Waiting for payout" stackId="t" type="linear" stroke="var(--dp-info-text)" fill="var(--dp-info-text)" fillOpacity={0.25} isAnimationActive animationDuration={1200} animationBegin={300} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>

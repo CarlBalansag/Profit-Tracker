@@ -8,7 +8,8 @@
 //                land before it, and whether they cover the bills so far
 //   - monthly:   money in vs money out per month (payouts and store refunds
 //                in; purchases, business expenses and buyer refunds out)
-//   - tiedUp:    weekly cost of unsold stock plus sold-but-unpaid sales
+//   - tiedUp:    weekly cost of unsold stock plus sold-but-unpaid sales,
+//                split into still on the way vs delivered, waiting for payout
 //   - map:       where the money put in sits right now
 //
 // Card bills are estimates: the app records what was charged to a card, not
@@ -136,6 +137,19 @@ function payoutAmountOf(sale, revenue) {
   return beforeRefunds.minus(short);
 }
 
+// Sold but not yet with the buyer or cash-out provider: waiting to ship,
+// waiting for a local handoff, or on its way. Any other unpaid sale has been
+// delivered and is just waiting for the payout.
+const NOT_DELIVERED = new Set(['AWAITING_SHIPMENT', 'AWAITING_HANDOFF', 'OUTBOUND']);
+const LEGACY_NOT_DELIVERED = new Set(['SOLD', 'SHIPPED_OUT']);
+const isDelivered = (sale) => {
+  if (sale.delivered_at) return true;
+  if (sale.workflow_status) return !NOT_DELIVERED.has(sale.workflow_status);
+  return !LEGACY_NOT_DELIVERED.has(String(sale.status || '').toUpperCase());
+};
+// Best guess at when a delivered sale got there, for the weekly history.
+const deliveredDateOf = (sale) => sale.delivered_at || sale.workflow_status_changed_at || sale.sale_date;
+
 const ownerKeyOf = (sale) => sale.buyer_id ? `buyer:${sale.buyer_id}` : sale.platform_id ? `platform:${sale.platform_id}` : 'direct';
 const ownerNameOf = (sale) => sale.buyer?.name || sale.platform?.name || 'Direct';
 
@@ -183,6 +197,9 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
   // ── Owed to you ──────────────────────────────────────────────────────────
   const owedGroups = new Map();
   const expectedPayouts = [];
+  // Owed money split by where the item is: still on its way, or delivered and
+  // waiting for the payout. Items sold together count as one sale.
+  const stages = { onTheWay: { amount: zero(), sales: new Set() }, awaitingPayout: { amount: zero(), sales: new Set() } };
   realized.forEach(({ sale, revenue, status }) => {
     if (status === 'paid') return;
     const amount = status === 'partial' ? decimal(sale.payout_short_amount || 0) : revenue;
@@ -195,6 +212,9 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
     const lateDays = Math.max(0, daysBetween(expected, today));
     const dueIn = daysBetween(today, expected);
     const state = lateDays > 0 ? 'late' : dueIn <= DUE_SOON_DAYS ? 'due_soon' : 'on_time';
+    const stage = stages[isDelivered(sale) ? 'awaitingPayout' : 'onTheWay'];
+    stage.amount = stage.amount.plus(amount);
+    stage.sales.add(sale.sale_group_id || sale.id);
 
     const key = ownerKeyOf(sale);
     if (!owedGroups.has(key)) {
@@ -378,13 +398,24 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       const held = Math.max(0, keptQuantity(inv) - soldUnitsBy(inv.id, t));
       stock = stock.plus(allocatedCost(inv, held));
     });
-    let unpaid = zero();
+    let onTheWay = zero();
+    let awaitingPayout = zero();
     realized.forEach(({ sale, revenue, status }) => {
       if (utcDay(sale.sale_date) > t) return;
       const paidBy = status !== 'unpaid' && utcDay(paidDateOf(sale)) <= t;
-      if (!paidBy) unpaid = unpaid.plus(revenue);
+      if (paidBy) return;
+      if (isDelivered(sale) && utcDay(deliveredDateOf(sale)) <= t) awaitingPayout = awaitingPayout.plus(revenue);
+      else onTheWay = onTheWay.plus(revenue);
     });
-    tiedUp.push({ date: isoDay(t), inventory: money(stock), unpaid: money(unpaid), total: money(stock.plus(unpaid)) });
+    const unpaid = onTheWay.plus(awaitingPayout);
+    tiedUp.push({
+      date: isoDay(t),
+      inventory: money(stock),
+      onTheWay: money(onTheWay),
+      awaitingPayout: money(awaitingPayout),
+      unpaid: money(unpaid),
+      total: money(stock.plus(unpaid)),
+    });
   }
 
   // ── Where the money is right now ─────────────────────────────────────────
@@ -408,6 +439,8 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       coverageGap: money(owedTotal.minus(billsDue30)),
       inStock: money(inStock),
       stockUnits,
+      onTheWay: money(stages.onTheWay.amount),
+      awaitingPayout: money(stages.awaitingPayout.amount),
       netThisMonth: thisMonth.net,
       netLastMonth: lastMonth.net,
     },
@@ -422,6 +455,10 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       stockUnits,
       unpaid: money(owedTotal),
       unpaidCount,
+      onTheWay: money(stages.onTheWay.amount),
+      onTheWayCount: stages.onTheWay.sales.size,
+      awaitingPayout: money(stages.awaitingPayout.amount),
+      awaitingPayoutCount: stages.awaitingPayout.sales.size,
       paidBack: money(paidBack),
     },
   };
