@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.61',
+    date: '2026-11-29',
+    notes: "You can now change an item's status right from the Dashboard's Status Pipeline: open a step, pick the new status next to the price and press the check mark. Marking a sale Completed asks the day you were paid first.",
+  },
+  {
     version: '1.60',
     date: '2026-11-29',
     notes: "A fresh look for the Dashboard, sidebar, Goals, Log a buy and Record Sale, with goals you set yourself, like a card's welcome bonus. Cash-outs take fewer steps and new LA deals show up within a minute, and email now asks on your To-Do before it adds or pays money, with a simpler Email automation page where you can still undo things you've checked.",
