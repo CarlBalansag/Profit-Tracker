@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.59',
+    date: '2026-11-29',
+    notes: "Items shipped straight to a cash-out are no longer marked On Hand when they're delivered. Their cash-out sale moves to Delivered to Provider instead, and ones marked wrong in the last 30 days are fixed on the next email check.",
+  },
+  {
     version: '1.58',
     date: '2026-11-29',
     notes: "Add Transaction can now hold several items from one receipt, like the same item in two colors: enter the store, card and tax once, and the tax is split by price. Purchases from the same receipt show a tag on Transactions that shows just that receipt.",
