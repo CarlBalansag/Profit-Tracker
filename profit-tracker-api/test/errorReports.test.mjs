@@ -304,3 +304,74 @@ describe('Discord /recap', () => {
     expect(await registerCommands({ env: {}, fetchImpl })).toBe(false);
   });
 });
+
+// Discord's "too many requests" (429): wait and try again when the wait is
+// short, say which kind it was, and resend what never went out.
+describe('Discord rate limits', () => {
+  const answer = (status, body, headers = {}) => ({
+    ok: status < 400, status,
+    json: async () => body,
+    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+    headers: { get: (k) => headers[k.toLowerCase()] ?? null },
+  });
+  const sleepImpl = vi.fn(async () => {});
+
+  it('waits the time Discord asks for and sends on the next try', async () => {
+    const replies = [answer(429, { retry_after: 1.5, global: false }, { 'x-ratelimit-scope': 'user' }), answer(200, {})];
+    const fetchImpl = vi.fn(async () => replies.shift());
+    const row = await reports.record({ source: 'report', message: 'Totals look off' }, { now: T0, env: ENV, fetchImpl, sleepImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(sleepImpl).toHaveBeenCalledWith(1750);
+    expect(row.last_notified_at).toEqual(T0);
+  });
+
+  it("doesn't hold the request for a long wait: logs why and leaves it for the resend", async () => {
+    const fetchImpl = vi.fn(async () => answer(429, { retry_after: 120, global: true }));
+    const row = await reports.record({ source: 'report', message: 'Page broke' }, { now: T0, env: ENV, fetchImpl, sleepImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(row.last_notified_at ?? null).toBeNull();
+    expect(console.error).toHaveBeenCalledWith('[error-reports] Discord alert failed:', 'Discord answered 429: global rate limit, retry after 120s');
+  });
+
+  it("names a firewall block (a 429 that isn't Discord's JSON)", async () => {
+    const fetchImpl = vi.fn(async () => answer(429, '<html>error code: 1015</html>'));
+    await reports.record({ source: 'report', message: 'x' }, { now: T0, env: ENV, fetchImpl, sleepImpl });
+    expect(console.error.mock.calls.at(-1)[1]).toMatch(/firewall is blocking this server's address/);
+  });
+
+  it('resends alerts that never went out, marked as late, once each', async () => {
+    const busy = vi.fn(async () => answer(429, { retry_after: 300 }));
+    await reports.record({ source: 'report', message: 'First' }, { now: T0, env: ENV, fetchImpl: busy, sleepImpl });
+    await reports.record({ source: 'server', kind: '500 GET /api/x', message: 'Boom' }, { now: later(1000), env: ENV, fetchImpl: busy, sleepImpl });
+    const { fetchImpl, posts } = fakeDiscord();
+    const res = await reports.resendUnsent({ now: later(5 * 60 * 1000), env: ENV, fetchImpl, sleepImpl });
+    expect(res).toEqual({ sent: 2, waiting: 0 });
+    expect(posts.map((p) => p.body.content)).toEqual([expect.stringContaining('First'), expect.stringContaining('Boom')]);
+    expect(posts[0].body.content).toMatch(/sent late because Discord was busy/);
+    expect(harness.db.errorReport.every((r) => r.last_notified_at)).toBe(true);
+    expect((await reports.resendUnsent({ now: later(10 * 60 * 1000), env: ENV, fetchImpl, sleepImpl })).sent).toBe(0);
+  });
+
+  it('stops at the first refusal and keeps the rest waiting; skips old ones and an unset bot', async () => {
+    const busy = vi.fn(async () => answer(429, { retry_after: 300 }));
+    await reports.record({ source: 'report', message: 'A' }, { now: T0, env: ENV, fetchImpl: busy, sleepImpl });
+    await reports.record({ source: 'report', message: 'B' }, { now: T0, env: ENV, fetchImpl: busy, sleepImpl });
+    busy.mockClear();
+    expect(await reports.resendUnsent({ now: later(60000), env: ENV, fetchImpl: busy, sleepImpl })).toEqual({ sent: 0, waiting: 2 });
+    expect(busy).toHaveBeenCalledTimes(1);
+    expect(harness.db.errorReport.every((r) => !r.last_notified_at)).toBe(true);
+    const { fetchImpl, posts } = fakeDiscord();
+    expect((await reports.resendUnsent({ now: later(60000), env: {}, fetchImpl })).sent).toBe(0);
+    expect((await reports.resendUnsent({ now: later(2 * 24 * 3600 * 1000), env: ENV, fetchImpl })).sent).toBe(0);
+    expect(posts).toHaveLength(0);
+  });
+
+  it('registers /recap after waiting out a rate limit', async () => {
+    const env = { DISCORD_BOT_TOKEN: 'test-only-token', DISCORD_PUBLIC_KEY: 'a'.repeat(64) };
+    const replies = [answer(429, { retry_after: 2 }), answer(200, { id: '123456789' }), answer(200, [])];
+    const fetchImpl = vi.fn(async () => replies.shift());
+    expect(await registerCommands({ env, fetchImpl, sleepImpl })).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(fetchImpl.mock.calls[2][0]).toMatch(/applications\/123456789\/commands$/);
+  });
+});

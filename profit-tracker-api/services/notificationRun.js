@@ -192,7 +192,14 @@ async function runForUser(userId, now) {
 }
 
 async function runNotifications({ now = new Date() } = {}) {
-  if (!pushConfig().enabled) return { status: 'disabled', users: 0, sent: 0 };
+  // Error alerts Discord turned away earlier (a 429), whether or not push is on.
+  let errorAlerts = null;
+  try {
+    errorAlerts = await require('./errorReports').resendUnsent({ now });
+  } catch (err) {
+    console.error('[error-reports] resend failed:', err.message);
+  }
+  if (!pushConfig().enabled) return { status: 'disabled', users: 0, sent: 0, errorAlerts };
   const devices = await prisma.pushSubscription.findMany({ select: { user_id: true } });
   const userIds = [...new Set(devices.map((device) => device.user_id))];
   let sent = 0;
@@ -213,7 +220,7 @@ async function runNotifications({ now = new Date() } = {}) {
   } catch (err) {
     console.error('[deal-alerts] dispatch failed:', err.message);
   }
-  return { status: 'ok', users: userIds.length, sent, errors: errors.length, dealAlerts };
+  return { status: 'ok', users: userIds.length, sent, errors: errors.length, dealAlerts, errorAlerts };
 }
 
 // The run endpoint is called by an outside cron with

@@ -11,10 +11,9 @@
 //                as a text file only the person who asked can see.
 const crypto = require('node:crypto');
 const express = require('express');
-const { buildRecap } = require('../services/errorReports');
+const { buildRecap, discordRequest } = require('../services/errorReports');
 
 const API = 'https://discord.com/api/v10';
-const REQUEST_TIMEOUT_MS = 10 * 1000;
 const MAX_SKEW_S = 5 * 60;
 const EPHEMERAL = 64;
 
@@ -75,7 +74,8 @@ async function sendRecap(interaction, days, { fetchImpl = globalThis.fetch, now 
     payload = { content: "Couldn't build the recap: the database didn't answer. Try again in a minute." };
   }
   form.append('payload_json', JSON.stringify(payload));
-  const response = await fetchImpl(url, { method: 'PATCH', body: form, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  // Waits out a short rate limit (the reply stays open for 15 minutes).
+  const response = await discordRequest(url, { method: 'PATCH', body: form }, { fetchImpl, maxWaitMs: 20 * 1000 });
   if (!response.ok) console.error(`[discord] /recap reply failed: Discord answered ${response.status}`);
 }
 
@@ -113,16 +113,18 @@ function createDiscordInteractions({ env = process.env, fetchImpl = globalThis.f
 
 // Registers the slash commands (replacing the app's global list). Run at
 // start-up; safe to repeat.
-async function registerCommands({ env = process.env, fetchImpl = globalThis.fetch } = {}) {
+async function registerCommands({ env = process.env, fetchImpl = globalThis.fetch, sleepImpl } = {}) {
   const { token, publicKey } = config(env);
   if (!token || !publicKey) return false;
   const headers = { Authorization: `Bot ${token}`, 'Content-Type': 'application/json', 'User-Agent': 'ProfitTracker (commands, 1.0)' };
-  const appResponse = await fetchImpl(`${API}/oauth2/applications/@me`, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  // Start-up isn't waiting on anyone, so a longer rate-limit wait is fine.
+  const wait = { fetchImpl, maxWaitMs: 60 * 1000, sleepImpl };
+  const appResponse = await discordRequest(`${API}/oauth2/applications/@me`, { headers }, wait);
   if (!appResponse.ok) throw new Error(`Discord answered ${appResponse.status} when looking up the app`);
   const { id } = await appResponse.json();
-  const put = await fetchImpl(`${API}/applications/${id}/commands`, {
-    method: 'PUT', headers, body: JSON.stringify(COMMANDS), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  const put = await discordRequest(`${API}/applications/${id}/commands`, {
+    method: 'PUT', headers, body: JSON.stringify(COMMANDS),
+  }, wait);
   if (!put.ok) throw new Error(`Discord answered ${put.status} when registering commands`);
   return true;
 }
