@@ -209,8 +209,15 @@ const counterpartOf = (record) => (isInventory(record)
   : (record.platform?.name || record.buyer?.name || '—'));
 
 // The store account a purchase was made on (e.g. which Amazon account), shown
-// after the store name. Sales and purchases without one show nothing extra.
-const storeAccountOf = (record) => (isInventory(record) ? (record.account?.name || null) : null);
+// after the store name. A sale shows its purchase's store and account after
+// the buyer ("from Amazon · CBAmazon"). Without an account nothing extra shows.
+const storeAccountOf = (record) => {
+  if (isInventory(record)) return record.account?.name || null;
+  const account = record.inventory?.account?.name;
+  if (!account) return null;
+  const store = record.inventory?.vendor?.name;
+  return store ? `from ${store} · ${account}` : `from ${account}`;
+};
 
 const units = (count) => `${count} unit${Number(count) === 1 ? '' : 's'}`;
 
@@ -420,7 +427,7 @@ function RecordCard({ record, quickStatus = false, inPackage = false }) {
         {/* A long store + account takes a second line (phones have no tooltip). */}
         <p
           className={`text-xs text-gray-500 ${storeAccount ? 'line-clamp-2 break-words' : 'truncate'}`}
-          title={storeAccount ? `${counterpartOf(record)} · ${storeAccount} (store account)` : undefined}
+          title={storeAccount ? `${counterpartOf(record)} · ${storeAccount} (${isInventory(record) ? 'store account' : 'bought on this store account'})` : undefined}
         >
           {counterpartOf(record)}
           {storeAccount && <span data-store-account>{' · '}{storeAccount}</span>}

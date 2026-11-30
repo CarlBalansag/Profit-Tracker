@@ -17,6 +17,7 @@ const { saleEconomics } = require('../services/decimalFinance');
 const { z } = require('zod');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const cashoutCommits = require('../services/cashouts/commits');
+const { ACCOUNT_SELECT, ownAccount } = require('../services/storeAccounts');
 
 // Task 8 read cutover: substitute each Decimal column's exact value into its
 // paired Float field, for a sale and its nested inventory/platform (if included).
@@ -52,10 +53,20 @@ router.get('/', isAuthenticated, async (req, res, next) => {
   try {
     const sales = await prisma.sales.findMany({
       where: { inventory: { user_id: req.user.id } },
-      include: { inventory: true, platform: true, buyer: true },
+      include: {
+        // The purchase's store and store account (e.g. which Amazon account),
+        // shown on Outbound cards on the Statuses board.
+        inventory: { include: { vendor: { select: { id: true, name: true } }, account: ACCOUNT_SELECT } },
+        platform: true,
+        buyer: true,
+      },
       orderBy: { sale_date: 'desc' }
     });
-    res.json(sales.map((sale) => withActions(exactSale(sale))));
+    res.json(sales.map((sale) => {
+      const exact = exactSale(sale);
+      if (exact.inventory) exact.inventory = { ...exact.inventory, account: ownAccount(exact.inventory.account, req.user.id) };
+      return withActions(exact);
+    }));
   } catch (err) {
     next(err);
   }

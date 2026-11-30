@@ -214,7 +214,22 @@ describe('Statuses board', () => {
     expect(within(without).getByText('Store')).toBeTruthy();
   });
 
-  it('never shows a store account on a sale card', () => {
+  it('shows the purchase store and store account after the buyer on a sale card', () => {
+    const base = saleRecord();
+    setData({
+      sales: [
+        saleRecord({ inventory: { ...base.inventory, vendor: { id: 'v1', name: 'Amazon' }, account: { id: 'acc1', name: 'CBAmazon' } } }),
+        saleRecord({ id: 'sale2', inventory: { ...base.inventory, vendor: { id: 'v1', name: 'Amazon' }, account: null } }),
+      ],
+    });
+    renderPage();
+    const withAccount = column('Outbound').querySelector('[data-store-account]');
+    expect(withAccount.textContent).toBe(' · from Amazon · CBAmazon');
+    // A purchase with no store account adds nothing after the buyer.
+    expect(column('Outbound').querySelectorAll('[data-store-account]')).toHaveLength(1);
+  });
+
+  it('ignores an account on the sale itself: only the purchase account counts', () => {
     setData({ sales: [saleRecord({ account: { id: 'acc1', name: 'Business Prime' } })] });
     renderPage();
     expect(column('Outbound').querySelector('[data-store-account]')).toBeNull();
