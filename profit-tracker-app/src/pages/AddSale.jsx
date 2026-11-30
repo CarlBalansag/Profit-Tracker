@@ -20,6 +20,7 @@ import {
 } from '../components/UI/FormBits';
 import { inputCls, useFirstInvalidFocus } from '../utils/formHelpers';
 import { splitSaleAmounts, takeFromBatches } from '../utils/saleSplit';
+import { taxBoxesFor } from '../utils/saleTax';
 
 const SALE_TABS = [{ id: 'cashout', label: 'Cashout' }, { id: 'marketplace', label: 'Marketplace' }];
 const DATA_SETUP_STATE = { tab: 'datasetup' };
@@ -143,6 +144,8 @@ const AddSale = () => {
         const fee = autoFee(next.platform_id, totalOf(lines));
         next.commission_fee = fee === null ? '' : fee;
       }
+      // A Tax Exempt group ticks the tax boxes; the user can still change them.
+      if ('platform_id' in updates) Object.assign(next, taxBoxesFor(platforms.find(p => p.id === next.platform_id)));
       return next;
     });
   };

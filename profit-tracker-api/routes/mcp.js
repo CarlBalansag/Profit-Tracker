@@ -20,6 +20,7 @@ const bookkeeping = require('../services/bookkeeping');
 const { normalizeExternalId, findExpenseByExternalId, duplicateError, isExternalIdConflict } = require('../services/expenseExternalId');
 const { MANUAL_EXPENSE_CATEGORIES, normalizeExpenseCategory } = require('../services/expenseCategories');
 const statusTransitions = require('../services/statusTransitions');
+const { saleTaxFields } = require('../services/saleTax');
 const { detectCarrier } = require('../services/tracking');
 const { computeCardDashboard, nextDueDate } = require('../services/cardNetToPay');
 const { recordChanges } = require('../services/changeLog');
@@ -1285,6 +1286,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
             workflow_type: workflowType,
             workflow_status: statusTransitions.legacyWorkflowStatus('SOLD', workflowType),
             workflow_status_changed_at: new Date(),
+            ...saleTaxFields(platformRecord),
             tracking_number: tracking_number || null,
             carrier: carrier || null,
             notes: notes || null,

@@ -186,7 +186,7 @@ TOOLS -- READ ONLY
 
 TOOLS -- CHANGE DATA (confirm with the user first)
 - add_purchase, update_purchase: log or edit a purchase. The store is created if new; the card must already exist.
-- add_sale, update_sale: log or edit a sale against a purchase; the platform must already exist. update_sale never touches payout fields.
+- add_sale, update_sale: log or edit a sale against a purchase; the platform must already exist. update_sale never touches payout fields. A new sale to a platform marked Tax Exempt (Settings > Cashouts) is saved as not taxable, customer exempt, type Resale; the same goes for cashout purchases logged with their sale.
 - update_shipment: tracking number, carrier or shipping status on a purchase or sale (not PAID).
 - mark_sale_paid: record a payout (see above).
 - add_expense, update_expense: log or edit a general expense.

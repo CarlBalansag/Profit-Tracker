@@ -6,6 +6,7 @@ const { createSale, createSaleBatch, updateSale, statusActionBody } = require('.
 const crypto = require('crypto');
 const { publishCalendarFeed } = require('../services/calendarFeed');
 const { requireOwned } = require('../services/ownership');
+const { saleTaxFields } = require('../services/saleTax');
 const { checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes } = require('../services/tracking');
 const statusTransitions = require('../services/statusTransitions');
 const activityLog = require('../services/activityLog');
@@ -126,10 +127,8 @@ function saleCreateFields(body, platform) {
       payout_date: payout_date ? parseLocalDate(payout_date) : null,
       status: resolvedStatus,
       ...workflowData,
-      taxable: taxable !== undefined ? (taxable === true || taxable === 'true') : true,
+      ...saleTaxFields(platform, { taxable, customer_tax_exempt, exemption_type }),
       sale_tax_collected: parseFloat(sale_tax_collected) || 0,
-      customer_tax_exempt: customer_tax_exempt === true || customer_tax_exempt === 'true',
-      exemption_type: exemption_type || null,
       tracking_number: tracking_number || null,
       extra_tracking_numbers: cleanExtraTracking(extra_tracking_numbers, tracking_number),
     },

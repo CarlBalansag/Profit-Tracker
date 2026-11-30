@@ -1,6 +1,7 @@
 const { updateInventory, updateSale, createSale } = require('../validation/schemas');
 const { requireOwned, resolveStoreAccountUpdate } = require('./ownership');
 const statusTransitions = require('./statusTransitions');
+const { saleTaxFields } = require('./saleTax');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const dateValue = value => value ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00.000Z` : value) : null;
@@ -145,6 +146,7 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
       await tx.sales.create({
         data: {
           ...writable(payload.newSale, createSale),
+          ...saleTaxFields(newSalePlatform, payload.newSale),
           inventory_id: inventoryId,
           sale_date: dateValue(payload.newSale.sale_date) || new Date(),
           status: resolvedStatus,
