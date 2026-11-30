@@ -62,15 +62,29 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     } else if (dateParam === 'YTD') {
       dateFrom = new Date(`${now.getUTCFullYear()}-01-01T00:00:00.000Z`);
     }
+    // Custom: the days the user picked, both ends included. dateTo is the
+    // midnight after the last day (exclusive); the presets all end today, so
+    // they have none.
+    const isCustom = dateParam === 'Custom';
+    let dateTo = null;
+    let customDays = 0;
+    if (isCustom) {
+      dateFrom = new Date(`${req.query.from}T00:00:00.000Z`);
+      dateTo = new Date(`${req.query.to}T00:00:00.000Z`);
+      dateTo.setUTCDate(dateTo.getUTCDate() + 1);
+      customDays = Math.round((dateTo - dateFrom) / (24 * 60 * 60 * 1000));
+    }
+    const windowEndKey = isCustom ? req.query.to : todayUTC;
+    const inWindow = (gte) => (dateTo ? { gte, lt: dateTo } : { gte });
 
     // Fetch inventory (purchase-date filtered) and sales (sale-date/platform filtered)
     // in parallel. When date filtering is active we also need *all* inventories for
     // inventory value and pipeline counts — run that third query concurrently too.
     const inventoryWhere = { user_id: userId };
-    if (dateFrom) inventoryWhere.purchase_date = { gte: dateFrom };
+    if (dateFrom) inventoryWhere.purchase_date = inWindow(dateFrom);
 
     const salesWhere = { inventory: { user_id: userId } };
-    if (dateFrom) salesWhere.sale_date = { gte: dateFrom };
+    if (dateFrom) salesWhere.sale_date = inWindow(dateFrom);
     if (mode === 'Cashout') salesWhere.platform = { type: 'Cashout' };
     else if (mode === 'Marketplace') salesWhere.platform = { type: 'Marketplace' };
 
@@ -88,10 +102,14 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     } else if (dateParam === 'YTD') {
       priorFrom = new Date(Date.UTC(now.getUTCFullYear() - 1, 0, 1));
       priorTo = new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth(), now.getUTCDate() + 1));
+    } else if (isCustom) {
+      // The same number of days just before the picked range.
+      priorTo = dateFrom;
+      priorFrom = new Date(dateFrom.getTime() - customDays * 24 * 60 * 60 * 1000);
     }
     const priorSalesWhere = priorFrom ? { ...salesWhere, sale_date: { gte: priorFrom, lt: priorTo } } : null;
     const expenseWhere = { user_id: userId };
-    if (dateFrom) expenseWhere.date = { gte: dateFrom };
+    if (dateFrom) expenseWhere.date = inWindow(dateFrom);
     const [rawInventories, rawSales, allInventoriesFetched, rawPriorSales, rawExpenses] = await Promise.all([
       prisma.inventory.findMany({
         where: inventoryWhere,
@@ -212,6 +230,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     const windowDays = dateParam === '7 Days' ? 7
       : dateParam === '30 Days' ? 30
       : dateParam === 'YTD' ? Math.ceil((now - new Date(Date.UTC(now.getUTCFullYear(), 0, 1))) / (24 * 60 * 60 * 1000)) || 1
+      : isCustom ? customDays
       : null; // All Time: null means no velocity
     const salesVelocity = windowDays ? saleAlloc.length / windowDays : 0;
 
@@ -587,7 +606,8 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
 
     // Trend data — per-period deltas, not cumulative running totals.
     // Group key: YYYY-MM for YTD / All Time (monthly buckets), YYYY-MM-DD for 7/30 Days (daily).
-    const useMonthly = dateParam === 'YTD' || dateParam === 'All Time';
+    // A custom range is daily up to about three months, monthly beyond that.
+    const useMonthly = dateParam === 'YTD' || dateParam === 'All Time' || (isCustom && customDays > 92);
     const bucketKey = (isoDate) => useMonthly ? isoDate.slice(0, 7) : isoDate.slice(0, 10);
 
     const trendByBucket = new Map();
@@ -658,7 +678,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     // zero-points for inactive days in period mode without needing to know the
     // date range itself.
     const trendMeta = !useMonthly && dateFrom
-      ? { windowStart: dateFrom.toISOString().slice(0, 10), windowEnd: todayUTC }
+      ? { windowStart: dateFrom.toISOString().slice(0, 10), windowEnd: windowEndKey }
       : null;
 
     const cashFlowTransactions = saleAlloc.map(({ sale: s, inv, saleCost, saleRevenue, saleCashback }) => ({
@@ -700,7 +720,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       const shift = (d) => {
         const date = new Date(d);
         if (dateParam === 'YTD') date.setUTCFullYear(date.getUTCFullYear() + 1);
-        else date.setUTCDate(date.getUTCDate() + (dateParam === '7 Days' ? 7 : 30));
+        else date.setUTCDate(date.getUTCDate() + (isCustom ? customDays : dateParam === '7 Days' ? 7 : 30));
         return bucketKey(dateKey(date));
       };
       priorAlloc.forEach(({ sale, cost, revenue, netProfit }) => {
@@ -758,7 +778,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     const calendarDays = Array.from(calendarByDay.values()).sort((a, b) => a.date.localeCompare(b.date));
     const profitCalendar = {
       from: dateFrom ? dateKey(dateFrom) : (calendarDays[0]?.date ?? todayUTC),
-      to: todayUTC,
+      to: windowEndKey,
       days: calendarDays.map(d => ({
         date: d.date,
         profit: money(d.profit),
