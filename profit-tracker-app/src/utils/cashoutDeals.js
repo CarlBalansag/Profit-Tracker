@@ -291,6 +291,33 @@ export function dealStoreNames(deal) {
   return [...new Set(dealStoreLinks(deal).map((link) => link.name).filter(Boolean))];
 }
 
+// The store filter's list: one entry per store, even when cashouts spell it
+// differently ("Best Buy" and "BestBuy"). The name with spaces wins, then the
+// one used most, then the one with capitals.
+export function dealStoreOptions(deals) {
+  const byKey = new Map();
+  for (const deal of deals || []) {
+    for (const name of dealStoreNames(deal)) {
+      const key = storeKey(name);
+      if (!key) continue;
+      const names = byKey.get(key) || new Map();
+      names.set(name, (names.get(name) || 0) + 1);
+      byKey.set(key, names);
+    }
+  }
+  const spaces = (name) => (name.match(/\s/g) || []).length;
+  const capitals = (name) => (name.match(/[A-Z]/g) || []).length;
+  return [...byKey.values()]
+    .map((names) => [...names.entries()].sort((a, b) => spaces(b[0]) - spaces(a[0]) || b[1] - a[1] || capitals(b[0]) - capitals(a[0]) || a[0].localeCompare(b[0]))[0][0])
+    .sort((a, b) => a.localeCompare(b));
+}
+
+// Whether a deal can be bought at a store, however the cashout spells it.
+export function dealSoldAt(deal, store) {
+  const key = storeKey(store);
+  return dealStoreNames(deal).some((name) => storeKey(name) === key);
+}
+
 // Providers put everything in one free-text note. This pulls out the coupon code,
 // ship-to address and delivery rule so they don't have to be read on every row.
 // The expected format is "Use Code: X", "Deliver To: X" and a "Dropship To:" line

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bestCardForDeal, chosenCardsForDeal, dealBoughtCount, dealBoughtLabel, dealRoi, estimateDealProfit, formatDealRoi, groupDealsByProduct } from './cashoutDeals';
+import { bestCardForDeal, chosenCardsForDeal, dealSoldAt, dealStoreOptions, dealBoughtCount, dealBoughtLabel, dealRoi, estimateDealProfit, formatDealRoi, groupDealsByProduct } from './cashoutDeals';
 
 const link = (name) => ({ name, url: `https://${name.toLowerCase().replace(/\s/g, '')}.com/item` });
 const deal = (stores, { payout = 210, retail = 200 } = {}) => ({
@@ -162,5 +162,18 @@ describe('bought against the limit', () => {
     expect(dealBoughtLabel(limited, 4)).toEqual({ text: '4 of 3 bought', reached: true });
     expect(dealBoughtLabel({ items: [{ vendorLimit: 2 }, { vendorLimit: 5 }] }, 1)).toEqual({ text: '1 bought', reached: false });
     expect(dealBoughtLabel({ items: [{}] }, 1)).toEqual({ text: '1 bought', reached: false });
+  });
+});
+
+describe('store filter', () => {
+  it('lists a store once however cashouts spell it, keeping the name with spaces', () => {
+    const deals = [deal(['BestBuy', 'Amazon']), deal(['Best Buy']), deal(['BestBuy', 'amazon'])];
+    expect(dealStoreOptions(deals)).toEqual(['Amazon', 'Best Buy']);
+  });
+
+  it('matches a deal sold at the store under either spelling', () => {
+    expect(dealSoldAt(deal(['BestBuy']), 'Best Buy')).toBe(true);
+    expect(dealSoldAt(deal(['best buy']), 'Best Buy')).toBe(true);
+    expect(dealSoldAt(deal(['Walmart']), 'Best Buy')).toBe(false);
   });
 });

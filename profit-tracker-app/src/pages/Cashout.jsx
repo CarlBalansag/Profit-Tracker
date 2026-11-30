@@ -54,6 +54,8 @@ import {
   dealBoughtCount,
   dealBoughtLabel,
   dealStoreNames,
+  dealStoreOptions,
+  dealSoldAt,
   estimateDealProfit,
   formatDealExpiry,
   formatDealProfit,
@@ -191,7 +193,7 @@ export default function Cashout() {
   }, [dealsData, providers]);
 
   const storeOptions = useMemo(
-    () => [...new Set(allDeals.flatMap(dealStoreNames))].sort((a, b) => a.localeCompare(b)),
+    () => dealStoreOptions(allDeals),
     [allDeals],
   );
   const expiredCount = useMemo(() => allDeals.filter((deal) => isDealExpired(deal)).length, [allDeals]);
@@ -232,7 +234,7 @@ export default function Cashout() {
       if (!matchesRetailCategory(deal, selectedCategory)) return false;
 
       // Store filter
-      if (selectedStore !== 'all' && !dealStoreNames(deal).includes(selectedStore)) return false;
+      if (selectedStore !== 'all' && !dealSoldAt(deal, selectedStore)) return false;
 
       // Search term
       if (searchTerm.trim()) {
