@@ -174,14 +174,42 @@ describe('Automation page', () => {
     await waitFor(() => expect(mocks.name).toHaveBeenLastCalledWith({ id: 'c1', name: 'GameStop Pro membership' }));
   });
 
-  it('shows what happened to done ones, without Looks right or Undo', () => {
-    setQuery({ data: page([{ ...paid, review_state: 'confirmed' }, { ...tracking, review_state: 'rejected', undo_state: 'undone', undone_at: now }]) });
+  it('shows how done ones were confirmed, and still offers Undo on them until taken back or too old', async () => {
+    mocks.reject.mockResolvedValue({ rejected: true });
+    setQuery({ data: page([
+      { ...paid, review_state: 'confirmed', review_via: 'all' },
+      { ...details, review_state: 'confirmed', review_via: 'one' },
+      { ...link, review_state: 'confirmed', review_via: 'link' },
+      { ...receipt, review_state: 'confirmed', review_via: null, undo_state: 'expired' },
+      { ...tracking, review_state: 'rejected', undo_state: 'undone', undone_at: now },
+    ]) });
     show();
     fireEvent.click(screen.getByRole('tab', { name: 'Done' }));
+    expect(screen.getByText('All look right')).toBeInTheDocument();
+    expect(screen.getByText('You checked it')).toBeInTheDocument();
+    expect(screen.getByText('You linked it')).toBeInTheDocument();
     expect(screen.getByText('Looks right')).toBeInTheDocument();
     expect(screen.getByText('Undone')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Looks right:/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Undo:/ })).not.toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /^Details:/ })).toHaveLength(2);
+    // Undo on the three still in reach; not on the too-old or undone ones.
+    expect(screen.getAllByRole('button', { name: /^Undo:/ })).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: /^Undo: Added tracking/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Undo: Receipt received/ })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /^Details:/ })).toHaveLength(5);
+
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: /^Undo: Marked paid/ }));
+    await waitFor(() => expect(mocks.reject).toHaveBeenCalledWith('p1'));
+    ask.mockRestore();
+  });
+
+  it('names a cash-out delivery, and a sync taking back its own On Hand', () => {
+    const toProvider = { ...tracking, id: 'v1', record_type: 'sale', detail: { action: 'mark_delivered', from: 'OUTBOUND', to: 'DELIVERED_TO_PROVIDER', product_name: 'Apple Watch Series 11', fields: {} } };
+    const tookBack = { ...tracking, id: 'v2', reverts_id: 'old', review_state: 'confirmed', review_via: 'repair', detail: { action: 'undo', product_name: 'Apple Watch Series 11', fields: {} } };
+    setQuery({ data: page([toProvider, tookBack]) });
+    show();
+    expect(screen.getByText('Delivered to the cash-out')).toBeInTheDocument();
+    expect(screen.getByText('Not On Hand: it went to a cash-out')).toBeInTheDocument();
+    expect(screen.getByText('Fixed by a later sync')).toBeInTheDocument();
   });
 });

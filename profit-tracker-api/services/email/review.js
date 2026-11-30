@@ -14,10 +14,11 @@ async function toConfirmCount(userId) {
   return prisma.activityLog.count({ where: { user_id: userId, ...OPEN } });
 }
 
+// One id is its own check mark; several at once come from "All look right".
 async function confirmEntries(userId, ids) {
   const { count } = await prisma.activityLog.updateMany({
     where: { user_id: userId, id: { in: ids }, ...OPEN },
-    data: { review_state: 'confirmed', reviewed_at: new Date() },
+    data: { review_state: 'confirmed', reviewed_at: new Date(), review_via: ids.length > 1 ? 'all' : 'one' },
   });
   return count;
 }

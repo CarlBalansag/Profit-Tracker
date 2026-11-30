@@ -2,7 +2,7 @@
 // outcome, and the Check / Undo buttons.
 import React from 'react';
 import { Check, RotateCcw } from 'lucide-react';
-import { canUndo, lookOf, takenBack, undoLabel } from '../../utils/automationShared';
+import { canUndo, confirmedVia, lookOf, takenBack, undoLabel } from '../../utils/automationShared';
 
 // The kind's icon in its tinted square.
 export function KindIcon({ kind, faded = false, size = 'h-9 w-9' }) {
@@ -15,26 +15,28 @@ export function KindIcon({ kind, faded = false, size = 'h-9 w-9' }) {
   );
 }
 
-// Confirmed / You said no / Undone, once a change is decided.
+// How a change was confirmed (You checked it, All look right...) or Undone.
 export function Outcome({ entry }) {
   if (entry.review_state === 'confirmed') {
     return (
       <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--dp-green-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--dp-green-text)]">
-        <Check size={11} aria-hidden="true" />Looks right
+        <Check size={11} aria-hidden="true" />{confirmedVia(entry)}
       </span>
     );
   }
-  if (takenBack(entry)) return <span className="shrink-0 rounded-full bg-white/5 px-2 py-0.5 text-[11px] font-semibold text-gray-400">Undone</span>;
+  if (takenBack(entry)) return <span className="shrink-0 rounded-full bg-white/5 px-2 py-0.5 text-[11px] font-semibold text-gray-400">{entry.review_via === 'repair' ? 'Undone by a later sync' : 'Undone'}</span>;
   return null;
 }
 
-const ICON_BTN = 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors disabled:opacity-40';
+// 44px on touch screens. h-/w- (not min-h) so index.css's button min-height can't shrink it.
+const ICON_BTN = 'flex h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded-lg border transition-colors disabled:opacity-40';
 
 // The two answers to a change: it looks right, or undo it.
+// In Done only Undo is offered (the check mark is already given).
 export function CheckUndo({ entry, what, kind, busy, onConfirm, onUndo }) {
   return (
     <span className="flex shrink-0 items-center gap-1.5">
-      <button
+      {onConfirm && <button
         type="button"
         disabled={busy}
         onClick={(e) => { e.stopPropagation(); onConfirm(entry); }}
@@ -43,7 +45,7 @@ export function CheckUndo({ entry, what, kind, busy, onConfirm, onUndo }) {
         className={`${ICON_BTN} border-[color:var(--dp-border)] text-[var(--dp-green-text)] hover:bg-[var(--dp-green-bg)]`}
       >
         <Check size={16} aria-hidden="true" />
-      </button>
+      </button>}
       {canUndo(entry) && (
         <button
           type="button"

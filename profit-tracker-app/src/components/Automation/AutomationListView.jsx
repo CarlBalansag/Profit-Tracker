@@ -4,7 +4,7 @@
 import React from 'react';
 import { formatMoney } from '../../utils/money';
 import { CheckUndo, KindIcon, NameHints, Outcome } from './AutomationBits';
-import { dayKey, dayLabel, isOpen, sourceText, takenBack, timeOf } from '../../utils/automationShared';
+import { canUndo, dayKey, dayLabel, isOpen, sourceText, takenBack, timeOf } from '../../utils/automationShared';
 
 function Row({ entry, change, busy, onConfirm, onUndo, onDetails, onName }) {
   const what = `${change.title}, ${change.subject}`;
@@ -29,11 +29,12 @@ function Row({ entry, change, busy, onConfirm, onUndo, onDetails, onName }) {
             {change.amount != null && <span className={`ml-1.5 font-semibold tabular-nums ${change.kind === 'paid' ? 'text-[var(--dp-green-text)]' : 'text-gray-300'}`}>${formatMoney(change.amount)}</span>}
           </p>
           <p className="mt-0.5 truncate text-xs text-gray-500"><span className="tabular-nums">{timeOf(entry.created_at)}</span> · {sourceText(entry)}</p>
+          {!isOpen(entry) && <div className="mt-1.5 flex"><Outcome entry={entry} /></div>}
           {entry.purchase?.placeholder && !undone && onName && <NameHints entry={entry} busy={busy} onName={onName} />}
         </div>
         {isOpen(entry)
           ? <CheckUndo entry={entry} what={what} kind={change.kind} busy={busy} onConfirm={onConfirm} onUndo={onUndo} />
-          : <Outcome entry={entry} />}
+          : canUndo(entry) && <CheckUndo entry={entry} what={what} kind={change.kind} busy={busy} onUndo={onUndo} />}
       </div>
     </li>
   );
