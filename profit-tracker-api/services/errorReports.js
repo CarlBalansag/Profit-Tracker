@@ -98,7 +98,12 @@ function alertText(row, { repeat = false } = {}) {
     : `🔴 **${LABEL[row.source] || 'Error'}** · ${row.kind}`;
   const lines = [head, fence(row.message)];
   if (facts) lines.push(facts);
-  if (!repeat && row.detail) lines.push(fence(stackLines(row.detail, 8)));
+  if (!repeat && row.detail) {
+    // A stack trace starts with the message itself; don't show it twice.
+    const stack = String(row.detail).split('\n');
+    const body = stack[0].trim() === String(row.message).trim() ? stack.slice(1) : stack;
+    if (body.some((line) => line.trim())) lines.push(fence(stackLines(body.join('\n'), 8)));
+  }
   return trimForDiscord(lines.join('\n'));
 }
 
