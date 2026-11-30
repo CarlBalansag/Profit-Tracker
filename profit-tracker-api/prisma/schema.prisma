@@ -261,6 +261,9 @@ model ActivityLog {
   // Email automation review: 'confirmed' or 'rejected' (null = not looked at).
   review_state String?
   reviewed_at  DateTime?
+  // How it was confirmed: 'one', 'all' (All look right), 'link' (the user
+  // linked the order), 'repair' (a later sync fixed it).
+  review_via   String?
   created_at   DateTime  @default(now())
 
   @@index([user_id, created_at])

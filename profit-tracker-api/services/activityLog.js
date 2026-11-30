@@ -662,6 +662,7 @@ const toJson = (entry, now) => entry && ({
   undo_until: undoDeadline(entry),
   review_state: entry.review_state ?? null,
   reviewed_at: entry.reviewed_at ?? null,
+  review_via: entry.review_via ?? null,
 });
 
 // Newest first, `limit` at a time; pass the last entry's created_at as
