@@ -16,19 +16,21 @@ vi.mock('../hooks/useApi', () => ({
 }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
 
-const batch = (id, name, cost, onHand = 3) => ({
+const batch = (id, name, cost, onHand = 3, bought = '2026-11-01') => ({
   id, product_name: name, qty_purchased: onHand, qty_on_hand: onHand, unit_purchase_cost: cost,
-  sales_tax: 0, shipping_cost_inbound: 0, fees: 0, gift_card_amount: 0, purchase_date: '2026-11-01', sales: [],
+  sales_tax: 0, shipping_cost_inbound: 0, fees: 0, gift_card_amount: 0, purchase_date: bought, sales: [],
 });
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
-const batchBody = () => JSON.parse(mocks.apiFetch.mock.calls.find(([url]) => url === '/api/sales/batch')[1].body);
+const bodyOf = (url) => JSON.parse(mocks.apiFetch.mock.calls.find(([u]) => u === url)[1].body);
 const show = () => render(<MemoryRouter><AddSale /></MemoryRouter>);
-const pick = (name) => fireEvent.click(screen.getByRole('button', { name: new RegExp(name) }));
-const addAnother = (name) => {
-  fireEvent.click(screen.getByRole('button', { name: 'Add another item to this sale' }));
-  pick(name);
-};
+const add = (name) => fireEvent.click(within(screen.getByRole('list', { name: 'In-stock items' })).getByRole('button', { name: new RegExp(name) }));
+const open = () => fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
 const items = () => within(screen.getByRole('list', { name: 'Items in this sale' })).getAllByRole('listitem');
+const price = (i, value) => fireEvent.change(items()[i].querySelector('input[name="unit_price"]'), { target: { value } });
+const more = (i, times = 1) => {
+  for (let n = 0; n < times; n += 1) fireEvent.click(within(items()[i]).getByRole('button', { name: /^More/ }));
+};
+const save = () => fireEvent.submit(document.querySelector('select[name="platform_id"]').closest('form'));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -38,41 +40,40 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe('Record Sale with several items', () => {
-  it('adds another item from stock, without the ones already in the sale, and can go back', () => {
+describe('Record Sale: items list and the sale', () => {
+  it('tapping items adds each to the sale; one already in it says so', () => {
     show();
-    pick('Echo Spot');
-    fireEvent.click(screen.getByRole('button', { name: 'Add another item to this sale' }));
-    expect(screen.queryByRole('button', { name: /Echo Spot/ })).toBeNull();
-    expect(screen.getByRole('button', { name: /PS5 Pro/ })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Back to the sale/ }));
-    expect(screen.queryByRole('list', { name: 'Items in this sale' })).toBeNull();
-    addAnother('PS5 Pro');
+    add('Echo Spot');
+    add('PS5 Pro');
+    expect(screen.getByTestId('sale-bar')).toHaveTextContent('Sale · 2 items');
+    const listed = within(screen.getByRole('list', { name: 'In-stock items' }));
+    expect(listed.getByRole('button', { name: /Echo Spot/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(listed.getByRole('button', { name: /Switch 2/ })).toHaveAttribute('aria-pressed', 'false');
+    // Tapping one already in the sale takes it off again.
+    add('Echo Spot');
+    expect(screen.getByTestId('sale-bar')).toHaveTextContent('Sale · 1 item');
+    expect(listed.getByRole('button', { name: /Echo Spot/ })).toHaveAttribute('aria-pressed', 'false');
+    add('Echo Spot');
+    open();
     expect(items()).toHaveLength(2);
-    // With several items, the one-item Change item and product note give way.
-    expect(screen.queryByRole('button', { name: 'Change item' })).toBeNull();
+    // With several items the product note gives way.
     expect(screen.queryByText('Product note')).toBeNull();
   });
 
-  it('one total is shared out by what each item cost; fees, label and tax by price; saved as one batch', async () => {
+  it('a price for each item, one fee, label and tax shared by price, saved as one sale', async () => {
     show();
-    pick('Echo Spot');
+    add('Echo Spot');
+    add('PS5 Pro');
+    open();
     fireEvent.change(document.querySelector('select[name="platform_id"]'), { target: { name: 'platform_id', value: 'p1' } });
-    // What the first item was going for starts the total.
-    fireEvent.change(document.querySelector('input[name="unit_price"]'), { target: { name: 'unit_price', value: '120' } });
-    addAnother('PS5 Pro');
-    const total = document.querySelector('input[name="bundle_total"]');
-    expect(total).toHaveValue(120);
-    fireEvent.change(total, { target: { value: '400' } });
-    // Echo cost 100, PS5 300: shares 100 and 300; the 10% fee fills in on the total.
-    expect(within(items()[0]).getByText('$100.00')).toBeInTheDocument();
-    expect(within(items()[1]).getByText('$300.00')).toBeInTheDocument();
+    price(0, '100');
+    price(1, '300');
+    // The platform's 10% fee fills in on the total.
     expect(document.querySelector('input[name="commission_fee"]')).toHaveValue(40);
     fireEvent.change(document.querySelector('input[name="sale_shipping"]'), { target: { name: 'sale_shipping', value: '10' } });
-    fireEvent.submit(total.closest('form'));
+    save();
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/sales/batch', expect.anything()));
-    const { items: sent } = batchBody();
-    expect(sent).toHaveLength(2);
+    const { items: sent } = bodyOf('/api/sales/batch');
     expect(sent.map((s) => [s.inventory_id, s.quantity, s.unit_price, s.commission_fee, s.sale_shipping, s.platform_id])).toEqual([
       ['a', 1, '100.00', 10, 2.5, 'p1'],
       ['b', 1, '300.00', 30, 7.5, 'p1'],
@@ -82,40 +83,59 @@ describe('Record Sale with several items', () => {
     expect(screen.getByText('2 items on Tradepost')).toBeInTheDocument();
   });
 
-  it('a price for each item instead, starting from each one’s share', async () => {
+  it('a product bought in several batches: its units come out of the oldest batch first', async () => {
+    mocks.inventory = [batch('new', 'Echo Dot', 29.9, 2, '2026-11-20'), batch('old', 'Echo Dot', 27.49, 2, '2026-11-01'), batch('mid', 'Echo Dot', 28, 4, '2026-11-10')];
     show();
-    pick('Echo Spot');
+    // One row for the product, with all its stock.
+    expect(within(screen.getByRole('list', { name: 'In-stock items' })).getAllByRole('listitem')).toHaveLength(1);
+    add('Echo Dot');
+    open();
     fireEvent.change(document.querySelector('select[name="platform_id"]'), { target: { name: 'platform_id', value: 'p1' } });
-    addAnother('Switch 2');
-    fireEvent.change(document.querySelector('input[name="bundle_total"]'), { target: { value: '150' } });
-    fireEvent.click(screen.getByRole('tab', { name: 'Price each item' }));
-    expect(document.querySelector('input[name="unit_price_0"]')).toHaveValue(100);
-    expect(document.querySelector('input[name="unit_price_1"]')).toHaveValue(50);
-    fireEvent.change(document.querySelector('input[name="unit_price_1"]'), { target: { value: '70' } });
-    fireEvent.click(within(items()[1]).getByRole('button', { name: /more|increase|\+/i }));
-    fireEvent.submit(document.querySelector('input[name="unit_price_1"]').closest('form'));
+    more(0, 4);
+    price(0, '40');
+    save();
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/sales/batch', expect.anything()));
-    expect(batchBody().items.map((s) => [s.inventory_id, s.quantity, s.unit_price])).toEqual([['a', 1, '100.00'], ['c', 2, '70.00']]);
+    expect(bodyOf('/api/sales/batch').items.map((s) => [s.inventory_id, s.quantity, s.unit_price])).toEqual([['old', 2, '40.00'], ['mid', 3, '40.00']]);
   });
 
-  it('taking the extra item off goes back to a one-item sale at the total', () => {
+  it('one product from one batch saves as a plain sale, with every box’s tracking number', async () => {
     show();
-    pick('Echo Spot');
-    addAnother('PS5 Pro');
-    fireEvent.change(document.querySelector('input[name="bundle_total"]'), { target: { value: '250' } });
+    add('Echo Spot');
+    open();
+    fireEvent.change(document.querySelector('select[name="platform_id"]'), { target: { name: 'platform_id', value: 'p1' } });
+    price(0, '120');
+    fireEvent.change(screen.getByLabelText('Tracking number'), { target: { value: '1Z1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add another box' }));
+    fireEvent.change(screen.getByLabelText('Tracking number, box 2'), { target: { value: '1Z2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add another box' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove box 3' }));
+    save();
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/sales', expect.anything()));
+    expect(bodyOf('/api/sales')).toMatchObject({ inventory_id: 'a', quantity: 1, unit_price: '120.00', tracking_number: '1Z1', extra_tracking_numbers: ['1Z2'] });
+  });
+
+  it('taking an item off the sale; taking the last one off goes back to the list', () => {
+    show();
+    add('Echo Spot');
+    add('PS5 Pro');
+    open();
     fireEvent.click(screen.getByRole('button', { name: 'Take PS5 Pro off this sale' }));
-    expect(screen.queryByRole('list', { name: 'Items in this sale' })).toBeNull();
-    expect(document.querySelector('input[name="unit_price"]')).toHaveValue(250);
+    expect(items()).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Take Echo Spot off this sale' }));
+    expect(screen.getByTestId('sale-picker')).toBeInTheDocument();
+    expect(screen.queryByTestId('sale-bar')).toBeNull();
   });
 
   it('a refused save says why and records nothing', async () => {
     mocks.apiFetch.mockResolvedValue(json({ error: 'Insufficient quantity on hand' }, 400));
     show();
-    pick('Echo Spot');
+    add('Echo Spot');
+    add('PS5 Pro');
+    open();
     fireEvent.change(document.querySelector('select[name="platform_id"]'), { target: { name: 'platform_id', value: 'p1' } });
-    addAnother('PS5 Pro');
-    fireEvent.change(document.querySelector('input[name="bundle_total"]'), { target: { value: '400' } });
-    fireEvent.submit(document.querySelector('input[name="bundle_total"]').closest('form'));
+    price(0, '100');
+    price(1, '300');
+    save();
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalled());
     expect(screen.queryByText('Sale recorded')).toBeNull();
     expect(items()).toHaveLength(2);

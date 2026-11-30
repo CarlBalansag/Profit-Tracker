@@ -4,6 +4,7 @@ import { detectCarrier, carrierTrackingUrl } from '../utils/carrier';
 import { toast } from 'sonner';
 import { RefreshCw, ExternalLink, Save, ChevronRight, Pencil } from 'lucide-react';
 import LoadError from '../components/UI/LoadError';
+import ExtraBoxes from '../components/Sales/ExtraBoxes';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────
 function timeAgo(iso) {
@@ -120,7 +121,7 @@ const TRACKING_FORM = 'flex flex-col sm:flex-row items-stretch sm:items-center g
 // control -- correcting one item's number there is an ordinary single-record
 // edit, and if the result no longer matches its siblings it correctly leaves
 // the group on the next render instead of being held together artificially.
-function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving }) {
+function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving, inPackage = false }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(row.trackingNumber || '');
   const chip = detectCarrier(row.trackingNumber);
@@ -200,6 +201,8 @@ function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving }) {
                 <Pencil className="w-3 h-3" />
               </button>
             </div>
+            {/* Under a shared-number summary the boxes show once, up there. */}
+            {row.sale && !inPackage && <ExtraBoxes sale={row.sale} />}
           </>
         )}
       </td>
@@ -284,6 +287,7 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
             </button>
           )}
           <p className="text-xs text-gray-400 mt-1 tabular-nums break-all">{first.trackingNumber}</p>
+          {first.sale && <ExtraBoxes sale={first.sale} />}
         </td>
         <td className={CELL_MID}>
           <CellLabel>Status</CellLabel>
@@ -323,6 +327,7 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
           checkDisabled={checkDisabled}
           onSave={onSave}
           saving={savingId === item.id}
+          inPackage
         />
       ))}
     </>
@@ -489,6 +494,8 @@ export default function Shipping() {
     qty: sale.quantity,
     trackingNumber: sale.tracking_number || null,
     trackingInfo: sale.tracking_info || null,
+    // For the boxes beyond the first, when it shipped in more than one.
+    sale,
   }));
 
   // Returns true only when the write landed. The Tracked row's inline editor uses

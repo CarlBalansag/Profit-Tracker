@@ -1,14 +1,15 @@
 import { formatMoney, formatSignedDollars } from '../utils/money';
 import { allocatedCost, saleEconomics } from '../../../shared/finance.mjs';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import { toast } from 'sonner';
 import { toastWithUndo } from '../utils/undoToast';
 import {
-  Package, DollarSign, Globe, Calendar, StickyNote, Landmark, Receipt, Check, ChevronDown, Plus, X, ArrowLeft,
+  DollarSign, Globe, Calendar, StickyNote, Landmark, Receipt, Check, ChevronDown, Plus, X, ArrowLeft, Truck, ShoppingBag,
 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import ReturnWindowBadge from '../components/ReturnWindowBadge';
 import SalePicker from '../components/Sales/SalePicker';
+import { groupByProduct, productKey } from '../utils/saleProducts';
 import { localToday } from '../utils/returnWindow';
 import { useInventory, usePlatforms, usePaymentMethods, useInvalidate, apiFetch, useProductNote, useProductNoteMutations } from '../hooks/useApi';
 import LoadError from '../components/UI/LoadError';
@@ -18,15 +19,16 @@ import {
   Field, MoneyInput, QtyStepper, SlideTabs, SectionTitle, SumRow, SaveResult,
 } from '../components/UI/FormBits';
 import { inputCls, useFirstInvalidFocus } from '../utils/formHelpers';
-import { lineTotalsFromEach, splitSaleAmounts, unitPricesFromTotal } from '../utils/saleSplit';
+import { splitSaleAmounts, takeFromBatches } from '../utils/saleSplit';
 
 const SALE_TABS = [{ id: 'cashout', label: 'Cashout' }, { id: 'marketplace', label: 'Marketplace' }];
 const DATA_SETUP_STATE = { tab: 'datasetup' };
+// Most sale rows one sale can hold (the server's limit); a product sold from
+// several batches takes one row per batch.
+const MAX_ROWS = 25;
 
 const blankSale = () => ({
   platform_id: '',
-  quantity: 1,
-  unit_price: '',
   commission_fee: '',
   sale_shipping: '',
   sale_shipping_payment_method_id: '',
@@ -39,6 +41,15 @@ const blankSale = () => ({
   note: '',
 });
 
+const qtyOf = (line) => Math.max(1, parseInt(line.quantity, 10) || 1);
+const priceOf = (line) => Math.round((parseFloat(line.unit_price) || 0) * 100) / 100;
+const inStock = (line) => line.batches.reduce((s, b) => s + (Number(b.qty_on_hand) || 0), 0);
+// A product's batches, oldest first, except the one Inventory's Sell button
+// came from, which goes first.
+const orderedBatches = (line) => (line.preferId
+  ? [...line.batches.filter(b => b.id === line.preferId), ...line.batches.filter(b => b.id !== line.preferId)]
+  : line.batches);
+
 const AddSale = () => {
   const navigate = useNavigate();
   const { data: rawInventory = [], isLoading: inventoryLoading, isLoadingError: inventoryFailed, refetch: refetchInventory } = useInventory();
@@ -46,315 +57,171 @@ const AddSale = () => {
   const { data: paymentMethods = [] } = usePaymentMethods();
   const invalidate = useInvalidate();
   const focusFirstInvalid = useFirstInvalidFocus();
-  // Phones keep Confirm in a bar at the bottom; wider screens under the summary.
-  const isPhone = useMatchMedia('(max-width: 767px), (max-height: 500px) and (pointer: coarse)');
+  // From 1024px the item list and the sale sit side by side; below it the
+  // list fills the screen and the sale opens from a bar at the bottom.
+  const isWide = useMatchMedia('(min-width: 1024px)');
   // Phone widths open with the essentials (index.css hides .phone-extra below 768px).
   const isNarrow = useMatchMedia('(max-width: 767px)');
   const isLoading = inventoryLoading || platformsLoading;
-  // Only items with stock available
   const inventory = rawInventory.filter(i => i.qty_on_hand > 0);
 
   const location = useLocation();
   const scrollRef = useRef(null);
-  const preselected = useRef(false);
-  const [selectedItem, setSelectedItem] = useState(null);
+  const [preselected, setPreselected] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [saleTab, setSaleTab] = useState('cashout');
   const [showExtra, setShowExtra] = useState(false);
-  // What was just recorded, shown in place of the form.
+  // Below 1024px: the sale is open instead of the item list.
+  const [panelOpen, setPanelOpen] = useState(false);
+  // What was just recorded, shown in place of the page.
   const [saved, setSaved] = useState(null);
-
   const [formData, setFormData] = useState(blankSale);
-  // More items sold in the same deal: { item, quantity, unit_price }. The
-  // first item is `selectedItem` with formData's quantity and price.
-  const [extra, setExtra] = useState([]);
-  // Picking another item from stock for this sale.
-  const [picking, setPicking] = useState(false);
-  // With several items: one total for all of them ('total', shared out by
-  // what each cost) or a price for each item ('each').
-  const [priceMode, setPriceMode] = useState('total');
-  const [bundleTotal, setBundleTotal] = useState('');
+  // The products in this sale: { key, name, batches, preferId, quantity, unit_price }.
+  const [lines, setLines] = useState([]);
+  // One tracking number per box; the first is the sale's tracking number.
+  const [boxes, setBoxes] = useState(['']);
 
-  const noteAutoFilledRef = useRef(false);
-
-  // Note hooks — keyed to the selected item's product name
-  const { data: noteData } = useProductNote(selectedItem?.product_name);
-  const { upsert: upsertNote, remove: removeNote } = useProductNoteMutations(selectedItem?.product_name);
-
-  // Auto-populate note field when a selected item has an existing note
-  useEffect(() => {
-    if (!selectedItem) {
-      noteAutoFilledRef.current = false;
-      return;
-    }
-    if (noteData?.note && !noteAutoFilledRef.current) {
-      setFormData(prev => ({ ...prev, note: noteData.note }));
-      noteAutoFilledRef.current = true;
-    }
-    if (!noteData?.note) {
-      noteAutoFilledRef.current = false;
-    }
-  }, [noteData, selectedItem]);
+  const single = lines.length === 1 ? lines[0] : null;
+  const { data: noteData } = useProductNote(single?.name);
+  const { upsert: upsertNote, remove: removeNote } = useProductNoteMutations(single?.name);
+  // One product in the sale: its saved product note fills in once (the
+  // product it was filled for), and typing over it is kept.
+  const [noteFilledFor, setNoteFilledFor] = useState(null);
+  if (single && noteData?.note && noteFilledFor !== single.key) {
+    setNoteFilledFor(single.key);
+    setFormData(prev => ({ ...prev, note: noteData.note }));
+  }
 
   const toTop = () => scrollRef.current?.scrollTo?.({ top: 0 });
 
-  // Update selected item resets form quantity defaults and note auto-fill
-  const handleSelect = (item) => {
-    if (picking) {
-      addLine(item);
-      return;
-    }
-    setSelectedItem(item);
-    noteAutoFilledRef.current = false;
-    setFormData(prev => ({ ...prev, quantity: 1, unit_price: '', note: '' }));
-    // The list gives way to the form, so start at the top of it.
-    toTop();
-  };
-
-  const changeItem = () => {
-    setSelectedItem(null);
-    toTop();
-  };
-
-  // Inventory's Sell button arrives with the batch already chosen.
-  const preselectId = location.state?.inventoryId;
-  useEffect(() => {
-    if (!preselectId || preselected.current) return;
-    const item = inventory.find(i => i.id === preselectId);
-    if (item) {
-      preselected.current = true;
-      // The stock list loads after this page opens, so this can't happen at first render.
-      handleSelect(item);
-    }
-  });
-
-  const multi = extra.length > 0;
-  const lines = selectedItem
-    ? [{ item: selectedItem, quantity: formData.quantity, unit_price: formData.unit_price }, ...extra]
-    : [];
-
-  // The platform's fee on a sale total, as the single-item form fills it in.
+  // The platform's fee on a sale total.
   const autoFee = (platformId, total) => {
     const plat = platforms.find(p => p.id === platformId);
-    if (!plat || !(plat.fee_pct > 0)) return '';
+    if (!plat || !(plat.fee_pct > 0)) return null;
     const fee = total * (plat.fee_pct / 100);
     return fee > 0 ? fee.toFixed(2) : '';
   };
-
-  // Several items: each one's unit price and line total, and what they add to.
-  const pricing = (ls = lines, mode = priceMode, total = bundleTotal) => {
-    if (mode === 'total') return unitPricesFromTotal(parseFloat(total) || 0, ls);
-    const lineTotals = lineTotalsFromEach(ls);
-    return { unitPrices: ls.map(l => parseFloat(l.unit_price) || 0), lineTotals, total: lineTotals.reduce((a, b) => a + b, 0) };
-  };
-  const refreshFee = (ls, mode, total, platformId = formData.platform_id) => {
-    setFormData(prev => ({ ...prev, commission_fee: autoFee(platformId, pricing(ls, mode, total).total) }));
+  const totalOf = (ls) => ls.reduce((s, l) => s + qtyOf(l) * priceOf(l), 0);
+  // Lines changed: a platform with a fee % fills the fee in again.
+  const applyLines = (next) => {
+    setLines(next);
+    const fee = autoFee(formData.platform_id, totalOf(next));
+    if (fee !== null) setFormData(prev => ({ ...prev, commission_fee: fee }));
   };
 
-  // Adds an item to this sale. The first extra one turns the form into a
-  // several-item sale: what the first item was going for starts the total.
-  const addLine = (item) => {
-    const next = [...extra, { item, quantity: 1, unit_price: '' }];
-    let total = bundleTotal;
-    if (!multi && priceMode === 'total') {
-      const first = (parseFloat(formData.unit_price) || 0) * (parseInt(formData.quantity) || 1);
-      total = first > 0 ? first.toFixed(2) : '';
-      setBundleTotal(total);
+  // Clicking a product adds it; clicking one already in the sale takes it
+  // off, like its X.
+  const addProduct = (group, preferId = null) => {
+    if (lines.some(l => l.key === group.key)) {
+      removeLine(group.key);
+      return;
     }
-    setExtra(next);
-    setPicking(false);
-    setSearchQuery('');
-    refreshFee([lines[0], ...next], priceMode, total);
-    toTop();
+    applyLines([...lines, { key: group.key, name: group.name, batches: group.batches, preferId, quantity: 1, unit_price: '' }]);
   };
-  const updateLine = (index, updates) => {
-    const next = extra.map((line, i) => (i === index ? { ...line, ...updates } : line));
-    setExtra(next);
-    refreshFee([lines[0], ...next], priceMode, bundleTotal);
+  const updateLine = (key, updates) => applyLines(lines.map(l => (l.key === key ? { ...l, ...updates } : l)));
+  const removeLine = (key) => {
+    const next = lines.filter(l => l.key !== key);
+    applyLines(next);
+    if (!next.length) { setPanelOpen(false); setFormData(prev => ({ ...prev, note: '' })); }
   };
-  const removeLine = (index) => {
-    const next = extra.filter((_, i) => i !== index);
-    setExtra(next);
-    // Back to one item: its price is what the sale went for.
-    if (!next.length && priceMode === 'total' && parseFloat(bundleTotal) > 0) {
-      const qty = parseInt(formData.quantity) || 1;
-      const each = (parseFloat(bundleTotal) / qty).toFixed(2);
-      setFormData(prev => ({ ...prev, unit_price: each, commission_fee: autoFee(prev.platform_id, each * qty) }));
-    } else {
-      refreshFee([lines[0], ...next], priceMode, bundleTotal);
-    }
-  };
-  const switchPriceMode = (mode) => {
-    if (mode === priceMode) return;
-    if (mode === 'each') {
-      // Start each item at its share of the total.
-      const { unitPrices } = pricing(lines, 'total', bundleTotal);
-      const priced = (i) => (unitPrices[i] > 0 ? unitPrices[i].toFixed(2) : '');
-      setFormData(prev => ({ ...prev, unit_price: priced(0) }));
-      setExtra(extra.map((line, i) => ({ ...line, unit_price: priced(i + 1) })));
-    } else {
-      const { total } = pricing(lines, 'each');
-      setBundleTotal(total > 0 ? total.toFixed(2) : '');
-    }
-    setPriceMode(mode);
-  };
+
+  // Inventory's Sell button arrives with the batch already chosen. The stock
+  // list loads after this page opens, so it's added once that list is here.
+  const preselectId = location.state?.inventoryId;
+  const preselectItem = preselectId && !preselected ? inventory.find(i => i.id === preselectId) : null;
+  if (preselectItem) {
+    setPreselected(true);
+    const group = groupByProduct(inventory).find(g => g.key === productKey(preselectItem));
+    setLines([{ key: group.key, name: group.name, batches: group.batches, preferId: preselectItem.id, quantity: 1, unit_price: '' }]);
+    setPanelOpen(true);
+  }
 
   const updateFormData = (updates) => {
     setFormData(prev => {
       const next = { ...prev, ...updates };
-      if (('platform_id' in updates || 'unit_price' in updates || 'quantity' in updates) && extra.length > 0) {
-        if (!('commission_fee' in updates)) {
-          const ls = [{ item: selectedItem, quantity: next.quantity, unit_price: next.unit_price }, ...extra];
-          next.commission_fee = autoFee(next.platform_id, pricing(ls).total);
-        }
-      } else if ('platform_id' in updates || 'unit_price' in updates || 'quantity' in updates) {
-        if (!('commission_fee' in updates)) {
-          const plat = platforms.find(p => p.id === next.platform_id);
-          if (plat && plat.fee_pct > 0) {
-            const price = parseFloat(next.unit_price) || 0;
-            const qty = parseInt(next.quantity) || 1;
-            const fee = (price * qty) * (plat.fee_pct / 100);
-            next.commission_fee = fee > 0 ? fee.toFixed(2) : '';
-          } else if ('platform_id' in updates) {
-            next.commission_fee = '';
-          }
-        }
+      if ('platform_id' in updates && !('commission_fee' in updates)) {
+        const fee = autoFee(next.platform_id, totalOf(lines));
+        next.commission_fee = fee === null ? '' : fee;
       }
       return next;
     });
   };
+  const handleChange = (e) => updateFormData({ [e.target.name]: e.target.value });
 
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    updateFormData({ [name]: value });
-  };
+  // Every sale row this records: each product's units from its batches,
+  // oldest first, at that product's price.
+  const rows = lines.flatMap(line => takeFromBatches(orderedBatches(line), qtyOf(line))
+    .map(r => ({ ...r, unit_price: priceOf(line) })));
 
   // What the sale comes to with what's typed so far. Profit includes the card
-  // cashback this item earned when it was bought (its share for these units).
+  // cashback each batch earned when it was bought (its share for these units).
   const figures = () => {
-    if (!selectedItem) return null;
-    if (multi) {
-      const { unitPrices, lineTotals, total } = pricing();
-      const parts = splitSaleAmounts(lineTotals, formData);
-      const per = lines.map((line, i) => saleEconomics(line.item, {
-        ...formData, ...parts[i], quantity: parseInt(line.quantity) || 1, unit_price: unitPrices[i],
-      }));
-      const sum = (key) => per.reduce((acc, e) => acc + (Number(e[key]) || 0), 0);
-      return {
-        multi: true,
-        price: total,
-        qty: lines.reduce((acc, l) => acc + (parseInt(l.quantity) || 1), 0),
-        saleTotal: total,
-        fees: parseFloat(formData.commission_fee) || 0,
-        shipping: parseFloat(formData.sale_shipping) || 0,
-        cost: sum('cost'),
-        cashback: sum('cashback'),
-        gross: sum('grossProfit'),
-        net: sum('netProfit'),
-        unitPrices,
-        lineTotals,
-        parts,
-      };
-    }
-    const price = parseFloat(formData.unit_price) || 0;
-    const qty = parseInt(formData.quantity) || 1;
-    const economics = saleEconomics(selectedItem, { ...formData, quantity: qty, unit_price: price });
+    const lineTotals = rows.map(r => r.quantity * r.unit_price);
+    const parts = splitSaleAmounts(lineTotals, formData);
+    const per = rows.map((r, i) => saleEconomics(r.item, { ...formData, ...parts[i], quantity: r.quantity, unit_price: r.unit_price }));
+    const sum = (key) => per.reduce((acc, e) => acc + (Number(e[key]) || 0), 0);
+    const saleTotal = lineTotals.reduce((a, b) => a + b, 0);
     return {
-      price,
-      qty,
-      saleTotal: price * qty,
+      saleTotal,
+      qty: rows.reduce((s, r) => s + r.quantity, 0),
       fees: parseFloat(formData.commission_fee) || 0,
       shipping: parseFloat(formData.sale_shipping) || 0,
-      cost: economics.cost,
-      cashback: economics.cashback,
-      gross: economics.grossProfit,
-      net: economics.netProfit,
+      cost: sum('cost'),
+      cashback: sum('cashback'),
+      gross: sum('grossProfit'),
+      net: sum('netProfit'),
+      parts,
     };
   };
 
-  const submitMulti = () => {
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!rows.length) return;
+    if (rows.length > MAX_ROWS) {
+      toast.error(`One sale can hold up to ${MAX_ROWS} batches. Record the rest as another sale.`);
+      return;
+    }
     const result = figures();
     const platformName = platforms.find(p => p.id === formData.platform_id)?.name;
+    const [tracking_number = '', ...extra] = boxes.map(b => b.trim()).filter(Boolean);
     const { note: _note, ...shared } = formData;
-    const items = lines.map((line, i) => ({
+    const items = rows.map((r, i) => ({
       ...shared,
       ...result.parts[i],
-      inventory_id: line.item.id,
-      quantity: parseInt(line.quantity) || 1,
-      unit_price: result.unitPrices[i].toFixed(2),
+      inventory_id: r.item.id,
+      quantity: r.quantity,
+      unit_price: r.unit_price.toFixed(2),
+      tracking_number,
+      extra_tracking_numbers: extra,
     }));
+    const name = single ? single.name : `${lines.length} items`;
     const toastId = toast.loading('Recording sale...');
-    apiFetch('/api/sales/batch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ items }),
-    }).then(async (res) => {
+    const request = items.length === 1
+      ? apiFetch('/api/sales', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(items[0]) })
+      : apiFetch('/api/sales/batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ items }) });
+    request.then(async (res) => {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
       return body;
     }).then((savedSale) => {
-      invalidate.all();
-      toastWithUndo(`Sale of ${lines.length} items recorded`, savedSale?.activity_id, invalidate.all, { id: toastId });
-      setSaved({ name: `${lines.length} items`, platformName, ...result });
-      toTop();
-    }, (err) => toast.error(`Couldn't record the sale: ${err.message}`, { id: toastId }));
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!selectedItem) return;
-    if (multi) {
-      submitMulti();
-      return;
-    }
-    const item = selectedItem;
-    const result = figures();
-    const platformName = platforms.find(p => p.id === formData.platform_id)?.name;
-
-    const payload = {
-      ...formData,
-      inventory_id: item.id,
-    };
-
-    const submitPromise = apiFetch(`/api/sales`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload)
-    }).then(async (res) => {
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || `HTTP ${res.status}`);
-      }
-      return res.json().catch(() => ({}));
-    });
-
-    // A loading toast that turns into the success toast, which carries Undo
-    // (removes the sale and puts its units back in stock).
-    const toastId = toast.loading('Recording sale...');
-    submitPromise.then((savedSale) => {
-      // Save or clear the product note independently (fire-and-forget)
-      const noteText = formData.note?.trim();
-      if (noteText) {
-        upsertNote.mutate({ note: noteText });
-      } else if (noteData?.note) {
-        removeNote.mutate();
+      // One product: its note is saved or cleared alongside (fire-and-forget).
+      if (single) {
+        const noteText = formData.note?.trim();
+        if (noteText) upsertNote.mutate({ note: noteText });
+        else if (noteData?.note) removeNote.mutate();
       }
       invalidate.all();
-      toastWithUndo(`Sale recorded for ${item.product_name}`, savedSale?.activity_id, invalidate.all, { id: toastId });
-      setSaved({ name: item.product_name, platformName, ...result });
+      toastWithUndo(single ? `Sale recorded for ${single.name}` : `Sale of ${lines.length} items recorded`, savedSale?.activity_id, invalidate.all, { id: toastId });
+      setSaved({ name, single: !!single, platformName, ...result });
       toTop();
     }, (err) => toast.error(`Couldn't record the sale: ${err.message}`, { id: toastId }));
   };
 
   const recordAnother = () => {
     setSaved(null);
-    setSelectedItem(null);
-    setExtra([]);
-    setPicking(false);
-    setPriceMode('total');
-    setBundleTotal('');
+    setLines([]);
+    setBoxes(['']);
+    setPanelOpen(false);
     setSearchQuery('');
     setShowExtra(false);
     setFormData(blankSale());
@@ -377,364 +244,337 @@ const AddSale = () => {
   const destinations = platforms.filter(p => (saleTab === 'cashout' ? p.type === 'Cashout' : p.type === 'Marketplace'));
   const chosenPlatform = platforms.find(p => p.id === formData.platform_id);
   const f = figures();
-  const profitText = f && f.price > 0 ? formatSignedDollars(f.net) : '—';
-  const profitTone = !f || f.price <= 0 ? 'text-gray-400' : f.net >= 0 ? 'pt-gain' : 'pt-loss';
+  const priced = f.saleTotal > 0;
+  const profitText = priced ? formatSignedDollars(f.net) : '—';
+  const profitTone = !priced ? 'text-gray-400' : f.net >= 0 ? 'pt-gain' : 'pt-loss';
+  const inSale = new Set(lines.map(l => l.key));
+  const showPanel = isWide || panelOpen;
+  const units = lines.reduce((s, l) => s + qtyOf(l), 0);
+
+  const list = (
+    <SalePicker
+      inventory={inventory}
+      isLoading={isLoading}
+      onAdd={(g) => addProduct(g)}
+      inSale={inSale}
+      searchQuery={searchQuery}
+      onSearch={setSearchQuery}
+    />
+  );
+
+  const panel = lines.length === 0 ? (
+    <div className="card p-8 text-center">
+      <ShoppingBag className="w-6 h-6 text-gray-500 mx-auto mb-3" aria-hidden="true" />
+      <p className="text-sm font-medium text-gray-200">Nothing in this sale yet</p>
+      <p className="text-sm text-gray-400 mt-1">Click the items you sold on the left. Each one you click is added here.</p>
+    </div>
+  ) : (
+    <form onSubmit={handleSubmit} onInvalidCapture={focusFirstInvalid} data-show-extra={showExtra} className="space-y-4">
+      <ul className="space-y-3" aria-label="Items in this sale">
+        {lines.map(line => {
+          const stock = inStock(line);
+          const costs = line.batches.map(b => allocatedCost(b, 1));
+          const lo = Math.min(...costs);
+          const hi = Math.max(...costs);
+          const qty = qtyOf(line);
+          const setQty = (value) => updateLine(line.key, { quantity: value });
+          const stores = [...new Set(line.batches.map(b => b.vendor?.name).filter(Boolean))].join(', ');
+          return (
+            <li key={line.key} id={`sale-line-${line.batches[0].id}`} className="card p-4 space-y-3 pt-form-in">
+              <div className="flex items-start gap-3">
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-[15px] font-semibold text-white leading-snug line-clamp-2 break-words">{line.name}</h2>
+                  <p className="text-[13px] text-gray-400 mt-0.5 tabular-nums">
+                    {stock} in stock · {lo === hi ? `$${formatMoney(lo)}` : `$${formatMoney(lo)}–$${formatMoney(hi)}`} cost each
+                    {stores ? ` · ${stores}` : ''}
+                  </p>
+                  {line.batches.length > 1 && <p className="text-xs text-gray-500 mt-0.5">Units come out of the oldest batch first.</p>}
+                  <ReturnWindowBadge item={line.batches[0]} className="mt-1.5" />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeLine(line.key)}
+                  aria-label={`Take ${line.name} off this sale`}
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 text-gray-400 hover:text-white hover:bg-white/5 pointer-coarse:h-11 pointer-coarse:w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3">
+                <Field label="Units" hint={`${stock} in stock`}>
+                  <QtyStepper
+                    label={`units of ${line.name}`}
+                    value={line.quantity}
+                    max={stock}
+                    onStep={(d) => setQty(Math.min(stock, Math.max(1, qty + d)))}
+                    onInput={e => setQty(e.target.value === '' ? '' : Math.min(stock, parseInt(e.target.value) || 1))}
+                  />
+                </Field>
+                <Field label="Sold for (each) *" requiredText="Enter what each unit sold for." hint={priceOf(line) > 0 && qty > 1 ? `$${formatMoney(qty * priceOf(line))} for ${qty}` : undefined}>
+                  <MoneyInput
+                    name="unit_price"
+                    ariaLabel={`Sold for (each), ${line.name}`}
+                    value={line.unit_price}
+                    onChange={(e) => updateLine(line.key, { unit_price: e.target.value })}
+                    required
+                    min="0"
+                  />
+                </Field>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+
+      <div className="card p-5 space-y-4">
+        <SectionTitle icon={Globe}>Where it sold</SectionTitle>
+        <SlideTabs
+          label="Sold through"
+          tabs={SALE_TABS}
+          value={saleTab}
+          onChange={(id) => { setSaleTab(id); updateFormData({ platform_id: '' }); }}
+        />
+        {destinations.length === 0 ? (
+          <p className="text-sm text-gray-400">
+            No {saleTab === 'cashout' ? 'cashout services' : 'marketplaces'} saved yet.{' '}
+            <Link to="/settings" state={DATA_SETUP_STATE} className="font-medium text-[var(--dp-accent-text)] underline underline-offset-2">
+              Add one in Data Setup
+            </Link>
+            {saleTab === 'cashout' ? ', or switch to Marketplace.' : ', or switch to Cashout.'}
+          </p>
+        ) : (
+          <Field
+            label={saleTab === 'cashout' ? 'Cashout Service *' : 'Marketplace *'}
+            requiredText={saleTab === 'cashout' ? 'Choose the cashout service.' : 'Choose the marketplace.'}
+          >
+            <select name="platform_id" value={formData.platform_id} onChange={handleChange} className={`${inputCls()} appearance-none`} required>
+              <option value="">{saleTab === 'cashout' ? 'Choose a cashout service' : 'Choose a marketplace'}</option>
+              {destinations.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </Field>
+        )}
+      </div>
+
+      <div className="card p-5 space-y-4">
+        <SectionTitle icon={DollarSign}>Fees and shipping</SectionTitle>
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-4">
+          <Field
+            label="Platform Fee"
+            hint={chosenPlatform?.fee_pct > 0 ? `Filled in at ${chosenPlatform.fee_pct}% for ${chosenPlatform.name}. You can change it.` : 'One fee for the whole sale.'}
+          >
+            <MoneyInput name="commission_fee" value={formData.commission_fee} onChange={handleChange} min="0" />
+          </Field>
+          <Field label="Shipping Label" hint="One label cost for the whole sale.">
+            <MoneyInput name="sale_shipping" value={formData.sale_shipping} onChange={handleChange} min="0" />
+          </Field>
+          <Field label="Label Paid With" className="min-[360px]:col-span-2" hint="From payout: the platform took it out of what it paid you.">
+            <select id="sale-label-card" name="sale_shipping_payment_method_id" value={formData.sale_shipping_payment_method_id} onChange={handleChange} className={`${inputCls()} appearance-none`}>
+              <option value="">From payout</option>
+              {paymentMethods.map(pm => <option key={pm.id} value={pm.id}>{pm.name}</option>)}
+            </select>
+          </Field>
+        </div>
+      </div>
+
+      <div className="card p-5 space-y-3">
+        <SectionTitle icon={Truck}>Tracking</SectionTitle>
+        <p className="text-xs text-gray-400">Optional. Adding one marks the sale shipped. Shipped in more than one box? Add each box's number.</p>
+        <ul className="space-y-2" aria-label="Tracking numbers">
+          {boxes.map((value, i) => (
+            <li key={i} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={value}
+                onChange={(e) => setBoxes(boxes.map((b, j) => (j === i ? e.target.value : b)))}
+                aria-label={boxes.length > 1 ? `Tracking number, box ${i + 1}` : 'Tracking number'}
+                placeholder={boxes.length > 1 ? `Box ${i + 1}` : 'e.g. 1Z999AA10123456784'}
+                className={`${inputCls()} flex-1 min-w-0 tabular-nums`}
+              />
+              {boxes.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setBoxes(boxes.filter((_, j) => j !== i))}
+                  aria-label={`Remove box ${i + 1}`}
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 text-gray-400 hover:text-white hover:bg-white/5 pointer-coarse:h-11 pointer-coarse:w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+        {boxes.length < 21 && (
+          <button type="button" onClick={() => setBoxes([...boxes, ''])} className="page-btn page-btn-secondary page-btn-sm pt-press">
+            <Plus className="w-4 h-4" aria-hidden="true" /> Add another box
+          </button>
+        )}
+      </div>
+
+      {isNarrow && (
+        <button
+          type="button"
+          onClick={() => setShowExtra(open => !open)}
+          aria-expanded={showExtra}
+          className="page-btn page-btn-secondary pt-press w-full"
+        >
+          {showExtra ? (single ? 'Hide dates, tax and note' : 'Hide dates and tax') : (single ? 'Dates, tax and note' : 'Dates and tax')}
+          <ChevronDown className={`w-4 h-4 transition-transform duration-300 ${showExtra ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </button>
+      )}
+
+      <div className="phone-extra card p-5 space-y-4">
+        <SectionTitle icon={Calendar}>Dates</SectionTitle>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Field label="Sale Date">
+            <input name="sale_date" type="date" value={formData.sale_date} onChange={handleChange} className={inputCls()} />
+          </Field>
+          <Field label="Expected Payout Date">
+            <input name="payout_date" type="date" value={formData.payout_date} onChange={handleChange} className={inputCls()} />
+          </Field>
+        </div>
+      </div>
+
+      <div className="phone-extra card p-5 space-y-4">
+        <SectionTitle icon={Landmark}>Sales tax</SectionTitle>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Field label="Tax Collected">
+            <MoneyInput name="sale_tax_collected" value={formData.sale_tax_collected} onChange={handleChange} min="0" />
+          </Field>
+          <Field label="Exemption Type" hint={formData.customer_tax_exempt ? undefined : 'Tick "Customer is tax exempt" to fill this in.'}>
+            <input name="exemption_type" type="text" value={formData.exemption_type} onChange={handleChange} className={inputCls()} placeholder="e.g. Resale, Nonprofit" disabled={!formData.customer_tax_exempt} />
+          </Field>
+        </div>
+        <div className="flex flex-wrap gap-x-6">
+          <label className="flex items-center gap-2.5 min-h-[44px] cursor-pointer select-none">
+            <input type="checkbox" checked={formData.taxable} onChange={e => setFormData(p => ({ ...p, taxable: e.target.checked }))} className="w-4 h-4 rounded" />
+            <span className="text-sm text-gray-300">Taxable sale</span>
+          </label>
+          <label className="flex items-center gap-2.5 min-h-[44px] cursor-pointer select-none">
+            <input type="checkbox" checked={formData.customer_tax_exempt} onChange={e => setFormData(p => ({ ...p, customer_tax_exempt: e.target.checked, exemption_type: e.target.checked ? p.exemption_type : '' }))} className="w-4 h-4 rounded" />
+            <span className="text-sm text-gray-300">Customer is tax exempt</span>
+          </label>
+        </div>
+      </div>
+
+      {single && (
+        <div className="phone-extra card p-5 space-y-4">
+          <SectionTitle icon={StickyNote}>Product note</SectionTitle>
+          <Field label="Note (shared by every item with this name)" hint={`${(formData.note || '').length}/2000`}>
+            <textarea
+              name="note"
+              value={formData.note}
+              onChange={handleChange}
+              rows={3}
+              maxLength={2000}
+              placeholder="e.g. Check eBay comps before listing"
+              className={`${inputCls()} resize-none`}
+            />
+          </Field>
+        </div>
+      )}
+
+      <div className="card p-5 space-y-3 pt-summary">
+        <SectionTitle icon={Receipt}>Sale summary</SectionTitle>
+        <div className="space-y-2">
+          <SumRow label={single ? `Sale (${f.qty} × $${formatMoney(priceOf(single))})` : `Sale (${lines.length} items, ${f.qty} units)`} value={`$${formatMoney(f.saleTotal)}`} />
+          {f.fees > 0 && <SumRow label="Platform Fee" value={`-$${formatMoney(f.fees)}`} tone="minus" />}
+          {f.shipping > 0 && <SumRow label="Shipping Label" value={`-$${formatMoney(f.shipping)}`} tone="minus" />}
+          <SumRow label={`Cost of ${f.qty} ${f.qty === 1 ? 'unit' : 'units'} sold`} value={`-$${formatMoney(f.cost)}`} tone="minus" />
+          {f.cashback > 0 && <SumRow label="Card cashback" value={`+$${formatMoney(f.cashback)}`} tone="plus" />}
+        </div>
+        <div className="border-t border-white/[0.06] pt-3">
+          <p className="text-sm text-gray-400">Est. profit</p>
+          <p className={`pt-summary-total mt-0.5 ${profitTone}`}>{priced ? <CountUp value={profitText} /> : '—'}</p>
+          <p className="pt-field-hint">
+            {!priced ? 'Enter what each item sold for to see the profit.'
+              : f.cashback > 0 ? `Includes $${formatMoney(f.cashback)} card cashback · ${formatSignedDollars(f.gross)} before cashback`
+                : 'No card cashback on this sale.'}
+          </p>
+        </div>
+      </div>
+
+      {/* The profit and Confirm stay in reach at the bottom */}
+      <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 lg:mx-0 flex items-center gap-3 border-t border-white/10 bg-[var(--dp-bg)] px-4 sm:px-6 lg:px-0 py-2">
+        <div className="min-w-0">
+          <p className="text-xs text-gray-400">Est. profit</p>
+          <p className={`text-sm font-semibold tabular-nums ${profitTone}`}>{priced ? <CountUp value={profitText} /> : '—'}</p>
+        </div>
+        <button type="submit" className="page-btn page-btn-primary pt-press ml-auto">
+          <Check className="w-4 h-4" aria-hidden="true" />
+          Confirm Sale
+        </button>
+      </div>
+    </form>
+  );
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto max-md:scroll-pb-24">
-    <div className="pt-form w-full max-w-7xl mx-auto px-4 py-6 sm:px-6">
+    <div ref={scrollRef} className="h-full overflow-y-auto lg:overflow-hidden max-md:scroll-pb-24">
+    <div className="pt-form w-full max-w-[1800px] mx-auto px-4 pt-6 sm:px-6 lg:px-8 lg:h-full lg:flex lg:flex-col">
 
-      <div className="mb-6">
+      <div className="mb-5 lg:shrink-0">
         <h1 className="text-2xl font-bold text-white">Record Sale</h1>
         <p className="text-gray-400 text-sm mt-1">
           {saved ? 'Saved. Undo is on the message at the bottom for a few seconds.'
-            : picking ? 'Pick another item sold in this same sale.'
-              : selectedItem ? (multi ? 'Enter what the items sold for. The profit updates as you type.' : 'Enter what it sold for. The profit updates as you type.')
-                : 'Pick the item you sold.'}
+            : isWide ? 'Click each item you sold to add it to the sale on the right. Click it again to take it off.'
+              : panelOpen ? 'Enter what each item sold for. The profit updates as you type.'
+                : 'Tap each item you sold (tap again to take it off), then open the sale.'}
         </p>
       </div>
 
       {saved ? (
-        <SaveResult
-          title="Sale recorded"
-          detail={`${saved.multi ? saved.name : `${saved.qty} × ${saved.name}`}${saved.platformName ? ` on ${saved.platformName}` : ''}`}
-          rows={[
-            { label: 'Sale', value: `$${formatMoney(saved.saleTotal)}` },
-            ...(saved.cashback > 0 ? [{ label: 'Card cashback', value: `+$${formatMoney(saved.cashback)}`, tone: 'plus' }] : []),
-            { label: 'Est. profit', value: formatSignedDollars(saved.net), strong: true, tone: saved.net >= 0 ? 'gain' : 'loss' },
-          ]}
-          primaryLabel="Record another sale"
-          onPrimary={recordAnother}
-          secondaryLabel="View in Transactions"
-          onSecondary={() => navigate('/transactions')}
-        />
-      ) : picking ? (
-        <div className="space-y-4">
-          <button type="button" onClick={() => { setPicking(false); setSearchQuery(''); }} className="page-btn page-btn-secondary page-btn-sm pt-press">
-            <ArrowLeft className="w-4 h-4" aria-hidden="true" /> Back to the sale
-          </button>
-          <SalePicker
-            inventory={inventory.filter(i => !lines.some(l => l.item.id === i.id))}
-            isLoading={isLoading}
-            onSelect={handleSelect}
-            searchQuery={searchQuery}
-            onSearch={setSearchQuery}
+        <div className="pb-6">
+          <SaveResult
+            title="Sale recorded"
+            detail={`${saved.single ? `${saved.qty} × ${saved.name}` : saved.name}${saved.platformName ? ` on ${saved.platformName}` : ''}`}
+            rows={[
+              { label: 'Sale', value: `$${formatMoney(saved.saleTotal)}` },
+              ...(saved.cashback > 0 ? [{ label: 'Card cashback', value: `+$${formatMoney(saved.cashback)}`, tone: 'plus' }] : []),
+              { label: 'Est. profit', value: formatSignedDollars(saved.net), strong: true, tone: saved.net >= 0 ? 'gain' : 'loss' },
+            ]}
+            primaryLabel="Record another sale"
+            onPrimary={recordAnother}
+            secondaryLabel="View in Transactions"
+            onSecondary={() => navigate('/transactions')}
           />
         </div>
-      ) : !selectedItem ? (
-        <SalePicker
-          inventory={inventory}
-          isLoading={isLoading}
-          onSelect={handleSelect}
-          searchQuery={searchQuery}
-          onSearch={setSearchQuery}
-        />
+      ) : isWide ? (
+        // The list takes about two fifths of the width and the sale the rest.
+        // Each scrolls on its own, with room between the list's scrollbar
+        // and the sale.
+        <div className="flex-1 min-h-0 grid grid-cols-[minmax(320px,2fr)_minmax(0,3fr)] gap-8 xl:gap-10">
+          <section aria-label="Items in stock" className="min-h-0 overflow-y-auto pr-4 pb-6">{list}</section>
+          <section aria-label="This sale" className="min-h-0 overflow-y-auto pr-4 pb-0">
+            {lines.length > 0 && (
+              <p className="mb-3 text-sm text-gray-400 tabular-nums">
+                This sale: <span className="text-white font-semibold">{lines.length}</span> {lines.length === 1 ? 'item' : 'items'},{' '}
+                <span className="text-white font-semibold">{units}</span> {units === 1 ? 'unit' : 'units'}
+              </p>
+            )}
+            {panel}
+            {lines.length === 0 && <div className="h-6" />}
+          </section>
+        </div>
+      ) : showPanel ? (
+        <div>
+          <button type="button" onClick={() => { setPanelOpen(false); toTop(); }} className="page-btn page-btn-secondary page-btn-sm pt-press mb-4">
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" /> Add more items
+          </button>
+          {panel}
+        </div>
       ) : (
-        // ── The sale ──────────────────────────────────────────────────
-        <form onSubmit={handleSubmit} onInvalidCapture={focusFirstInvalid} data-show-extra={showExtra}>
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2 space-y-5 pt-form-in">
-
-              <div className="card p-5 flex flex-wrap items-start gap-x-4 gap-y-3">
-                <div className="w-11 h-11 rounded-full grid place-items-center shrink-0 bg-[var(--dp-accent-bg)]">
-                  <Package className="w-5 h-5 pt-section-icon" aria-hidden="true" />
-                </div>
-                <div className="min-w-[10rem] flex-1">
-                  <h2 className="text-base font-semibold text-white line-clamp-2 break-words">{selectedItem.product_name}</h2>
-                  <p className="text-sm text-gray-400 mt-0.5 tabular-nums">
-                    {selectedItem.qty_on_hand} in stock · ${formatMoney(allocatedCost(selectedItem, 1))} cost each
-                    {selectedItem.vendor?.name ? ` · ${selectedItem.vendor.name}` : ''}
-                  </p>
-                  <ReturnWindowBadge item={selectedItem} className="mt-1.5" />
-                </div>
-                {!multi && (
-                <button type="button" onClick={changeItem} className="page-btn page-btn-secondary page-btn-sm pt-press">
-                  Change item
-                </button>
-                )}
-              </div>
-
-              {extra.map((line, i) => (
-                <div key={line.item.id} className="card p-5 flex items-start gap-x-4 gap-y-3">
-                  <div className="w-11 h-11 rounded-full grid place-items-center shrink-0 bg-[var(--dp-accent-bg)]">
-                    <Package className="w-5 h-5 pt-section-icon" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h2 className="text-base font-semibold text-white line-clamp-2 break-words">{line.item.product_name}</h2>
-                    <p className="text-sm text-gray-400 mt-0.5 tabular-nums">
-                      {line.item.qty_on_hand} in stock · ${formatMoney(allocatedCost(line.item, 1))} cost each
-                      {line.item.vendor?.name ? ` · ${line.item.vendor.name}` : ''}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => removeLine(i)}
-                    aria-label={`Take ${line.item.product_name} off this sale`}
-                    className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 text-gray-400 hover:text-white hover:bg-white/5 pointer-coarse:h-11 pointer-coarse:w-11"
-                  >
-                    <X className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-
-              {lines.length < 25 && (
-              <button type="button" onClick={() => { setPicking(true); setSearchQuery(''); toTop(); }} className="page-btn page-btn-secondary pt-press w-full">
-                <Plus className="w-4 h-4" aria-hidden="true" />
-                Add another item to this sale
+        <div className="pb-6">
+          {list}
+          {lines.length > 0 && (
+            <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 mt-4 flex items-center gap-3 border-t border-white/10 bg-[var(--dp-bg)] px-4 sm:px-6 py-2" role="region" aria-label="This sale">
+              <p className="min-w-0 text-sm text-gray-300 tabular-nums mr-auto" data-testid="sale-bar">
+                Sale · <span className="text-white font-semibold">{lines.length}</span> {lines.length === 1 ? 'item' : 'items'}
+              </p>
+              <button type="button" onClick={() => { setPanelOpen(true); toTop(); }} className="page-btn page-btn-primary pt-press">
+                Open sale
               </button>
-              )}
-
-              <div className="card p-5 space-y-4">
-                <SectionTitle icon={Globe}>Where it sold</SectionTitle>
-                <SlideTabs
-                  label="Sold through"
-                  tabs={SALE_TABS}
-                  value={saleTab}
-                  onChange={(id) => {
-                    setSaleTab(id);
-                    updateFormData({ platform_id: '' }); // reset platform selection
-                  }}
-                />
-                {destinations.length === 0 ? (
-                  <p className="text-sm text-gray-400">
-                    No {saleTab === 'cashout' ? 'cashout services' : 'marketplaces'} saved yet.{' '}
-                    <Link to="/settings" state={DATA_SETUP_STATE} className="font-medium text-[var(--dp-accent-text)] underline underline-offset-2">
-                      Add one in Data Setup
-                    </Link>
-                    {saleTab === 'cashout' ? ', or switch to Marketplace.' : ', or switch to Cashout.'}
-                  </p>
-                ) : (
-                  <Field
-                    label={saleTab === 'cashout' ? 'Cashout Service *' : 'Marketplace *'}
-                    requiredText={saleTab === 'cashout' ? 'Choose the cashout service.' : 'Choose the marketplace.'}
-                  >
-                    <select name="platform_id" value={formData.platform_id} onChange={handleChange} className={`${inputCls()} appearance-none`} required>
-                      <option value="">{saleTab === 'cashout' ? 'Choose a cashout service' : 'Choose a marketplace'}</option>
-                      {destinations.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                    </select>
-                  </Field>
-                )}
-              </div>
-
-              <div className="card p-5 space-y-4">
-                <SectionTitle icon={DollarSign}>Price and fees</SectionTitle>
-                {multi && (
-                <div className="space-y-4">
-                  <SlideTabs
-                    label="How the price is entered"
-                    tabs={[{ id: 'total', label: 'One total' }, { id: 'each', label: 'Price each item' }]}
-                    value={priceMode}
-                    onChange={switchPriceMode}
-                  />
-                  {priceMode === 'total' && (
-                    <Field label="Total for all items *" requiredText="Enter what the buyer paid for all of it." hint="Shared out by what each item cost you (by units if an item has no cost). Switch to Price each item to set them yourself.">
-                      <MoneyInput
-                        name="bundle_total"
-                        value={bundleTotal}
-                        onChange={(e) => { setBundleTotal(e.target.value); refreshFee(lines, 'total', e.target.value); }}
-                        required
-                        min="0"
-                      />
-                    </Field>
-                  )}
-                  <ul className="divide-y divide-white/[0.06] rounded-xl border border-white/10" aria-label="Items in this sale">
-                    {lines.map((line, i) => {
-                      const qty = parseInt(line.quantity) || 1;
-                      const setQty = (value) => (i === 0 ? updateFormData({ quantity: value }) : updateLine(i - 1, { quantity: value }));
-                      const share = f?.lineTotals?.[i] ?? 0;
-                      return (
-                        <li key={line.item.id} className="p-3 space-y-2.5">
-                          <p className="text-sm font-medium text-white line-clamp-2 break-words">{line.item.product_name}</p>
-                          <div className={`grid gap-3 items-end ${priceMode === 'each' ? 'grid-cols-1 min-[400px]:grid-cols-2' : 'grid-cols-2'}`}>
-                            <Field label="Units" hint={`${line.item.qty_on_hand} in stock`}>
-                              <QtyStepper
-                                label={`units of ${line.item.product_name}`}
-                                value={line.quantity}
-                                max={line.item.qty_on_hand}
-                                onStep={(d) => setQty(Math.min(line.item.qty_on_hand, Math.max(1, qty + d)))}
-                                onInput={e => setQty(e.target.value === '' ? '' : Math.min(line.item.qty_on_hand, parseInt(e.target.value) || 1))}
-                              />
-                            </Field>
-                            {priceMode === 'each' ? (
-                              <Field label="Price (each) *" requiredText="Enter what each unit sold for.">
-                                <MoneyInput
-                                  name={`unit_price_${i}`}
-                                  value={line.unit_price}
-                                  onChange={(e) => (i === 0 ? updateFormData({ unit_price: e.target.value }) : updateLine(i - 1, { unit_price: e.target.value }))}
-                                  required
-                                  min="0"
-                                />
-                              </Field>
-                            ) : (
-                              <div className="pb-2 text-right">
-                                <p className="text-xs text-gray-400">Its share</p>
-                                <p className="text-sm font-semibold tabular-nums text-white">${formatMoney(share)}</p>
-                                {qty > 1 && <p className="text-xs text-gray-500 tabular-nums">${formatMoney(f?.unitPrices?.[i] ?? 0)} each</p>}
-                              </div>
-                            )}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  {priceMode === 'total' && f && Math.round(f.saleTotal * 100) !== Math.round((parseFloat(bundleTotal) || 0) * 100) && (
-                    <p className="pt-field-hint">
-                      Every item here sells more than one unit, so the total can't split into whole cents: it comes to ${formatMoney(f.saleTotal)}. Switch to Price each item to set exact prices.
-                    </p>
-                  )}
-                </div>
-                )}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                  {!multi && (
-                  <Field label="Units Sold" hint={`${selectedItem.qty_on_hand} in stock`}>
-                    <QtyStepper
-                      label="units sold"
-                      value={formData.quantity}
-                      max={selectedItem.qty_on_hand}
-                      onStep={(d) => updateFormData({ quantity: Math.min(selectedItem.qty_on_hand, Math.max(1, (parseInt(formData.quantity) || 1) + d)) })}
-                      onInput={e => updateFormData({ quantity: e.target.value === '' ? '' : Math.min(selectedItem.qty_on_hand, parseInt(e.target.value) || 1) })}
-                    />
-                  </Field>
-                  )}
-                  {!multi && (
-                  <Field label="Sale Price (each) *" requiredText="Enter what each unit sold for.">
-                    <MoneyInput name="unit_price" value={formData.unit_price} onChange={handleChange} required min="0" />
-                  </Field>
-                  )}
-                  <Field
-                    label="Platform Fees"
-                    className="col-span-2 sm:col-span-1"
-                    hint={chosenPlatform?.fee_pct > 0 ? `Filled in at ${chosenPlatform.fee_pct}% for ${chosenPlatform.name}. You can change it.` : multi ? 'For the whole sale. Shared out by each item\'s price.' : undefined}
-                  >
-                    <MoneyInput name="commission_fee" value={formData.commission_fee} onChange={handleChange} min="0" />
-                  </Field>
-                  <Field label="Shipping Label">
-                    <MoneyInput name="sale_shipping" value={formData.sale_shipping} onChange={handleChange} min="0" />
-                  </Field>
-                  <Field label="Label Paid With" className="col-span-2 sm:col-span-2" hint="From payout: the platform took it out of what it paid you.">
-                    <select id="sale-label-card" name="sale_shipping_payment_method_id" value={formData.sale_shipping_payment_method_id} onChange={handleChange} className={`${inputCls()} appearance-none`}>
-                      <option value="">From payout</option>
-                      {paymentMethods.map(pm => <option key={pm.id} value={pm.id}>{pm.name}</option>)}
-                    </select>
-                  </Field>
-                </div>
-              </div>
-
-              {isNarrow && (
-              <button
-                type="button"
-                onClick={() => setShowExtra(open => !open)}
-                aria-expanded={showExtra}
-                className="page-btn page-btn-secondary pt-press w-full"
-              >
-                {showExtra ? 'Hide dates, tax and note' : 'Dates, tax and note'}
-                <ChevronDown className={`w-4 h-4 transition-transform duration-300 ${showExtra ? 'rotate-180' : ''}`} aria-hidden="true" />
-              </button>
-              )}
-
-              <div className="phone-extra card p-5 space-y-4">
-                <SectionTitle icon={Calendar}>Dates</SectionTitle>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Field label="Sale Date">
-                    <input name="sale_date" type="date" value={formData.sale_date} onChange={handleChange} className={inputCls()} />
-                  </Field>
-                  <Field label="Expected Payout Date">
-                    <input name="payout_date" type="date" value={formData.payout_date} onChange={handleChange} className={inputCls()} />
-                  </Field>
-                </div>
-              </div>
-
-              <div className="phone-extra card p-5 space-y-4">
-                <SectionTitle icon={Landmark}>Sales tax</SectionTitle>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Field label="Tax Collected">
-                    <MoneyInput name="sale_tax_collected" value={formData.sale_tax_collected} onChange={handleChange} min="0" />
-                  </Field>
-                  <Field label="Exemption Type" hint={formData.customer_tax_exempt ? undefined : 'Tick "Customer is tax exempt" to fill this in.'}>
-                    <input name="exemption_type" type="text" value={formData.exemption_type} onChange={handleChange} className={inputCls()} placeholder="e.g. Resale, Nonprofit" disabled={!formData.customer_tax_exempt} />
-                  </Field>
-                </div>
-                <div className="flex flex-wrap gap-x-6">
-                  <label className="flex items-center gap-2.5 min-h-[44px] cursor-pointer select-none">
-                    <input type="checkbox" checked={formData.taxable} onChange={e => setFormData(p => ({ ...p, taxable: e.target.checked }))} className="w-4 h-4 rounded" />
-                    <span className="text-sm text-gray-300">Taxable sale</span>
-                  </label>
-                  <label className="flex items-center gap-2.5 min-h-[44px] cursor-pointer select-none">
-                    <input type="checkbox" checked={formData.customer_tax_exempt} onChange={e => setFormData(p => ({ ...p, customer_tax_exempt: e.target.checked, exemption_type: e.target.checked ? p.exemption_type : '' }))} className="w-4 h-4 rounded" />
-                    <span className="text-sm text-gray-300">Customer is tax exempt</span>
-                  </label>
-                </div>
-              </div>
-
-              {!multi && (
-              <div className="phone-extra card p-5 space-y-4">
-                <SectionTitle icon={StickyNote}>Product note</SectionTitle>
-                <Field label="Note (shared by every item with this name)" hint={`${(formData.note || '').length}/2000`}>
-                  <textarea
-                    name="note"
-                    value={formData.note}
-                    onChange={(e) => {
-                      noteAutoFilledRef.current = true;
-                      handleChange(e);
-                    }}
-                    rows={3}
-                    maxLength={2000}
-                    placeholder="e.g. Check eBay comps before listing"
-                    className={`${inputCls()} resize-none`}
-                  />
-                </Field>
-              </div>
-              )}
             </div>
-
-            {/* ── Summary ─────────────────────────────────────────── */}
-            <div className="lg:col-span-1">
-              <div className="lg:sticky lg:top-6 space-y-4 pt-reveal">
-                <div className="card p-5 space-y-3 pt-summary">
-                  <SectionTitle icon={Receipt}>Sale summary</SectionTitle>
-                  <div className="space-y-2">
-                    <SumRow label={f.multi ? `Sale (${lines.length} items, ${f.qty} units)` : `Sale (${f.qty} × $${formatMoney(f.price)})`} value={`$${formatMoney(f.saleTotal)}`} />
-                    {f.fees > 0 && <SumRow label="Platform Fees" value={`-$${formatMoney(f.fees)}`} tone="minus" />}
-                    {f.shipping > 0 && <SumRow label="Shipping Label" value={`-$${formatMoney(f.shipping)}`} tone="minus" />}
-                    <SumRow label={`Cost of ${f.qty} ${f.multi ? 'units ' : ''}sold`} value={`-$${formatMoney(f.cost)}`} tone="minus" />
-                    {f.cashback > 0 && <SumRow label="Card cashback" value={`+$${formatMoney(f.cashback)}`} tone="plus" />}
-                  </div>
-                  <div className="border-t border-white/[0.06] pt-3">
-                    <p className="text-sm text-gray-400">Est. profit</p>
-                    <p className={`pt-summary-total mt-0.5 ${profitTone}`}>
-                      {f.price > 0 ? <CountUp value={profitText} /> : '—'}
-                    </p>
-                    <p className="pt-field-hint">
-                      {f.price <= 0 ? (f.multi ? 'Enter what the items sold for to see the profit.' : 'Enter the sale price to see the profit.')
-                        : f.cashback > 0 ? `Includes $${formatMoney(f.cashback)} card cashback · ${formatSignedDollars(f.gross)} before cashback`
-                          : f.multi ? 'No card cashback on these items.' : 'No card cashback on this item.'}
-                    </p>
-                  </div>
-                </div>
-                {!isPhone && (
-                <button type="submit" className="page-btn page-btn-primary pt-press w-full" style={{ height: 44 }}>
-                  <Check className="w-4 h-4" aria-hidden="true" />
-                  Confirm Sale
-                </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Phones: the profit and Confirm stay in reach instead of at the end of the page */}
-          {isPhone && (
-          <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 mt-4 flex items-center gap-3 border-t border-white/10 bg-[var(--dp-bg)] px-4 sm:px-6 py-2">
-            <div className="min-w-0">
-              <p className="text-xs text-gray-400">Est. profit</p>
-              <p className={`text-sm font-semibold tabular-nums ${profitTone}`}>{f.price > 0 ? <CountUp value={profitText} /> : '—'}</p>
-            </div>
-            <button type="submit" className="page-btn page-btn-primary pt-press ml-auto">
-              <Check className="w-4 h-4" aria-hidden="true" />
-              Confirm Sale
-            </button>
-          </div>
           )}
-        </form>
+        </div>
       )}
 
     </div>

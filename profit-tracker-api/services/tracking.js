@@ -134,6 +134,29 @@ async function droppedAtCashout(prisma, userId, trackingNumber, inventoryRows, s
   return ids;
 }
 
+// A sale shipped in several boxes: every box beyond the first has been
+// delivered (per its last check). A sale with one box always passes.
+function extraBoxesDelivered(sale) {
+  const extras = sale.extra_tracking_numbers || [];
+  const info = sale.extra_tracking_info || {};
+  return extras.every((n) => info[n]?.trackable && info[n]?.status === DELIVERED_STATUS);
+}
+
+// Checks each extra box of a sale with the carrier and stores the result on
+// every sale of this user shipped with the same first box (the items of one
+// sale share their boxes).
+async function refreshExtraBoxes(prisma, userId, sale, clients) {
+  const info = { ...(sale.extra_tracking_info || {}) };
+  for (const n of sale.extra_tracking_numbers || []) {
+    info[n] = clients ? await refreshTracking(n, clients) : await refreshTracking(n);
+  }
+  await prisma.sales.updateMany({
+    where: { tracking_number: sale.tracking_number, inventory: { user_id: userId } },
+    data: { extra_tracking_info: info },
+  });
+  return info;
+}
+
 async function refreshSharedTracking({ prisma, userId, trackingNumber, clients }) {
   // Every row of either kind that this one carrier request answers for.
   const [inventoryRows, saleRows] = await Promise.all([
@@ -163,7 +186,8 @@ async function refreshSharedTracking({ prisma, userId, trackingNumber, clients }
         await model.update({ where: { id: row.id }, data: { tracking_info } });
         let record = { ...row, tracking_info };
         const eligible = statusTransitions.SYSTEM_ACTION_FROM[kind].mark_delivered.includes(row[statusField])
-          && !(kind === 'inventory' && toCashout.has(row.id));
+          && !(kind === 'inventory' && toCashout.has(row.id))
+          && !(kind === 'sale' && !extraBoxesDelivered(row));
         if (delivered && eligible) {
           const result = await statusTransitions.applyTransition(
             tx, kind, row, 'mark_delivered', { delivered_at: deliveredAt, user_id: userId },
@@ -178,4 +202,4 @@ async function refreshSharedTracking({ prisma, userId, trackingNumber, clients }
   });
 }
 
-module.exports = { detectCarrier, refreshTracking, checkTrackingRateLimit, refreshSharedTracking, LIVE_CARRIERS };
+module.exports = { detectCarrier, refreshTracking, checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes, extraBoxesDelivered, LIVE_CARRIERS };

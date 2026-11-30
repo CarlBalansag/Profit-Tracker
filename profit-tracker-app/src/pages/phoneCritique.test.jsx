@@ -49,13 +49,15 @@ describe('Record Sale', () => {
     <MemoryRouter initialEntries={[entry]}><AddSale /></MemoryRouter>,
   );
 
-  it('swaps the list for the form once an item is picked, and back again', () => {
+  it('on a phone, tapping items adds them; the sale bar opens the sale, and Add more items goes back', () => {
     mount();
     expect(screen.getByTestId('sale-picker')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Widget/ }));
+    expect(screen.getByTestId('sale-bar').textContent).toBe('Sale · 1 item');
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
     expect(screen.queryByTestId('sale-picker')).toBeNull();
     expect(screen.getByRole('button', { name: /Confirm Sale/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Change item' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add more items' }));
     expect(screen.getByTestId('sale-picker')).toBeTruthy();
   });
 
@@ -63,24 +65,28 @@ describe('Record Sale', () => {
     inventory = [item({ cashback_rate: 2, cashback_earned: 2, qty_purchased: 1, qty_on_hand: 1, unit_purchase_cost: 100 })];
     mount();
     fireEvent.click(screen.getByRole('button', { name: /Widget/ }));
-    expect(screen.getByText('Enter the sale price to see the profit.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
+    expect(screen.getByText('Enter what each item sold for to see the profit.')).toBeTruthy();
     fireEvent.change(document.querySelector('input[name="unit_price"]'), { target: { name: 'unit_price', value: '150' } });
     // $150 - $100 cost + $2 cashback (2% of $100)
     expect(screen.getAllByText('+$52.00').length).toBeGreaterThan(0);
     expect(screen.getByText(/Includes \$2.00 card cashback · \+\$50.00 before cashback/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'More (units sold)' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: /^More \(units of Widget/ }).disabled).toBe(true);
   });
 
   it('says where to add a cashout service when there is none', () => {
     mount();
     fireEvent.click(screen.getByRole('button', { name: /Widget/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
     expect(screen.getByRole('link', { name: 'Add one in Data Setup' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Cashout' }).getAttribute('aria-selected')).toBe('true');
   });
 
   it('opens with the batch chosen when Inventory sends one', async () => {
     mount({ pathname: '/add-sale', state: { inventoryId: 'a' } });
-    expect(await screen.findByRole('button', { name: 'Change item' })).toBeTruthy();
+    // The sale opens with that product in it.
+    expect(await screen.findByRole('button', { name: /^Take .* off this sale$/ })).toBeTruthy();
+    expect(screen.queryByTestId('sale-picker')).toBeNull();
   });
 });
 

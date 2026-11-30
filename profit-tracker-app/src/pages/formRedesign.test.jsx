@@ -46,6 +46,7 @@ describe('Record Sale', () => {
   it('stays on the page after saving and shows what the sale came to', async () => {
     mount(AddSale);
     fireEvent.click(screen.getByRole('button', { name: /Fixture item/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Marketplace' }));
     fireEvent.change(document.querySelector('select[name="platform_id"]'), { target: { name: 'platform_id', value: 'mkt' } });
     fireEvent.change(document.querySelector('input[name="unit_price"]'), { target: { name: 'unit_price', value: '150' } });
@@ -67,6 +68,7 @@ describe('Record Sale', () => {
   it('goes to Transactions only when asked', async () => {
     mount(AddSale);
     fireEvent.click(screen.getByRole('button', { name: /Fixture item/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
     fireEvent.change(document.querySelector('input[name="unit_price"]'), { target: { name: 'unit_price', value: '150' } });
     fireEvent.submit(document.querySelector('form'));
     fireEvent.click(await screen.findByRole('button', { name: 'View in Transactions' }));
@@ -76,6 +78,7 @@ describe('Record Sale', () => {
   it('names an empty required field beside it instead of a browser bubble', () => {
     mount(AddSale);
     fireEvent.click(screen.getByRole('button', { name: /Fixture item/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
     const price = document.querySelector('input[name="unit_price"]');
     fireEvent.invalid(price);
     expect(screen.getByText('Enter what each unit sold for.')).toBeInTheDocument();
@@ -171,6 +174,7 @@ describe('More details button', () => {
     setWidth(false);
     mount(AddSale);
     fireEvent.click(screen.getByRole('button', { name: /Fixture item/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
     expect(screen.queryByRole('button', { name: /Dates, tax and note/ })).toBeNull();
   });
 });

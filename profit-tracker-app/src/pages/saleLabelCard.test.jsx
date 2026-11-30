@@ -46,6 +46,7 @@ describe('Record Sale: label paid with', () => {
   it('lists every card, defaults to "from payout", and sends the chosen card', async () => {
     render(<MemoryRouter><AddSale /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: /Fixture item/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
     const select = screen.getByLabelText('Label Paid With');
     expect(select.value).toBe('');
     expect(Array.from(select.options).map((o) => o.textContent)).toEqual(['From payout', 'Chase Freedom Flex', 'Wells Fargo Debit']);
@@ -54,12 +55,13 @@ describe('Record Sale: label paid with', () => {
     fireEvent.change(select, { target: { name: 'sale_shipping_payment_method_id', value: 'card-1' } });
     fireEvent.submit(select.closest('form'));
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/sales', expect.anything()));
-    expect(bodyOf('/api/sales')).toMatchObject({ sale_shipping: '7.12', sale_shipping_payment_method_id: 'card-1' });
+    expect(bodyOf('/api/sales')).toMatchObject({ sale_shipping: 7.12, sale_shipping_payment_method_id: 'card-1' });
   });
 
   it('sends an empty card (stored as no card) when left on "from payout"', async () => {
     render(<MemoryRouter><AddSale /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: /Fixture item/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
     fireEvent.change(document.querySelector('input[name="unit_price"]'), { target: { name: 'unit_price', value: '140' } });
     fireEvent.submit(screen.getByLabelText('Label Paid With').closest('form'));
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/sales', expect.anything()));

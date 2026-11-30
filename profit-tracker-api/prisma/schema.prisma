@@ -485,6 +485,11 @@ model Sales {
   // Items sold together in one deal (Record Sale with several items) share
   // this id. Each item stays its own sale; null for a sale on its own.
   sale_group_id                   String?
+  // More boxes in the same shipment, beyond tracking_number (the first box).
+  // The sale counts as delivered only once every box is; each box's last
+  // carrier check is in extra_tracking_info, keyed by its number.
+  extra_tracking_numbers          String[]           @default([])
+  extra_tracking_info             Json?
   tracking_info                   Json?
   notes                           String?
   cashout_commitment              CashoutCommitment?
