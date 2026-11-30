@@ -4,10 +4,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import { toastWithUndo } from '../utils/undoToast';
 import {
-  Package, DollarSign, Search, Store, Globe, Calendar, StickyNote, Landmark, Receipt, Check, ChevronDown,
+  Package, DollarSign, Globe, Calendar, StickyNote, Landmark, Receipt, Check, ChevronDown,
 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import ReturnWindowBadge from '../components/ReturnWindowBadge';
+import SalePicker from '../components/Sales/SalePicker';
 import { localToday } from '../utils/returnWindow';
 import { useInventory, usePlatforms, usePaymentMethods, useInvalidate, apiFetch, useProductNote, useProductNoteMutations } from '../hooks/useApi';
 import LoadError from '../components/UI/LoadError';
@@ -113,10 +114,6 @@ const AddSale = () => {
       handleSelect(item);
     }
   });
-
-  const filteredInventory = inventory.filter(item =>
-    item.product_name.toLowerCase().includes(searchQuery.toLowerCase())
-  );
 
   const updateFormData = (updates) => {
     setFormData(prev => {
@@ -262,66 +259,13 @@ const AddSale = () => {
           onSecondary={() => navigate('/transactions')}
         />
       ) : !selectedItem ? (
-        // ── Pick the item ─────────────────────────────────────────────
-        <div className="space-y-4" data-testid="sale-picker">
-          <div className="relative max-w-md">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" />
-            <input
-              type="search"
-              aria-label="Search in-stock items" placeholder="Search in-stock items"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className={`${inputCls()} pl-9`}
-            />
-          </div>
-
-          {isLoading ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3" aria-busy="true">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="card p-4 animate-pulse">
-                  <div className="h-3.5 bg-white/10 rounded w-3/4 mb-3" />
-                  <div className="h-3 bg-white/6 rounded w-1/2 mb-4" />
-                  <div className="h-3 bg-white/6 rounded w-1/3" />
-                </div>
-              ))}
-            </div>
-          ) : filteredInventory.length > 0 ? (
-            <div className="pt-form-in grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-              {filteredInventory.map(item => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSelect(item)}
-                  className="card dp-clickable-card pt-press w-full text-left p-4 flex flex-col gap-2"
-                >
-                  <span className="text-sm font-semibold text-white line-clamp-2 break-words">{item.product_name}</span>
-                  <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-gray-400 tabular-nums">
-                    <span><span className="text-gray-200 font-medium">{item.qty_on_hand}</span> in stock</span>
-                    <span><span className="text-gray-200 font-medium">${formatMoney(allocatedCost(item, 1))}</span> cost each</span>
-                  </span>
-                  <ReturnWindowBadge item={item} />
-                  <span className="mt-auto pt-2 border-t border-white/5 flex items-center gap-2 text-xs text-gray-500 min-w-0">
-                    <Store className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{item.vendor?.name || 'No store'} · {new Date(item.purchase_date).toLocaleDateString()}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="card p-8 text-center">
-              <Package className="w-6 h-6 text-gray-500 mx-auto mb-3" aria-hidden="true" />
-              {inventory.length === 0 ? (
-                <>
-                  <p className="text-sm font-medium text-gray-200">Nothing in stock to sell</p>
-                  <p className="text-sm text-gray-400 mt-1">Items you log with Add Transaction show up here.</p>
-                  <Link to="/add-transaction" className="page-btn page-btn-secondary mt-4">Add Transaction</Link>
-                </>
-              ) : (
-                <p className="text-sm text-gray-400">No in-stock item matches &ldquo;{searchQuery}&rdquo;.</p>
-              )}
-            </div>
-          )}
-        </div>
+        <SalePicker
+          inventory={inventory}
+          isLoading={isLoading}
+          onSelect={handleSelect}
+          searchQuery={searchQuery}
+          onSearch={setSearchQuery}
+        />
       ) : (
         // ── The sale ──────────────────────────────────────────────────
         <form onSubmit={handleSubmit} onInvalidCapture={focusFirstInvalid} data-show-extra={showExtra}>
