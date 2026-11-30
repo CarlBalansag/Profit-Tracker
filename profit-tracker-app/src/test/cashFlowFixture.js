@@ -5,7 +5,7 @@ export const cashFlowFixture = (over = {}) => ({
   asOf: '2026-11-17',
   summary: {
     owedTotal: 296, owedCount: 2, lateCount: 1, billsDue30: 520, coverageGap: -224,
-    inStock: 312, stockUnits: 3, onTheWay: 96, awaitingPayout: 200, netThisMonth: 150, netLastMonth: -272,
+    inStock: 312, stockUnits: 3, onTheWay: 96, onTheWayCount: 1, awaitingPayout: 296, netThisMonth: 150, netLastMonth: -272,
   },
   owed: [{
     name: 'eBay Buyer', amount: 296, count: 2, oldestDays: 30, maxLateDays: 16, expectedDays: 14,
@@ -13,6 +13,13 @@ export const cashFlowFixture = (over = {}) => ({
     items: [
       { id: 's1', product: 'Lego Set', saleDate: '2026-10-18', amount: 273, payoutStatus: 'unpaid', waitingDays: 30, expectedDate: '2026-11-01', lateDays: 16, state: 'late' },
       { id: 's2', product: 'Jordan 4', saleDate: '2026-11-10', amount: 23, payoutStatus: 'partial', waitingDays: 7, expectedDate: '2026-11-24', lateDays: 0, state: 'on_time' },
+    ],
+  }],
+  onTheWay: [{
+    name: 'EB Cashout', amount: 96, count: 1, oldestDays: 3, maxLateDays: 0, expectedDays: 8,
+    expectedBasis: 'average of 4 paid', shortPaidPct: null,
+    items: [
+      { id: 's3', product: 'Echo Dot', saleDate: '2026-11-14', amount: 96, payoutStatus: 'unpaid', waitingDays: 3, expectedDate: '2026-11-22', lateDays: 0, state: null, step: 'Not scanned in yet' },
     ],
   }],
   cards: [{

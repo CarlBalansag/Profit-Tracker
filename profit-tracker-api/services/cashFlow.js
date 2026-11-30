@@ -137,18 +137,31 @@ function payoutAmountOf(sale, revenue) {
   return beforeRefunds.minus(short);
 }
 
-// Sold but not yet with the buyer or cash-out provider: waiting to ship,
-// waiting for a local handoff, or on its way. Any other unpaid sale has been
-// delivered and is just waiting for the payout.
-const NOT_DELIVERED = new Set(['AWAITING_SHIPMENT', 'AWAITING_HANDOFF', 'OUTBOUND']);
-const LEGACY_NOT_DELIVERED = new Set(['SOLD', 'SHIPPED_OUT']);
-const isDelivered = (sale) => {
-  if (sale.delivered_at) return true;
-  if (sale.workflow_status) return !NOT_DELIVERED.has(sale.workflow_status);
-  return !LEGACY_NOT_DELIVERED.has(String(sale.status || '').toUpperCase());
+// A sale counts as owed once the buyer or cash-out provider has it and has
+// taken it in: scanned in, authenticated, handed over, or waiting for
+// payment. Before that it is still on the way: waiting to ship, outbound,
+// delivered but not scanned in yet, or at the authenticator. Each step's
+// label is what the Cash Flow page shows for an item on the way.
+const ON_THE_WAY_STEPS = {
+  AWAITING_SHIPMENT: 'Waiting to ship',
+  AWAITING_HANDOFF: 'Waiting for handoff',
+  OUTBOUND: 'Outbound',
+  DELIVERED_TO_PROVIDER: 'Not scanned in yet',
+  DELIVERED_TO_AUTHENTICATOR: 'At authenticator',
+  AUTHENTICATING: 'Authenticating',
 };
-// Best guess at when a delivered sale got there, for the weekly history.
-const deliveredDateOf = (sale) => sale.delivered_at || sale.workflow_status_changed_at || sale.sale_date;
+const LEGACY_ON_THE_WAY_STEPS = { SOLD: 'Waiting to ship', SHIPPED_OUT: 'Outbound' };
+// The on-the-way label for a sale, or null when it counts as owed. A sale
+// already part-paid has been taken in.
+const onTheWayStep = (sale, status = payoutStatus(sale)) => {
+  if (status === 'partial') return null;
+  if (sale.workflow_status) return ON_THE_WAY_STEPS[sale.workflow_status] || null;
+  if (sale.delivered_at) return null;
+  return LEGACY_ON_THE_WAY_STEPS[String(sale.status || '').toUpperCase()] || null;
+};
+// Best guess at when a sale became owed, for the weekly history: the last
+// status change, else the delivery date, else the sale date.
+const owedSinceOf = (sale) => sale.workflow_status_changed_at || sale.delivered_at || sale.sale_date;
 
 const ownerKeyOf = (sale) => sale.buyer_id ? `buyer:${sale.buyer_id}` : sale.platform_id ? `platform:${sale.platform_id}` : 'direct';
 const ownerNameOf = (sale) => sale.buyer?.name || sale.platform?.name || 'Direct';
@@ -194,12 +207,13 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
     return { days: DEFAULT_PAYOUT_DAYS, basis: 'default' };
   };
 
-  // ── Owed to you ──────────────────────────────────────────────────────────
+  // ── Owed to you, and sold items still on the way ──────────────────────
+  // Two lists grouped by who will pay: `owed` (taken in, waiting for the
+  // payout, with late/due-soon/on-time) and `onTheWay` (not taken in yet,
+  // with the step it's at). Items sold together are one row.
   const owedGroups = new Map();
+  const wayGroups = new Map();
   const expectedPayouts = [];
-  // Owed money split by where the item is: still on its way, or delivered and
-  // waiting for the payout. Items sold together count as one sale.
-  const stages = { onTheWay: { amount: zero(), sales: new Set() }, awaitingPayout: { amount: zero(), sales: new Set() } };
   realized.forEach(({ sale, revenue, status }) => {
     if (status === 'paid') return;
     const amount = status === 'partial' ? decimal(sale.payout_short_amount || 0) : revenue;
@@ -209,18 +223,20 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       ? utcDay(sale.payout_date)
       : addDays(sale.sale_date, expectedDays);
     const waitingDays = Math.max(0, daysBetween(sale.sale_date, today));
-    const lateDays = Math.max(0, daysBetween(expected, today));
+    const step = onTheWayStep(sale, status);
+    // On-the-way items aren't late yet: they haven't been taken in.
+    const lateDays = step ? 0 : Math.max(0, daysBetween(expected, today));
     const dueIn = daysBetween(today, expected);
-    const state = lateDays > 0 ? 'late' : dueIn <= DUE_SOON_DAYS ? 'due_soon' : 'on_time';
-    const stage = stages[isDelivered(sale) ? 'awaitingPayout' : 'onTheWay'];
-    stage.amount = stage.amount.plus(amount);
-    stage.sales.add(sale.sale_group_id || sale.id);
+    const state = step ? null : lateDays > 0 ? 'late' : dueIn <= DUE_SOON_DAYS ? 'due_soon' : 'on_time';
+    // A late payout could land any day, so count it as expected today.
+    expectedPayouts.push({ date: expected < today ? today : expected, amount });
 
+    const groups = step ? wayGroups : owedGroups;
     const key = ownerKeyOf(sale);
-    if (!owedGroups.has(key)) {
-      owedGroups.set(key, { key, name: ownerNameOf(sale), amount: zero(), count: 0, oldestDays: 0, maxLateDays: 0, expectedDays, basis, items: [] });
+    if (!groups.has(key)) {
+      groups.set(key, { key, name: ownerNameOf(sale), amount: zero(), count: 0, oldestDays: 0, maxLateDays: 0, expectedDays, basis, items: [] });
     }
-    const g = owedGroups.get(key);
+    const g = groups.get(key);
     g.amount = g.amount.plus(amount);
     g.oldestDays = Math.max(g.oldestDays, waitingDays);
     g.maxLateDays = Math.max(g.maxLateDays, lateDays);
@@ -233,7 +249,6 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       together.product = `${together.firstProduct} + ${together.itemCount - 1} more`;
       if (status === 'partial') together.payoutStatus = 'partial';
       if (lateDays > together.lateDays) Object.assign(together, { lateDays, state, expectedDate: isoDay(expected) });
-      expectedPayouts.push({ date: expected < today ? today : expected, amount });
       return;
     }
     g.count += 1;
@@ -252,29 +267,30 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       expectedDate: isoDay(expected),
       lateDays,
       state,
+      ...(step ? { step } : {}),
     });
-    // A late payout could land any day, so count it as expected today.
-    expectedPayouts.push({ date: expected < today ? today : expected, amount });
   });
   const stateRank = { late: 2, due_soon: 1, on_time: 0 };
+  const groupRow = (g) => {
+    const p = paidDays.get(g.key);
+    return {
+      name: g.name,
+      amount: money(g.amount),
+      count: g.count,
+      oldestDays: g.oldestDays,
+      maxLateDays: g.maxLateDays,
+      expectedDays: g.expectedDays,
+      expectedBasis: g.basis,
+      shortPaidPct: p && p.count ? Math.round((p.short / p.count) * 100) : null,
+      items: g.items.sort((a, b) => b.waitingDays - a.waitingDays).map(({ firstProduct: _f, saleGroupId: _g, ...rest }) => rest),
+    };
+  };
   const owed = Array.from(owedGroups.values())
-    .map((g) => {
-      const state = g.items.reduce((s, i) => (stateRank[i.state] > stateRank[s] ? i.state : s), 'on_time');
-      const p = paidDays.get(g.key);
-      return {
-        name: g.name,
-        amount: money(g.amount),
-        count: g.count,
-        oldestDays: g.oldestDays,
-        maxLateDays: g.maxLateDays,
-        expectedDays: g.expectedDays,
-        expectedBasis: g.basis,
-        shortPaidPct: p && p.count ? Math.round((p.short / p.count) * 100) : null,
-        state,
-        items: g.items.sort((a, b) => b.waitingDays - a.waitingDays).map(({ firstProduct: _f, saleGroupId: _g, ...rest }) => rest),
-      };
-    })
+    .map((g) => ({ ...groupRow(g), state: g.items.reduce((st, i) => (stateRank[i.state] > stateRank[st] ? i.state : st), 'on_time') }))
     .sort((a, b) => stateRank[b.state] - stateRank[a.state] || b.oldestDays - a.oldestDays);
+  const onTheWay = Array.from(wayGroups.values()).map(groupRow).sort((a, b) => b.oldestDays - a.oldestDays);
+  const onTheWayTotal = onTheWay.reduce((t, g) => t.plus(g.amount), zero());
+  const onTheWayCount = onTheWay.reduce((n, g) => n + g.count, 0);
   const owedTotal = owed.reduce((s, g) => s.plus(g.amount), zero());
 
   // ── Card bills and balances ──────────────────────────────────────────────
@@ -404,7 +420,7 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       if (utcDay(sale.sale_date) > t) return;
       const paidBy = status !== 'unpaid' && utcDay(paidDateOf(sale)) <= t;
       if (paidBy) return;
-      if (isDelivered(sale) && utcDay(deliveredDateOf(sale)) <= t) awaitingPayout = awaitingPayout.plus(revenue);
+      if (!onTheWayStep(sale, status) && utcDay(owedSinceOf(sale)) <= t) awaitingPayout = awaitingPayout.plus(revenue);
       else onTheWay = onTheWay.plus(revenue);
     });
     const unpaid = onTheWay.plus(awaitingPayout);
@@ -436,15 +452,18 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       owedCount: unpaidCount,
       lateCount: owed.reduce((n, g) => n + g.items.filter((i) => i.state === 'late').length, 0),
       billsDue30: money(billsDue30),
-      coverageGap: money(owedTotal.minus(billsDue30)),
+      // Bills are covered by everything coming, on the way included.
+      coverageGap: money(owedTotal.plus(onTheWayTotal).minus(billsDue30)),
       inStock: money(inStock),
       stockUnits,
-      onTheWay: money(stages.onTheWay.amount),
-      awaitingPayout: money(stages.awaitingPayout.amount),
+      onTheWay: money(onTheWayTotal),
+      onTheWayCount,
+      awaitingPayout: money(owedTotal),
       netThisMonth: thisMonth.net,
       netLastMonth: lastMonth.net,
     },
     owed,
+    onTheWay,
     cards: cardRows,
     coverage,
     monthly: monthlyRows,
@@ -453,12 +472,12 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       putIn: money(putIn),
       inStock: money(inStock),
       stockUnits,
-      unpaid: money(owedTotal),
-      unpaidCount,
-      onTheWay: money(stages.onTheWay.amount),
-      onTheWayCount: stages.onTheWay.sales.size,
-      awaitingPayout: money(stages.awaitingPayout.amount),
-      awaitingPayoutCount: stages.awaitingPayout.sales.size,
+      unpaid: money(owedTotal.plus(onTheWayTotal)),
+      unpaidCount: unpaidCount + onTheWayCount,
+      onTheWay: money(onTheWayTotal),
+      onTheWayCount,
+      awaitingPayout: money(owedTotal),
+      awaitingPayoutCount: unpaidCount,
       paidBack: money(paidBack),
     },
   };

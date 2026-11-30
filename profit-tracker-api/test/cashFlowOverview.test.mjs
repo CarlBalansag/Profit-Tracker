@@ -46,6 +46,7 @@ describe('cash flow dates', () => {
 
 describe('GET /api/analytics/cashflow', () => {
   it('responds for the signed-in user', async () => {
+    harness.db.sales[0].workflow_status = 'WAITING_FOR_PAYMENT';
     const res = await get('/api/analytics/cashflow');
     expect(res.status).toBe(200);
     expect(res.body.summary.owedTotal).toBeCloseTo(273, 2);
@@ -54,6 +55,7 @@ describe('GET /api/analytics/cashflow', () => {
   });
 
   it('lists the unpaid sale as owed, late once its expected payout date passes', async () => {
+    harness.db.sales[0].workflow_status = 'WAITING_FOR_PAYMENT';
     const cf = await at('2026-09-30T12:00:00Z');
     expect(cf.owed).toHaveLength(1);
     const g = cf.owed[0];
@@ -68,7 +70,7 @@ describe('GET /api/analytics/cashflow', () => {
 
   it('items sold together in one sale are one owed row and one sale', async () => {
     const [sale] = harness.db.sales;
-    sale.sale_group_id = 'g1';
+    Object.assign(sale, { sale_group_id: 'g1', workflow_status: 'WAITING_FOR_PAYMENT' });
     harness.db.sales.push({ ...sale, id: '99999999-9999-4999-8999-0000000000a1', quantity: 1, unit_price: 50, commission_fee: 0, sale_shipping: 0 });
     const cf = await at('2026-09-30T12:00:00Z');
     expect(cf.owed).toHaveLength(1);
@@ -77,6 +79,40 @@ describe('GET /api/analytics/cashflow', () => {
     expect(cf.owed[0].items[0]).toMatchObject({ product: 'QA Multi-unit Sneaker + 1 more', itemCount: 2 });
     expect(cf.owed[0].items[0].amount).toBeCloseTo(323, 2);
     expect(cf.owed[0].amount).toBeCloseTo(323, 2);
+  });
+
+  it('keeps sales not taken in yet out of owed, in their own on-the-way list', async () => {
+    // Legacy SOLD: not shipped yet.
+    let cf = await at('2026-09-30T12:00:00Z');
+    expect(cf.owed).toHaveLength(0);
+    expect(cf.summary.owedTotal).toBe(0);
+    expect(cf.summary.owedCount).toBe(0);
+    expect(cf.summary.lateCount).toBe(0);
+    expect(cf.onTheWay).toHaveLength(1);
+    const g = cf.onTheWay[0];
+    expect(g.name).toBe('QA Marketplace');
+    expect(g.amount).toBeCloseTo(273, 2);
+    expect(g.oldestDays).toBe(27);
+    expect(g.items[0]).toMatchObject({ step: 'Waiting to ship', lateDays: 0, state: null });
+    expect(cf.summary.onTheWay).toBeCloseTo(273, 2);
+    expect(cf.summary.onTheWayCount).toBe(1);
+    // Bills still count it: it is coming.
+    expect(cf.summary.coverageGap).toBeCloseTo(273 - cf.summary.billsDue30, 2);
+
+    // Delivered to the cash-out provider but not scanned in: still on the way.
+    Object.assign(harness.db.sales[0], { workflow_type: 'CASHOUT', workflow_status: 'DELIVERED_TO_PROVIDER', delivered_at: new Date('2026-09-10T12:00:00Z') });
+    cf = await at('2026-09-30T12:00:00Z');
+    expect(cf.owed).toHaveLength(0);
+    expect(cf.onTheWay[0].items[0].step).toBe('Not scanned in yet');
+
+    // Scanned in: owed, and late by its expected date.
+    harness.db.sales[0].workflow_status = 'SCANNED_IN';
+    cf = await at('2026-09-30T12:00:00Z');
+    expect(cf.onTheWay).toHaveLength(0);
+    expect(cf.owed[0].items[0].step).toBeUndefined();
+    expect(cf.owed[0].state).toBe('late');
+    expect(cf.summary.owedTotal).toBeCloseTo(273, 2);
+    expect(cf.summary.onTheWay).toBe(0);
   });
 
   it('drops a paid sale from owed and counts its payout as money in that month', async () => {

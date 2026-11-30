@@ -49,18 +49,18 @@ export default function MoneyMap({ map }) {
   const share = (v) => (total > 0 ? Math.max(0, v) / total : 0);
   const labels = {
     stock: 'In stock',
-    onTheWay: 'Sold, not delivered yet',
+    onTheWay: 'Sold, on the way',
     awaiting: 'Waiting for payout',
     back: 'Paid back to you',
   };
   const notes = {
     stock: `${plural(map.stockUnits || 0, 'unit')} at cost, unsold`,
-    onTheWay: st.onTheWayCount ? `${plural(st.onTheWayCount, 'sale')} shipping out` : 'Nothing shipping',
-    awaiting: st.awaitingCount ? `${plural(st.awaitingCount, 'sale')} delivered, unpaid` : 'Nothing waiting',
+    onTheWay: st.onTheWayCount ? `${plural(st.onTheWayCount, 'sale')} not scanned in yet` : 'Nothing on the way',
+    awaiting: st.awaitingCount ? `${plural(st.awaitingCount, 'sale')} owed to you` : 'Nothing waiting',
     back: 'payouts received',
   };
-  const aria = `Put in ${fmt(map.putIn)}: ${fmt(values.stock)} in stock, ${fmt(values.onTheWay)} sold and not delivered yet, `
-    + `${fmt(values.awaiting)} delivered and waiting for payout, ${fmt(values.back)} paid back`;
+  const aria = `Put in ${fmt(map.putIn)}: ${fmt(values.stock)} in stock, ${fmt(values.onTheWay)} sold and on the way, `
+    + `${fmt(values.awaiting)} waiting for payout, ${fmt(values.back)} paid back`;
 
   if (phone) {
     return (

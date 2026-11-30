@@ -61,12 +61,14 @@ function ItemAccount({ name }) {
   return <span data-store-account title={`${name} (store account)`} className="text-[var(--dp-text-muted)]">{` · ${name}`}</span>;
 }
 
-function OwedRow({ group }) {
+// One payer's unpaid sales. `way`: items not taken in yet (on the way), shown
+// with the step each is at instead of a late / expected payout date.
+function OwedRow({ group, way = false }) {
   const [open, setOpen] = useState(false);
   const isPhone = useMatchMedia('(max-width: 639px)');
-  const pill = STATE_PILL[group.state];
+  const pill = way ? null : STATE_PILL[group.state];
   return (
-    <LateGlow active={group.state === 'late'} className="rounded-xl">
+    <LateGlow active={!way && group.state === 'late'} className="rounded-xl">
       <button
         type="button"
         aria-expanded={open}
@@ -77,13 +79,13 @@ function OwedRow({ group }) {
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-[var(--dp-text-primary)]">{group.name}</span>
           <span className="block text-[11px] text-[var(--dp-text-muted)]">
-            {plural(group.count, 'sale')} · oldest {group.oldestDays}d<span className="hidden sm:inline"> · usually pays in {group.expectedDays}d</span>
+            {plural(group.count, 'sale')} · oldest {group.oldestDays}d{!way && <span className="hidden sm:inline"> · usually pays in {group.expectedDays}d</span>}
           </span>
         </span>
         {/* Phones stack the pill over the amount so the name keeps its width. */}
         <span className="flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
-          <Pill cls={pill.cls}>{pill.label(group)}</Pill>
-          <span className="text-right text-sm font-bold tabular-nums text-[var(--dp-green-text)] sm:w-24">{usd(group.amount)}</span>
+          {pill && <Pill cls={pill.cls}>{pill.label(group)}</Pill>}
+          <span className={`text-right text-sm font-bold tabular-nums sm:w-24 ${way ? 'text-[var(--dp-text-primary)]' : 'text-[var(--dp-green-text)]'}`}>{usd(group.amount)}</span>
         </span>
       </button>
       <Expand open={open}>
@@ -101,10 +103,15 @@ function OwedRow({ group }) {
                   <span className="shrink-0 font-semibold text-[var(--dp-text-primary)]">{usd(item.amount)}</span>
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--dp-text-muted)]">
-                  Sold {dayLabel(item.saleDate)} · Expected{' '}
-                  <span className={item.lateDays > 0 ? 'text-[var(--dp-red-text)]' : ''}>
-                    {dayLabel(item.expectedDate)}{item.lateDays > 0 ? ` (${item.lateDays}d late)` : ''}
-                  </span>
+                  Sold {dayLabel(item.saleDate)} · {way ? (
+                    <span className="text-[var(--dp-text-secondary)]">{item.step}</span>
+                  ) : (
+                    <>Expected{' '}
+                      <span className={item.lateDays > 0 ? 'text-[var(--dp-red-text)]' : ''}>
+                        {dayLabel(item.expectedDate)}{item.lateDays > 0 ? ` (${item.lateDays}d late)` : ''}
+                      </span>
+                    </>
+                  )}
                 </div>
               </li>
             ))}
@@ -115,8 +122,8 @@ function OwedRow({ group }) {
               <tr className="text-[11px] uppercase tracking-wider text-[var(--dp-text-label)]">
                 <th className="text-left font-semibold pb-1">Item</th>
                 <th className="text-right font-semibold pb-1">Sold</th>
-                <th className="text-right font-semibold pb-1">Expected</th>
-                <th className="text-right font-semibold pb-1">Owed</th>
+                <th className="text-right font-semibold pb-1">{way ? 'Status' : 'Expected'}</th>
+                <th className="text-right font-semibold pb-1">{way ? 'Amount' : 'Owed'}</th>
               </tr>
             </thead>
             <tbody>
@@ -132,16 +139,24 @@ function OwedRow({ group }) {
                     </span>
                   </td>
                   <td className="py-1.5 text-right text-[var(--dp-text-muted)]">{dayLabel(item.saleDate)}</td>
-                  <td className={`py-1.5 text-right ${item.lateDays > 0 ? 'text-[var(--dp-red-text)]' : 'text-[var(--dp-text-muted)]'}`}>
-                    {dayLabel(item.expectedDate)}{item.lateDays > 0 ? ` (${item.lateDays}d late)` : ''}
-                  </td>
+                  {way ? (
+                    <td className="py-1.5 text-right text-[var(--dp-text-secondary)] whitespace-nowrap">{item.step}</td>
+                  ) : (
+                    <td className={`py-1.5 text-right ${item.lateDays > 0 ? 'text-[var(--dp-red-text)]' : 'text-[var(--dp-text-muted)]'}`}>
+                      {dayLabel(item.expectedDate)}{item.lateDays > 0 ? ` (${item.lateDays}d late)` : ''}
+                    </td>
+                  )}
                   <td className="py-1.5 text-right font-semibold text-[var(--dp-text-primary)]">{usd(item.amount)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
           )}
-          <p className="mt-1.5 text-[11px] text-[var(--dp-text-label)]">Expected date from {group.expectedBasis === 'default' ? 'a 14-day default (no paid sales from them yet)' : group.expectedBasis}.</p>
+          <p className="mt-1.5 text-[11px] text-[var(--dp-text-label)]">
+            {way
+              ? 'Moves to Owed to you once it is scanned in or accepted.'
+              : `Expected date from ${group.expectedBasis === 'default' ? 'a 14-day default (no paid sales from them yet)' : group.expectedBasis}.`}
+          </p>
         </div>
       </Expand>
     </LateGlow>
@@ -200,6 +215,7 @@ function CashFlow() {
     const d = p[key] - prev[key];
     return d === 0 ? `Same as ${vs}` : `${d > 0 ? '▲' : '▼'} ${dollars(Math.abs(d))} vs ${vs}`;
   };
+  const onTheWay = data.onTheWay ?? [];
   const upcomingBills = data.coverage.filter((b) => b.dueInDays <= 45);
   const gap30 = s.coverageGap;
   const refreshing = isFetching && !isLoading;
@@ -233,7 +249,7 @@ function CashFlow() {
               sub={p ? `${plural(p.paidCount, 'payout')} received` : ' '} change={change('paid')} />
             <Kpi label="Owed to you" icon={Clock} value={usd(s.owedTotal)} number={s.owedTotal} pending={refreshing}
               sub={s.owedCount ? `${plural(s.owedCount, 'sale')} unpaid${s.lateCount ? ` · ${s.lateCount} late` : ''}` : 'Nothing waiting'}
-              change={s.awaitingPayout > 0 ? `${dollars(s.awaitingPayout)} delivered, awaiting payout` : null} />
+              change={s.onTheWay > 0 ? `${dollars(s.onTheWay)} more on the way` : null} />
             <Kpi label="Spent" icon={ArrowUpRight} value={p ? usd(p.spent) : '—'} number={p?.spent ?? 0} pending={periodFetching}
               tone="text-[var(--dp-red-text)]"
               sub={p ? `${dollars(p.purchases)} buys · ${dollars(p.expenses)} expenses` : ' '} change={change('spent')} />
@@ -243,7 +259,7 @@ function CashFlow() {
         <TaxReservePanel />
 
         {/* Owed vs due */}
-        <Panel title="Owed vs due" sub="Who still owes you, next to the card bills coming up and whether payouts land before them.">
+        <Panel title="Owed vs due" sub="Who owes you for items they've taken in, what's still on the way to them, and the card bills coming up.">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="min-w-0">
               <div className="flex items-baseline justify-between px-2 mb-1">
@@ -252,7 +268,18 @@ function CashFlow() {
               </div>
               {data.owed.length
                 ? <Rise className="space-y-0.5">{data.owed.map((g) => <RiseItem key={g.name}><OwedRow group={g} /></RiseItem>)}</Rise>
-                : <Empty>Every sale has been paid.</Empty>}
+                : <Empty>{onTheWay.length ? 'Nothing owed yet. Everything unpaid is still on the way.' : 'Every sale has been paid.'}</Empty>}
+              {onTheWay.length > 0 && (
+                <div className="mt-5">
+                  <div className="flex items-baseline justify-between px-2 mb-1">
+                    <h4 className="text-xs font-semibold text-[var(--dp-text-secondary)]">
+                      On the way <span className="hidden sm:inline font-normal text-[var(--dp-text-label)]">· shipping or not scanned in yet</span>
+                    </h4>
+                    <span className="shrink-0 text-sm font-bold tabular-nums text-[var(--dp-text-primary)]">{usd(s.onTheWay)}</span>
+                  </div>
+                  <Rise className="space-y-0.5">{onTheWay.map((g) => <RiseItem key={g.name}><OwedRow group={g} way /></RiseItem>)}</Rise>
+                </div>
+              )}
             </div>
             <div className="min-w-0">
               <div className="flex items-baseline justify-between px-2 mb-1">
@@ -267,7 +294,7 @@ function CashFlow() {
           <div className={`mt-5 flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm ${gap30 >= 0 ? 'bg-[var(--dp-green-bg)]' : 'bg-[var(--dp-red-bg)]'}`}>
             <Pill cls={gap30 >= 0 ? 'bg-[var(--dp-green-text)] text-[var(--dp-card-bg)]' : 'bg-[var(--dp-red-text)] text-[var(--dp-card-bg)]'}>{gap30 >= 0 ? 'Covered' : 'Short'}</Pill>
             <span className="text-[var(--dp-text-secondary)]">
-              What you're owed {gap30 >= 0 ? 'covers' : 'falls short of'} the next 30 days of card bills by{' '}
+              What you're owed{s.onTheWay > 0 ? <>, plus <b className="tabular-nums text-[var(--dp-text-primary)]">{usd(s.onTheWay)}</b> on the way,</> : ''} {gap30 >= 0 ? 'covers' : 'falls short of'} the next 30 days of card bills by{' '}
               <b className="tabular-nums text-[var(--dp-text-primary)]">{usd(Math.abs(gap30))}</b>
             </span>
           </div>
@@ -311,7 +338,7 @@ function CashFlow() {
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Cash tied up */}
-          <Panel title="Cash tied up" sub="Week by week: unsold stock at cost, sales not delivered yet, and delivered sales waiting for payout. Rising means cash is getting stuck.">
+          <Panel title="Cash tied up" sub="Week by week: unsold stock at cost, sales still on the way, and sales waiting for payout. Rising means cash is getting stuck.">
             <div className="w-full" style={{ height: 220 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={tiedUp} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
@@ -320,7 +347,7 @@ function CashFlow() {
                   <YAxis {...AXIS} tickFormatter={axisMoney} width={56} />
                   <Tooltip {...TOOLTIP} formatter={(v, name) => [usd(v), name]} />
                   <Area dataKey="inventory" name="In stock" stackId="t" type="linear" stroke="var(--yellow)" fill="var(--yellow)" fillOpacity={0.25} isAnimationActive animationDuration={1200} />
-                  <Area dataKey="onTheWay" name="Sold, not delivered yet" stackId="t" type="linear" stroke="var(--dp-neutral-text)" fill="var(--dp-neutral-text)" fillOpacity={0.25} isAnimationActive animationDuration={1200} animationBegin={150} />
+                  <Area dataKey="onTheWay" name="Sold, on the way" stackId="t" type="linear" stroke="var(--dp-neutral-text)" fill="var(--dp-neutral-text)" fillOpacity={0.25} isAnimationActive animationDuration={1200} animationBegin={150} />
                   <Area dataKey="awaitingPayout" name="Waiting for payout" stackId="t" type="linear" stroke="var(--dp-info-text)" fill="var(--dp-info-text)" fillOpacity={0.25} isAnimationActive animationDuration={1200} animationBegin={300} />
                 </AreaChart>
               </ResponsiveContainer>

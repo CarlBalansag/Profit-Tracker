@@ -35,7 +35,7 @@ describe('Cash Flow page', () => {
     expect(tile('Paid to you')).toHaveTextContent('Same as previous 30 days');
     expect(tile('Spent')).toHaveTextContent('$1,450 buys · $150 expenses');
     expect(tile('Spent')).toHaveTextContent('▼ $300 vs previous 30 days');
-    expect(tile('Owed to you')).toHaveTextContent('$200 delivered, awaiting payout');
+    expect(tile('Owed to you')).toHaveTextContent('$96 more on the way');
     expect(screen.queryByText('Tied up now')).toBeNull();
     expect(screen.queryByText('Net this month')).toBeNull();
   });
@@ -116,8 +116,27 @@ describe('Cash Flow page', () => {
     expect(screen.getByText(/Add statement close and due days/)).toBeInTheDocument();
   });
 
-  it('says so when every sale is paid', () => {
+  it('lists sales not taken in yet under On the way, with their step and no late pill', () => {
+    page();
+    expect(screen.getByRole('heading', { name: /On the way/ })).toBeInTheDocument();
+    const row = screen.getByRole('button', { name: /EB Cashout/ });
+    expect(row).toHaveTextContent('$96.00');
+    expect(row).not.toHaveTextContent(/Late|On time|Due soon/);
+    fireEvent.click(row);
+    expect(screen.getByText('Echo Dot')).toBeInTheDocument();
+    expect(screen.getByText('Not scanned in yet')).toBeInTheDocument();
+    expect(screen.getByText(/Moves to Owed to you once it is scanned in/)).toBeInTheDocument();
+    expect(screen.getByText(/What you're owed/, { selector: 'span' })).toHaveTextContent("What you're owed, plus $96.00 on the way, falls short of");
+  });
+
+  it('says nothing is owed yet when everything unpaid is on the way', () => {
     mocks.data = cashFlowFixture({ owed: [], summary: { ...cashFlowFixture().summary, owedTotal: 0, owedCount: 0, lateCount: 0 } });
+    page();
+    expect(screen.getByText('Nothing owed yet. Everything unpaid is still on the way.')).toBeInTheDocument();
+  });
+
+  it('says so when every sale is paid', () => {
+    mocks.data = cashFlowFixture({ owed: [], onTheWay: [], summary: { ...cashFlowFixture().summary, owedTotal: 0, owedCount: 0, lateCount: 0, onTheWay: 0 } });
     page();
     expect(screen.getByText('Every sale has been paid.')).toBeInTheDocument();
     expect(screen.getByText('Nothing waiting')).toBeInTheDocument();
@@ -125,7 +144,7 @@ describe('Cash Flow page', () => {
 
   it('describes the money map for screen readers', () => {
     page();
-    expect(screen.getByRole('img', { name: /Put in \$1,040: \$312 in stock, \$96 sold and not delivered yet, \$200 delivered and waiting for payout, \$400 paid back/ })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /Put in \$1,040: \$312 in stock, \$96 sold and on the way, \$200 waiting for payout, \$400 paid back/ })).toBeInTheDocument();
   });
 });
 
