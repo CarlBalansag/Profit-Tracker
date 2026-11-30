@@ -227,6 +227,9 @@ const updateInventory = z.object({
   status: inventoryStatus,
 }).passthrough();
 
+// More boxes in one shipment: tracking numbers beyond the first.
+const extraTracking = z.array(z.string().max(100)).max(20, 'One sale can have at most 21 boxes').optional();
+
 const createSale = z.object({
   inventory_id: requiredId,
   platform_id: id,
@@ -244,6 +247,7 @@ const createSale = z.object({
   customer_tax_exempt: optionalBoolish,
   exemption_type: optionalString,
   tracking_number: optionalString,
+  extra_tracking_numbers: extraTracking,
 }).passthrough();
 
 // Several items sold together (Record Sale with more than one item).
@@ -267,6 +271,7 @@ const updateSale = z.object({
   customer_tax_exempt: optionalBoolish,
   exemption_type: optionalString,
   tracking_number: optionalString,
+  extra_tracking_numbers: extraTracking,
 }).passthrough();
 
 // Body for the status-workflow action endpoints

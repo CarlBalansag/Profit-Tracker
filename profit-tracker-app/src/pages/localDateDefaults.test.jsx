@@ -41,6 +41,7 @@ describe('date fields default to the local day late in the evening', () => {
   it('Record Sale', () => {
     render(<MemoryRouter><AddSale /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: /Fixture item/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
     expect(document.querySelector('input[name="sale_date"]').value).toBe('2026-11-02');
   });
 

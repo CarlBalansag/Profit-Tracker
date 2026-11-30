@@ -6,7 +6,7 @@ const { createSale, createSaleBatch, updateSale, statusActionBody } = require('.
 const crypto = require('crypto');
 const { publishCalendarFeed } = require('../services/calendarFeed');
 const { requireOwned } = require('../services/ownership');
-const { checkTrackingRateLimit, refreshSharedTracking } = require('../services/tracking');
+const { checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes } = require('../services/tracking');
 const statusTransitions = require('../services/statusTransitions');
 const activityLog = require('../services/activityLog');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
@@ -63,11 +63,24 @@ router.get('/', isAuthenticated, async (req, res, next) => {
 
 // A new sale's workflow and stored fields, from the request body. Shared by
 // POST / (one item) and POST /batch (several items sold together).
+// More boxes: blanks, repeats and the first box's own number left out.
+function cleanExtraTracking(list, main) {
+  const seen = new Set([String(main || '').trim().toUpperCase()]);
+  const out = [];
+  for (const raw of list || []) {
+    const n = String(raw || '').trim();
+    if (!n || seen.has(n.toUpperCase())) continue;
+    seen.add(n.toUpperCase());
+    out.push(n);
+  }
+  return out;
+}
+
 function saleCreateFields(body, platform) {
   const {
     inventory_id, platform_id, buyer_id, quantity, unit_price, commission_fee, sale_shipping,
     sale_shipping_payment_method_id, sale_date, payout_date, status, taxable, sale_tax_collected,
-    customer_tax_exempt, exemption_type, tracking_number,
+    customer_tax_exempt, exemption_type, tracking_number, extra_tracking_numbers,
   } = body;
   const saleQty = parseInt(quantity, 10) || 1;
   // The platform's preset is copied onto the sale now, so changing that
@@ -107,6 +120,7 @@ function saleCreateFields(body, platform) {
       customer_tax_exempt: customer_tax_exempt === true || customer_tax_exempt === 'true',
       exemption_type: exemption_type || null,
       tracking_number: tracking_number || null,
+      extra_tracking_numbers: cleanExtraTracking(extra_tracking_numbers, tracking_number),
     },
   };
 }
@@ -160,12 +174,12 @@ router.post('/', isAuthenticated, validateBody(createSale), async (req, res, nex
 // platform, dates, label card and tracking, tied by one sale_group_id. All
 // or nothing: every item's stock is claimed and every sale created in one
 // transaction, logged as one change so a single Undo removes the whole sale.
-const SALE_SHARED_FIELDS = ['platform_id', 'buyer_id', 'sale_date', 'payout_date', 'sale_shipping_payment_method_id', 'tracking_number', 'taxable', 'customer_tax_exempt', 'exemption_type', 'status'];
+const SALE_SHARED_FIELDS = ['platform_id', 'buyer_id', 'sale_date', 'payout_date', 'sale_shipping_payment_method_id', 'tracking_number', 'extra_tracking_numbers', 'taxable', 'customer_tax_exempt', 'exemption_type', 'status'];
 router.post('/batch', isAuthenticated, validateBody(createSaleBatch), async (req, res, next) => {
   try {
     const { items } = req.body;
     const shared = items[0];
-    const same = (key) => items.every((it) => String(it[key] ?? '') === String(shared[key] ?? ''));
+    const same = (key) => items.every((it) => JSON.stringify(it[key] ?? '') === JSON.stringify(shared[key] ?? ''));
     const mismatch = SALE_SHARED_FIELDS.find((key) => !same(key));
     if (mismatch) {
       return res.status(400).json({ error: 'Every item in one sale must have the same buyer, platform, dates, label card, tracking and tax settings.' });
@@ -214,7 +228,7 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
     const {
       unit_price, quantity, status, commission_fee, platform_id,
       sale_shipping, sale_shipping_payment_method_id, taxable, sale_tax_collected, customer_tax_exempt, exemption_type,
-      sale_date, payout_date, tracking_number,
+      sale_date, payout_date, tracking_number, extra_tracking_numbers,
     } = req.body;
     const existing = await prisma.sales.findUnique({
       where: { id: req.params.id },
@@ -317,6 +331,9 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
         customer_tax_exempt: customer_tax_exempt !== undefined ? (customer_tax_exempt === true || customer_tax_exempt === 'true') : existing.customer_tax_exempt,
         exemption_type: exemption_type !== undefined ? (exemption_type || null) : existing.exemption_type,
         tracking_number: tracking_number !== undefined ? (tracking_number || null) : existing.tracking_number,
+        ...(extra_tracking_numbers !== undefined ? {
+          extra_tracking_numbers: cleanExtraTracking(extra_tracking_numbers, tracking_number !== undefined ? tracking_number : existing.tracking_number),
+        } : {}),
         }
       });
       if (claim.count !== 1) throw requestError(409, 'Sale changed while saving. Reload and retry.');
@@ -542,6 +559,11 @@ router.post('/:id/track', isAuthenticated, async (req, res, next) => {
       return res.status(429).json({ error: 'Too many tracking checks. Please try again later.', retryAfterSeconds: rate.retryAfterSeconds });
     }
 
+    // More boxes: check each one first, so the first box's check below only
+    // marks the sale delivered once every box is.
+    if (existing.extra_tracking_numbers?.length) {
+      await refreshExtraBoxes(prisma, req.user.id, existing);
+    }
     // One carrier request for the package, applied to every purchase and sale
     // of this user sharing the number -- not one request per row.
     const shared = await refreshSharedTracking({

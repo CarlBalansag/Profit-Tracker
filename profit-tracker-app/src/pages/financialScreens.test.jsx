@@ -97,11 +97,12 @@ describe('financial screen regression', () => {
   it('includes purchase fees in Add Sale profit preview', () => {
     render(<MemoryRouter><AddSale /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: /Fixture item/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
     const fill = (name, value) => fireEvent.change(document.querySelector(`input[name="${name}"]`), { target: { value } });
     fill('unit_price', '140');
     fill('commission_fee', '10');
     fill('sale_shipping', '8');
-    expect(screen.getByText('+$22.00')).toBeTruthy();
+    expect(screen.getAllByText('+$22.00').length).toBeGreaterThan(0);
     expect(screen.queryByText('+$24.00')).toBeNull();
   });
 

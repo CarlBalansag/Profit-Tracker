@@ -2042,20 +2042,21 @@ nav[aria-label="Main"] :is(a, button):focus-visible {
   background: color-mix(in srgb, var(--dp-red-text) 10%, transparent);
   border-color: color-mix(in srgb, var(--dp-red-text) 30%, transparent);
 }
-.pt-sale-group { padding: 0; overflow: hidden; transition: border-color .2s; }
-.pt-sale-group.is-open { border-color: color-mix(in srgb, var(--dp-accent) 50%, transparent); }
-.pt-sale-chev { transition: transform 260ms var(--pt-ease-out); }
-.pt-sale-group.is-open .pt-sale-chev { transform: rotate(180deg); }
-.pt-sale-batch {
-  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px;
-  padding: 9px 12px; border-radius: 12px; text-align: left; font-size: 13px;
-  border: 1px solid var(--dp-border); background: rgba(255,255,255,.02);
-  animation: pt-rise 300ms var(--pt-ease-out) backwards;
+/* Record Sale's item list: one stacked row per product. */
+.pt-sale-row {
+  display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left;
+  padding: 12px 14px; border-radius: 14px;
+  border: 1px solid var(--dp-border); background: var(--dp-card-bg, rgba(255,255,255,.02));
+  transition: border-color .15s, background-color .15s;
 }
-.pt-sale-batch:hover, .pt-sale-batch:focus-visible {
-  border-color: var(--dp-accent); background: var(--dp-accent-bg);
+.pt-sale-row:hover, .pt-sale-row:focus-visible { border-color: color-mix(in srgb, var(--dp-accent) 60%, transparent); }
+.pt-sale-row.is-added { border-color: var(--dp-accent); background: var(--dp-accent-bg); }
+.pt-sale-row-add {
+  flex-shrink: 0; width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center;
+  border: 1px solid var(--dp-border); color: var(--dp-accent-text);
 }
-@media (prefers-reduced-motion: reduce) {
-  .pt-sale-batch { animation-name: fadeIn; animation-delay: 0s !important; }
-  .pt-sale-chev { transition: none; }
+.pt-sale-row-add.is-added { background: var(--dp-accent); border-color: var(--dp-accent); color: #fff; }
+.pt-sale-row-tag {
+  font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
+  color: var(--dp-accent-text); background: color-mix(in srgb, var(--dp-accent) 14%, transparent);
 }

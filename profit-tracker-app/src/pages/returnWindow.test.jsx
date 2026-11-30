@@ -150,7 +150,8 @@ describe('Record Sale: days left to return', () => {
     const card = screen.getByRole('button', { name: /Target Lego Set/ });
     expect(within(card).getByText('20 days left to return')).toBeInTheDocument();
     fireEvent.click(card);
-    // The list gives way to the form; the chosen item keeps its badge.
+    fireEvent.click(screen.getByRole('button', { name: 'Open sale' }));
+    // The sale opens; the chosen item keeps its badge.
     expect(screen.getByRole('heading', { name: 'Target Lego Set' })).toBeInTheDocument();
     expect(screen.getAllByText('20 days left to return').length).toBe(1);
   });
