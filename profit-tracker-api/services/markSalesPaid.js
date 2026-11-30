@@ -42,12 +42,24 @@ function needsPayoutBackfill(sale) {
 
 const isPayable = (sale) => statusTransitions.isActionAllowed(sale, 'sale', 'mark_paid') || needsPayoutBackfill(sale);
 
+// Steps a sale can be moved straight to Completed from (the Dashboard
+// pipeline's Completed option): any step of a normal path but Paid itself.
+// Cancelled, returned and disputed sales are not.
+const PATH_STEPS = new Set(Object.values(statusTransitions.SALE_STATUSES_BY_WORKFLOW).flat().filter((s) => s !== 'PAID'));
+// A row from before the status workflow has no workflow_status: its step is
+// what its legacy status stands for (as the pipeline places it).
+const stepOf = (sale) => sale.workflow_status
+  || statusTransitions.legacyWorkflowStatus(sale.status, statusTransitions.resolveSaleWorkflow(sale.workflow_type || sale.platform?.workflow_preset));
+const isCompletable = (sale) => isPayable(sale) || (PATH_STEPS.has(stepOf(sale)) && !sale.paid_at);
+
 // payoutDate: Date. payoutAmount: string|number. payoutAccount/payoutReference: string|null.
 // source: who made the change, for the Activity log ('web' | 'assistant' | 'email').
 // client: the Prisma client to use (the email sync passes its own).
 // Returns { sales, activity }: the updated rows and the one Activity entry
 // that covers the whole deposit (undoing it un-pays every sale it paid).
-async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payoutAccount, payoutReference, source = 'web', client = prisma, extra }) {
+// fromAnyStep: also pay sales on an earlier step of their path (moved straight
+// to Completed); they go to PAID like the rest.
+async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payoutAccount, payoutReference, source = 'web', client = prisma, extra, fromAnyStep = false }) {
   if (!Array.isArray(saleIds) || saleIds.length === 0) throw requestError(400, 'sale_ids must be a non-empty array');
   const uniqueIds = [...new Set(saleIds)];
   const deposit = decimal(payoutAmount);
@@ -56,7 +68,7 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
   return client.$transaction(async (tx) => {
     const sales = await tx.sales.findMany({
       where: { id: { in: uniqueIds } },
-      include: { inventory: true },
+      include: { inventory: true, platform: true },
     });
     const foundIds = new Set(sales.map((s) => s.id));
     const missing = uniqueIds.filter((id) => !foundIds.has(id));
@@ -65,7 +77,7 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
     const foreign = sales.filter((s) => s.inventory.user_id !== userId);
     if (foreign.length) throw requestError(404, `Sale(s) not found or access denied: ${foreign.map((s) => s.id).join(', ')}`);
 
-    const notPayable = sales.filter((s) => !isPayable(s));
+    const notPayable = sales.filter((s) => !(fromAnyStep ? isCompletable(s) : isPayable(s)));
     if (notPayable.length) {
       throw requestError(409, `Sale(s) not eligible for mark_paid in their current status: ${notPayable.map((s) => s.id).join(', ')}`);
     }
@@ -101,7 +113,7 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
         // handoff is recorded but a DIRECT_LOCAL sale stays actionable until the
         // item actually changes hands. A backfill onto a sale already PAID
         // leaves its status (and when it changed) alone.
-        if (sale.workflow_status !== 'AWAITING_HANDOFF' && sale.workflow_status !== 'PAID') {
+        if ((fromAnyStep || sale.workflow_status !== 'AWAITING_HANDOFF') && sale.workflow_status !== 'PAID') {
           data.workflow_status = 'PAID';
           data.workflow_status_changed_at = now;
         }
@@ -113,4 +125,4 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
   });
 }
 
-module.exports = { markSalesPaid, allocateByWeight, needsPayoutBackfill };
+module.exports = { markSalesPaid, allocateByWeight, needsPayoutBackfill, isCompletable };

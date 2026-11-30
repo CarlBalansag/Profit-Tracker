@@ -66,6 +66,18 @@ describe('buildWorkflowPipelines', () => {
     expect(marketplace.stages.reduce((sum, s) => sum + s.count, 0)).toBe(0);
   });
 
+  it('says on each item what its status can be changed to: stock, or the sale’s own cash-out or marketplace path', () => {
+    const noPreset = { ...cashoutPlatform, workflow_preset: null };
+    const { all } = buildWorkflowPipelines([
+      sale({ platform: noPreset, workflow_type: 'STANDARD_MARKETPLACE', workflow_status: 'OUTBOUND' }),
+      sale({ platform: ebay, workflow_type: 'AUTH_MARKETPLACE', workflow_status: 'AWAITING_SHIPMENT', unit_price: 90 }),
+    ], [{ id: 'inv9', product_name: 'Echo Spot', qty_on_hand: 2, qty_purchased: 2, unit_purchase_cost: 35, receiving_status: 'PRE_ORDER' }]);
+    // An older cash-out sale stored with the marketplace default still gets the cash-out steps.
+    expect(stage(all, 'OUTBOUND').items[0]).toMatchObject({ kind: 'cashout', workflow: 'CASHOUT', status: 'OUTBOUND' });
+    expect(stage(all, 'AWAITING_SHIPMENT').items[0]).toMatchObject({ kind: 'marketplace', workflow: 'AUTH_MARKETPLACE', status: 'AWAITING_SHIPMENT', unitPrice: 90 });
+    expect(stage(all, 'PRE_ORDER').items[0]).toMatchObject({ kind: 'stock', status: 'PRE_ORDER', inventoryId: 'inv9' });
+  });
+
   it('places a row from before the status workflow by its legacy status', () => {
     const { cashout, marketplace } = buildWorkflowPipelines([
       sale({ status: 'SOLD', workflow_status: null }),

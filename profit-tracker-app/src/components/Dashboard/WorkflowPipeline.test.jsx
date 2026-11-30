@@ -52,7 +52,11 @@ describe('WorkflowPipeline', () => {
     expect(screen.getByText('PS5 Pro ×2')).toBeInTheDocument();
     expect(screen.getByText('Points4Days')).toBeInTheDocument();
 
+    // Rows no longer open Statuses on a click (they have their own status
+    // dropdown); the link under the list still does.
     fireEvent.click(screen.getByText('Xbox Series X'));
+    expect(onNavigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /More actions on Statuses/ }));
     expect(onNavigate).toHaveBeenCalledWith('/statuses');
 
     fireEvent.click(step);
