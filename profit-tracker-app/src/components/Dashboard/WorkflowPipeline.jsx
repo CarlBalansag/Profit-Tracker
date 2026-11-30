@@ -2,6 +2,7 @@ import React, { useId, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronRight, ArrowRight } from 'lucide-react';
 import CountUp from '../UI/CountUp';
+import PipelineStatusPicker from './PipelineStatusPicker';
 import { useMatchMedia } from '../../hooks/useMatchMedia';
 import { displayLabel } from '../../data/statusWorkflow';
 import { formatWholeMoney } from '../../utils/money';
@@ -97,8 +98,8 @@ const PHONE_GRID_CLASS = 'grid grid-cols-2 gap-2 pb-1';
 /**
  * The dashboard's Status Pipeline as steps (All, Cash-out or Marketplace), from
  * `workflowPipelines`: each step shows how many units sit in it and the money
- * they hold. Click a step to list its most recent items; an item opens the
- * Statuses page, where it can be moved along. Steps slide in, out and along
+ * they hold. Click a step to list its most recent items; each item has a
+ * status dropdown and a check mark to move it to another step. Steps slide in, out and along
  * when the data or the tab changes.
  */
 export default function WorkflowPipeline({ pipeline, pending = false, onNavigate, hideEmpty = false }) {
@@ -230,22 +231,24 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
               <div className="mt-2 divide-y divide-[color:var(--dp-border)]">
                 {open.items.length === 0 && <p className="py-2 text-[12px] text-[var(--dp-text-secondary)]">Nothing in this step.</p>}
                 {open.items.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onNavigate?.('/statuses')}
-                    title="Open Statuses to move this item along"
-                    className="flex w-full items-center gap-3 rounded-md px-1 py-2 text-left text-[13px] hover:bg-[var(--dp-hover-bg)]"
+                  // Name, where and when, value, then the status dropdown and
+                  // its check mark, all on one line. Phones (no room for all
+                  // of it) put the dropdown and check mark, full width, under
+                  // the name and value.
+                  <div
+                    key={`${item.id}:${item.status}`}
+                    className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 rounded-md px-1 py-2 text-[13px] hover:bg-[var(--dp-hover-bg)]"
                   >
-                    <span className="min-w-0 flex-1 truncate text-[var(--dp-text-primary)]">
+                    <span className="min-w-0 flex-1 truncate text-[var(--dp-text-primary)]" title={item.name}>
                       {item.name}{item.quantity > 1 ? ` ×${item.quantity}` : ''}
                     </span>
-                    {item.party && <span className="hidden text-[12px] text-[var(--dp-text-secondary)] sm:inline">{item.party}</span>}
+                    {item.party && <span className="hidden text-[12px] text-[var(--dp-text-secondary)] lg:inline">{item.party}</span>}
                     {sinceLabel(item.since) && (
-                      <span className="hidden w-14 text-right text-[12px] text-[var(--dp-text-label)] md:inline">{sinceLabel(item.since)}</span>
+                      <span className="hidden w-14 text-right text-[12px] text-[var(--dp-text-label)] xl:inline">{sinceLabel(item.since)}</span>
                     )}
-                    <span className="w-20 text-right font-semibold tabular-nums text-[var(--dp-text-primary)]">{dollars(item.value)}</span>
-                  </button>
+                    <span className="shrink-0 text-right font-semibold tabular-nums text-[var(--dp-text-primary)] sm:w-16">{dollars(item.value)}</span>
+                    {item.status && <PipelineStatusPicker item={item} onNavigate={onNavigate} />}
+                  </div>
                 ))}
               </div>
               <button
@@ -253,7 +256,7 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
                 onClick={() => onNavigate?.('/statuses')}
                 className="mt-3 inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--dp-accent)] hover:underline"
               >
-                Move items along on Statuses <ArrowRight size={13} />
+                More actions on Statuses <ArrowRight size={13} />
               </button>
             </div>
           </MotionDiv>

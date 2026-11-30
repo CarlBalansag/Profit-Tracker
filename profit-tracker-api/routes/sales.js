@@ -11,6 +11,8 @@ const activityLog = require('../services/activityLog');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { markPaidBatch } = require('../validation/schemas');
 const { markSalesPaid } = require('../services/markSalesPaid');
+const { saleEconomics } = require('../services/decimalFinance');
+const { z } = require('zod');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const cashoutCommits = require('../services/cashouts/commits');
 
@@ -346,6 +348,32 @@ router.delete('/:id', isAuthenticated, async (req, res, next) => {
     }));
     await publishCalendarFeed(req.user.id);
     res.json({ success: true, activity_id: activity?.id ?? null, ...(cashoutWarning ? { cashout_warning: cashoutWarning } : {}) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/sales/:id/complete - the Dashboard pipeline's "Completed": the
+// sale is paid what it was expected to pay out (its price less fees and
+// shipping) on paid_date, from whatever step of its path it is on. One
+// Activity entry with Undo.
+const completeBody = z.object({ paid_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A paid date (YYYY-MM-DD) is required') }).strict();
+router.post('/:id/complete', isAuthenticated, validateBody(completeBody), async (req, res, next) => {
+  try {
+    const existing = await prisma.sales.findUnique({ where: { id: req.params.id }, include: { inventory: true } });
+    if (!existing || existing.inventory.user_id !== req.user.id) {
+      return res.status(404).json({ error: 'Sale not found or access denied' });
+    }
+    const { revenue } = saleEconomics({}, existing);
+    const { sales: updated, activity } = await markSalesPaid({
+      userId: req.user.id,
+      saleIds: [existing.id],
+      payoutDate: parseLocalDate(req.body.paid_date),
+      payoutAmount: revenue.toFixed(2),
+      fromAnyStep: true,
+    });
+    await publishCalendarFeed(req.user.id);
+    res.json({ ...withActions(exactSale(updated[0])), activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
   }

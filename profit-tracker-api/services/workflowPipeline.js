@@ -1,7 +1,7 @@
 // The Dashboard's Status Pipeline, as steps: for everything ("all"), for
 // Cash-out and for Marketplace, how many units sit in each step right now, the
-// money they hold, and the most recent items in each step. Display only:
-// nothing here writes a record.
+// money they hold, and the most recent items in each step, with what each
+// item's status can be changed to there. Nothing here writes a record.
 //
 // Sold units are worth what the buyer pays for them. The "all" view also starts
 // with the unsold stock (Pre-order, Purchased, Inbound, On Hand), worth what it
@@ -81,6 +81,12 @@ function saleEntry(sale) {
       inventoryId: sale.inventory_id,
       name: sale.inventory?.product_name || 'Item',
       party: sale.platform?.name || 'Direct',
+      // What the item's status can be changed to on the Dashboard: a cash-out
+      // sale gets the cash-out steps even when an older row still carries the
+      // marketplace default as its workflow_type.
+      kind: kindOf(sale),
+      workflow: kindOf(sale) === 'cashout' ? 'CASHOUT' : workflowOf(sale),
+      unitPrice: money(decimal(sale.unit_price || 0)),
       quantity,
       since: sale.workflow_status_changed_at || sale.sale_date || null,
     },
@@ -100,6 +106,7 @@ function stockEntry(inventory) {
       inventoryId: inventory.id,
       name: inventory.product_name || 'Item',
       party: inventory.vendor?.name || null,
+      kind: 'stock',
       quantity,
       since: inventory.receiving_status_changed_at || inventory.purchase_date || null,
     },
@@ -129,7 +136,7 @@ function buildWorkflowPipelines(sales = [], stock = []) {
       if (!stage) continue; // cancelled, returned, disputed: not a step of the path
       stage.count += quantity;
       stage.value = stage.value.plus(value);
-      stage.items.push({ ...item, value: money(value) });
+      stage.items.push({ ...item, status, value: money(value) });
     }
 
     const stages = [...byStage.values()]
