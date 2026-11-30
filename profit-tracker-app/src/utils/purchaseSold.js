@@ -33,6 +33,10 @@ export const statusKey = (status) => {
   return key === 'SHIPPED_IN' ? 'INBOUND' : key;
 };
 
+// A sale's status is its step on Statuses (workflow_status); sales from
+// before that existed fall back to the old status column.
+export const saleShownStatus = (sale = {}) => sale.workflow_status || sale.status || 'SOLD';
+
 // The status a purchase row shows: SOLD once nothing is left, else its own.
 export const purchaseDisplayStatus = (inventory = {}, stored) => (
   purchaseSoldState(inventory)?.soldOut ? 'SOLD' : stored

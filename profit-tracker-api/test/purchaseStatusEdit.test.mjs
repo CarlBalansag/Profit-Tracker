@@ -55,3 +55,37 @@ describe('editing a purchase status moves its arrival status too', () => {
     expect(harness.db.inventory[0].receiving_status).toBe('ON_HAND');
   });
 });
+
+// Transactions and the detail window edit a sale's step on Statuses.
+describe('editing a sale status from Transactions', () => {
+  const sale = () => harness.db.sales[0];
+  const save = (fields) => put('/transaction', { inventory: {}, sales: [{ id: harness.ids.sale, ...fields }] });
+
+  it('moves workflow_status to a step of the sale\'s own workflow, with a fresh stamp', async () => {
+    Object.assign(sale(), { workflow_type: 'CASHOUT', workflow_status: 'OUTBOUND', workflow_status_changed_at: null });
+    expect((await save({ workflow_status: 'waiting_for_payment' })).status).toBe(200);
+    expect(sale()).toMatchObject({ workflow_status: 'WAITING_FOR_PAYMENT', status: 'SOLD' });
+    expect(sale().workflow_status_changed_at).toBeInstanceOf(Date);
+  });
+
+  it('refuses a step from another workflow and changes nothing', async () => {
+    Object.assign(sale(), { workflow_type: 'STANDARD_MARKETPLACE', workflow_status: 'OUTBOUND' });
+    const res = await save({ workflow_status: 'SCANNED_IN' });
+    expect(res.status).toBe(400);
+    expect(sale().workflow_status).toBe('OUTBOUND');
+  });
+
+  it('writes the old column too for Cancelled, and leaves an unchanged step alone', async () => {
+    Object.assign(sale(), { workflow_type: 'STANDARD_MARKETPLACE', workflow_status: 'OUTBOUND', workflow_status_changed_at: null });
+    expect((await save({ workflow_status: 'OUTBOUND', status: 'SOLD' })).status).toBe(200);
+    expect(sale().workflow_status_changed_at).toBeNull();
+    expect((await save({ workflow_status: 'CANCELLED' })).status).toBe(200);
+    expect(sale()).toMatchObject({ workflow_status: 'CANCELLED', status: 'CANCELLED' });
+  });
+
+  it('an old-vocabulary status change moves the step too', async () => {
+    Object.assign(sale(), { workflow_type: 'STANDARD_MARKETPLACE', workflow_status: 'AWAITING_SHIPMENT', status: 'SOLD' });
+    expect((await save({ status: 'SHIPPED_OUT' })).status).toBe(200);
+    expect(sale()).toMatchObject({ status: 'SHIPPED_OUT', workflow_status: 'OUTBOUND' });
+  });
+});

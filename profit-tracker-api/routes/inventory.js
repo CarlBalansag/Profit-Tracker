@@ -366,7 +366,9 @@ router.get('/:id', isAuthenticated, async (req, res, next) => {
 // PUT - save a purchase and its sales (plus optionally one new sale) atomically
 const transactionEditBody = z.object({
   inventory: updateInventory,
-  sales: updateSale.extend({ id: z.string().uuid() }).array().max(500),
+  // workflow_status: the sale's step as Statuses shows it (Transactions and the
+  // detail window edit this one); checked against the sale's own workflow.
+  sales: updateSale.extend({ id: z.string().uuid(), workflow_status: z.string().trim().toUpperCase().optional() }).array().max(500),
   newSale: createSale.omit({ inventory_id: true }).optional(),
 });
 router.put('/:id/transaction', isAuthenticated, validateBody(transactionEditBody), async (req, res, next) => {
