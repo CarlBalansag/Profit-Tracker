@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.63',
+    date: '2026-11-30',
+    notes: "Record Sale has a new layout: pick items from the list on the left and build the sale on the right, with room for several tracking numbers when a sale ships in more than one box. On Cashout > Commitments, each EB purchase not committed yet has Commit to EB and Send tracking to EB boxes, so a purchase you already committed on EB yourself isn't committed again when you add its tracking.",
+  },
+  {
     version: '1.62',
     date: '2026-11-29',
     notes: "Record Sale can now hold several items sold together: enter one total or a price for each, and the fees, label and tax are split between them. Adding tracking or marking one Completed does the whole sale, and Transactions tags the items so you can see just that sale.",

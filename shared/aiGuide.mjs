@@ -18,6 +18,15 @@
 
 export const AI_GUIDE_UPDATES = [
   {
+    version: '1.63',
+    date: '2026-11-30',
+    notes: [
+      'Each cashout commitment (list_cashout_commitments and the commitment in results) now carries two switches the user sets, auto_commit and send_tracking (both true unless the user unticked them in Cashout > Commitments).',
+      'auto_commit false: the user already committed on the cashout\'s website. commit_cashout_purchase refuses it; it is marked committed, with nothing sent, once the user adds the tracking number in the app.',
+      'send_tracking false: its tracking number is never sent. commit_cashout_purchase commits without it (tracking_skipped: true). Don\'t send it with submit_cashout_tracking unless the user asks.',
+    ],
+  },
+  {
     version: '1.60',
     date: '2026-11-29',
     notes: [
