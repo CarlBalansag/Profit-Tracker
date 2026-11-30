@@ -81,7 +81,14 @@ function stackLines(stack, max = 12) {
 const LABEL = { server: 'Server error', client: 'App error', report: 'Issue report' };
 
 // One alert as a Discord message (plain text, no pings).
-function alertText(row, { repeat = false } = {}) {
+function alertText(row, { repeat = false, late = false } = {}) {
+  const text = alertBody(row, { repeat });
+  // Sent by the resend after Discord turned it away the first time.
+  return late ? trimForDiscord(`${text}
+⏱ First seen ${fmt(row.first_seen)}; sent late because Discord was busy.`) : text;
+}
+
+function alertBody(row, { repeat = false } = {}) {
   const fence = (text) => `\`\`\`\n${String(text).replace(/```/g, "'''")}\n\`\`\``;
   const facts = [
     row.page && `page ${row.page}`,
@@ -114,10 +121,55 @@ function trimForDiscord(text) {
   return (cut.split('```').length % 2 === 0 ? `${cut}\n\`\`\`` : cut) + '\n…';
 }
 
-async function postToDiscord(content, { env = process.env, fetchImpl = globalThis.fetch } = {}) {
+// --- Discord rate limits ---
+// A 429 means "too many requests": Discord's JSON says how long to wait, and
+// whether it is the bot's own limit or a global one. A 429 that isn't JSON is
+// Discord's firewall blocking the server's address for a while (common on
+// shared hosts like Render, where other apps share the address).
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function rateLimitInfo(response) {
+  const text = await response.text().catch(() => '');
+  let body = null;
+  try { body = JSON.parse(text); } catch { body = null; }
+  const header = Number(response.headers?.get?.('retry-after'));
+  const seconds = Number(body?.retry_after ?? header);
+  return {
+    waitMs: Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds * 1000) : null,
+    blocked: !body,
+    global: Boolean(body?.global),
+    scope: response.headers?.get?.('x-ratelimit-scope') || null,
+  };
+}
+
+function rateLimitText(info) {
+  const wait = info.waitMs == null ? '' : `, retry after ${Math.ceil(info.waitMs / 1000)}s`;
+  if (info.blocked) return `Discord answered 429: its firewall is blocking this server's address for a while (shared host)${wait}`;
+  if (info.global || info.scope === 'global') return `Discord answered 429: global rate limit${wait}`;
+  if (info.scope === 'shared') return `Discord answered 429: the channel's shared rate limit${wait}`;
+  return `Discord answered 429: the bot's rate limit${wait}`;
+}
+
+// fetch for Discord's API that waits and tries again on a 429, as long as the
+// wait Discord asks for is at most maxWaitMs (so a person's request is never
+// held long). Gives back the last answer that wasn't a 429; throws when it
+// stays rate limited.
+async function discordRequest(url, init, { fetchImpl = globalThis.fetch, maxWaitMs = 5000, attempts = 3, sleepImpl = sleep } = {}) {
+  let info = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    if (response.status !== 429) return response;
+    info = await rateLimitInfo(response);
+    if (attempt === attempts || info.waitMs == null || info.waitMs > maxWaitMs) break;
+    await sleepImpl(info.waitMs + 250);
+  }
+  throw Object.assign(new Error(rateLimitText(info)), { rateLimited: true });
+}
+
+async function postToDiscord(content, { env = process.env, fetchImpl = globalThis.fetch, maxWaitMs = 5000, sleepImpl } = {}) {
   const { token, channel } = config(env);
   if (!token || !channel || typeof fetchImpl !== 'function') return false;
-  const response = await fetchImpl(`${API}/channels/${channel}/messages`, {
+  const response = await discordRequest(`${API}/channels/${channel}/messages`, {
     method: 'POST',
     headers: {
       Authorization: `Bot ${token}`,
@@ -125,8 +177,7 @@ async function postToDiscord(content, { env = process.env, fetchImpl = globalThi
       'User-Agent': 'ProfitTracker (error alerts, 1.0)',
     },
     body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  }, { fetchImpl, maxWaitMs, sleepImpl });
   if (!response.ok) {
     const reason = response.status === 401 ? 'the bot token was rejected'
       : response.status === 403 ? "the bot can't post in DISCORD_ERROR_CHANNEL (give it View Channel and Send Messages)"
@@ -141,7 +192,7 @@ async function postToDiscord(content, { env = process.env, fetchImpl = globalThi
 
 // Saves one error (or report) and tells Discord when it's new, or still
 // happening an hour after the last alert. Resolves to the saved row, or null.
-async function record(input, { now = new Date(), env = process.env, fetchImpl = globalThis.fetch } = {}) {
+async function record(input, { now = new Date(), env = process.env, fetchImpl = globalThis.fetch, sleepImpl } = {}) {
   try {
     const source = ['server', 'client', 'report'].includes(input?.source) ? input.source : 'client';
     const kind = cleanText(input.kind || source, MAX_KIND) || source;
@@ -186,7 +237,8 @@ async function record(input, { now = new Date(), env = process.env, fetchImpl = 
     const due = isNew || now.getTime() - lastAlert >= RENOTIFY_MS;
     if (due) {
       try {
-        const sent = await postToDiscord(alertText(row, { repeat: !isNew }), { env, fetchImpl });
+        // Waits out a short 429; a longer one is left for resendUnsent.
+        const sent = await postToDiscord(alertText(row, { repeat: !isNew }), { env, fetchImpl, sleepImpl });
         if (sent) {
           row = await prisma.errorReport.update({
             where: { fingerprint },
@@ -202,6 +254,36 @@ async function record(input, { now = new Date(), env = process.env, fetchImpl = 
     console.error('[error-reports] could not save an error report:', err?.message || err);
     return null;
   }
+}
+
+// Alerts Discord never took (a 429 or an outage when they happened): sent
+// now, oldest first, from the 5-minute notification run. Only the last day's,
+// and it stops at the first refusal so a rate limit isn't hammered. Each row is
+// claimed before sending so two runs can't post it twice.
+const RESEND_WITHIN_MS = 24 * 60 * 60 * 1000;
+async function resendUnsent({ now = new Date(), env = process.env, fetchImpl = globalThis.fetch, limit = 10, sleepImpl } = {}) {
+  const { token, channel } = config(env);
+  if (!token || !channel) return { sent: 0, waiting: 0 };
+  const rows = await prisma.errorReport.findMany({
+    where: { last_notified_at: null, first_seen: { gte: new Date(now.getTime() - RESEND_WITHIN_MS) } },
+    orderBy: { first_seen: 'asc' },
+    take: limit,
+  });
+  let sent = 0;
+  for (const row of rows) {
+    const claim = await prisma.errorReport.updateMany({ where: { id: row.id, last_notified_at: null }, data: { last_notified_at: now } });
+    if (claim.count !== 1) continue;
+    try {
+      await postToDiscord(alertText(row, { late: true }), { env, fetchImpl, sleepImpl });
+      await prisma.errorReport.update({ where: { id: row.id }, data: { notified_count: row.count } });
+      sent += 1;
+    } catch (err) {
+      await prisma.errorReport.updateMany({ where: { id: row.id, last_notified_at: now }, data: { last_notified_at: null } });
+      console.error('[error-reports] resending an alert failed:', err.message);
+      break;
+    }
+  }
+  return { sent, waiting: rows.length - sent };
 }
 
 // From the central error handler: unexpected (5xx) failures only.
@@ -279,6 +361,9 @@ module.exports = {
   fingerprintOf,
   alertText,
   postToDiscord,
+  discordRequest,
+  rateLimitText,
+  resendUnsent,
   record,
   recordServerError,
   buildRecap,

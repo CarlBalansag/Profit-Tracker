@@ -312,7 +312,12 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`Profit Tracker API server running on port ${PORT}`);
   // Keeps Discord's /recap command registered (only when the bot is set up).
-  discordInteractions.registerCommands()
+  // A rate-limited try (Discord's 429) is tried again later, up to 3 times.
+  const registerSlashCommands = (left) => discordInteractions.registerCommands()
     .then((done) => { if (done) console.log('[discord] slash commands registered'); })
-    .catch((err) => console.error('[discord] could not register slash commands:', err.message));
+    .catch((err) => {
+      console.error('[discord] could not register slash commands:', err.message);
+      if (err.rateLimited && left > 0) setTimeout(() => registerSlashCommands(left - 1), 10 * 60 * 1000).unref();
+    });
+  registerSlashCommands(3);
 });
