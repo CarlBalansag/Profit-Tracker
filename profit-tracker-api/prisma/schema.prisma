@@ -482,6 +482,9 @@ model Sales {
   // Manual/MCP-set carrier override, outbound side of the same convention as
   // Inventory.carrier.
   carrier                         String?
+  // Items sold together in one deal (Record Sale with several items) share
+  // this id. Each item stays its own sale; null for a sale on its own.
+  sale_group_id                   String?
   tracking_info                   Json?
   notes                           String?
   cashout_commitment              CashoutCommitment?
@@ -494,6 +497,7 @@ model Sales {
   @@index([inventory_id])
   @@index([import_refs], type: Gin)
   @@index([sale_shipping_payment_method_id])
+  @@index([sale_group_id])
   @@index([platform_id])
   @@index([sale_date])
   @@index([buyer_id])

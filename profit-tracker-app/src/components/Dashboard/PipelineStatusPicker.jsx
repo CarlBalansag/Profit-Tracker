@@ -56,6 +56,9 @@ function CompleteSaleModal({ item, busy, onConfirm, onClose }) {
           onChange={(e) => setDate(e.target.value)}
           className="mt-1 h-10 w-full rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-bg)] px-2.5 text-base text-[var(--dp-text-primary)] focus:border-[var(--dp-accent)] focus:outline-none sm:text-sm"
         />
+        {item.saleGroupId && (
+          <p className="mt-2 text-xs text-[var(--dp-text-secondary)]">It was sold together with other items, so they are marked completed with it.</p>
+        )}
         <p className="mt-2 text-xs text-[var(--dp-text-label)]">Recorded as paid on this day for what the sale pays out after fees. Undo is in the message that follows.</p>
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="page-btn page-btn-secondary">Cancel</button>
@@ -114,7 +117,8 @@ export default function PipelineStatusPicker({ item, onNavigate }) {
       if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
       setCompleting(false);
       invalidate.all();
-      toastWithUndo(`${what} marked completed — done.`, body.activity_id, invalidate.all);
+      const others = (body.count || 1) - 1;
+      toastWithUndo(`${what}${others > 0 ? ` and ${others} more` : ''} marked completed — done.`, body.activity_id, invalidate.all);
     } catch (err) {
       toast.error(`Could not mark it completed: ${err.message}`);
     } finally {

@@ -14,11 +14,21 @@ const buy = (id, name, over = {}) => ({
   sales_tax: 4, shipping_cost_inbound: 0, fees: 0, gift_card_amount: 0, status: 'PURCHASED', category: null,
   tracking_number: null, order_number: 'R-77', sales: [], ...over,
 });
+function sold(id, group) {
+  return {
+    id, quantity: 1, unit_price: 80, commission_fee: 0, sale_shipping: 0, status: 'SOLD', workflow_status: 'AWAITING_SHIPMENT',
+    sale_date: '2026-11-29T12:00:00.000Z', platform: { name: 'Tradepost' }, platform_id: 'p1', sale_group_id: group,
+  };
+}
 const inventory = [
   buy('a', 'Speaker - Black'),
   buy('b', 'Speaker - White'),
   buy('c', 'Same order, other day', { purchase_date: '2026-11-20T12:00:00.000Z' }),
   buy('d', 'No order number', { order_number: null }),
+  // Sold together in one sale (Record Sale with several items), and one sold on its own.
+  buy('e', 'Echo Spot', { order_number: null, qty_on_hand: 0, sales: [sold('s1', 'g1')] }),
+  buy('f', 'PS5 Pro', { order_number: null, qty_on_hand: 0, sales: [sold('s2', 'g1')] }),
+  buy('g', 'Sold alone', { order_number: null, qty_on_hand: 0, sales: [sold('s3', null)] }),
 ];
 
 vi.mock('../hooks/useApi', () => ({
@@ -51,5 +61,19 @@ describe('same-receipt tag', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Stop showing only receipt R-77' }));
     expect(screen.getAllByText('No order number').length).toBeGreaterThan(0);
+  });
+
+  it('tags items sold together in one sale, and filters to them', () => {
+    render(<MemoryRouter><Transactions /></MemoryRouter>);
+    expect(screen.getAllByText(/of 2 · Sale to Tradepost/).map((el) => el.textContent)).toEqual(
+      expect.arrayContaining(['1 of 2 · Sale to Tradepost', '2 of 2 · Sale to Tradepost']),
+    );
+    fireEvent.click(screen.getAllByRole('button', { name: 'Show the 2 items in this sale to tradepost' })[0]);
+    expect(screen.queryByText('Sold alone')).not.toBeInTheDocument();
+    expect(screen.queryByText('Speaker - White')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Echo Spot').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('PS5 Pro').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop showing only this sale to tradepost' }));
+    expect(screen.getAllByText('Sold alone').length).toBeGreaterThan(0);
   });
 });

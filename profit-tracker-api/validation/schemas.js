@@ -246,6 +246,11 @@ const createSale = z.object({
   tracking_number: optionalString,
 }).passthrough();
 
+// Several items sold together (Record Sale with more than one item).
+const createSaleBatch = z.object({
+  items: z.array(createSale.strip()).min(2, 'A sale with several items needs at least two').max(25, 'One sale can have at most 25 items'),
+}).strict();
+
 const updateSale = z.object({
   platform_id: id,
   buyer_id: id,
@@ -722,6 +727,7 @@ module.exports = {
   createInventoryBatch,
   updateInventory,
   createSale,
+  createSaleBatch,
   updateSale,
   createExpense,
   updateExpense,

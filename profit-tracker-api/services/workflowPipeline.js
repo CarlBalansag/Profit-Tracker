@@ -87,6 +87,8 @@ function saleEntry(sale) {
       kind: kindOf(sale),
       workflow: kindOf(sale) === 'cashout' ? 'CASHOUT' : workflowOf(sale),
       unitPrice: money(decimal(sale.unit_price || 0)),
+      // Sold together with other items (they're paid together).
+      saleGroupId: sale.sale_group_id || null,
       quantity,
       since: sale.workflow_status_changed_at || sale.sale_date || null,
     },
