@@ -1045,8 +1045,9 @@ model NotificationSettings {
 // by all users (deals are the same for everyone). Filled from whichever
 // user's connection syncs that provider. Used to tell a new deal from one
 // already seen; see services/cashouts/dealAlerts.js.
-// Where the Discord deal reader (services/cashouts/discordDeals.js) has read up
-// to in each channel: the newest message ID it handled.
+// Left from the removed Discord deal reader (2026-11-30): where it had read up
+// to in each channel. Nothing uses it any more; kept rather than dropping the
+// table in a migration.
 model DiscordDealCursor {
   channel_id      String   @id
   last_message_id String

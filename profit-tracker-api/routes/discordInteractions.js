@@ -1,4 +1,4 @@
-// Discord slash commands for the deals bot. Discord sends each command here
+// Discord slash commands for the app's bot. Discord sends each command here
 // (the app's "Interactions Endpoint URL" in Discord's developer portal), signed
 // with the app's key, so this route has no session or CSRF check of its own:
 // the signature is its whole auth story, plus an owner check on each command.

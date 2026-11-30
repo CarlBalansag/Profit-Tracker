@@ -1,9 +1,9 @@
 // App errors and "Report an issue" messages: saved to the ErrorReport table and
-// posted to a channel in the owner's Discord server by the deals bot. Discord's
+// posted to a channel in the owner's Discord server by the app's bot. Discord's
 // /recap command (routes/discordInteractions.js) lists them back as a file to
 // paste into a coding assistant.
 //
-//   DISCORD_BOT_TOKEN       the bot's token (shared with the deal reader)
+//   DISCORD_BOT_TOKEN       the bot's token
 //   DISCORD_ERROR_CHANNEL   ID of the channel the alerts go to
 //
 // The same error is one row with a count (its fingerprint: where it happened
