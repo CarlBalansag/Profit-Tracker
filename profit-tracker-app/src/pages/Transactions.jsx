@@ -20,6 +20,7 @@ import ConfirmDialog from '../components/UI/ConfirmDialog';
 import ProductNoteButton from '../components/ProductNoteButton';
 import { detectCarrier } from '../utils/carrier';
 import { orderTransactionRows } from '../utils/transactionRowOrder';
+import { isValidRange, rangeLabel } from '../utils/dateRange';
 import { recordStatusLabel } from '../data/statusWorkflow';
 import { formatMoney, formatDollars, formatSignedDollars } from '../utils/money';
 import { csvText, downloadFile } from '../utils/downloads';
@@ -286,7 +287,12 @@ const Transactions = () => {
   const [filterVendorId, setFilterVendorId] = useState('');
   const [filterPlatformId, setFilterPlatformId] = useState('');
   const [filterPaymentId, setFilterPaymentId] = useState('');
-  const [filterDateRange, setFilterDateRange] = useState(location.state?.dateFilter || '');
+  // A Dashboard custom range ({ from, to } days) comes along as dateRange.
+  const [customRange] = useState(() => (isValidRange(location.state?.dateRange) ? location.state.dateRange : null));
+  const [filterDateRange, setFilterDateRange] = useState(() => {
+    const date = location.state?.dateFilter || '';
+    return date === 'Custom' && !customRange ? '' : date;
+  });
   const [filterTxnType, setFilterTxnType] = useState(''); // '' | 'sale' | 'buy'
   const [dashCardScope] = useState(location.state?.cardScope || '');
   // Unified mode: 'All' | 'Cashout' | 'Marketplace'
@@ -318,6 +324,7 @@ const Transactions = () => {
                     : date === '30 Days' ? 'last 30 days'
                     : date === 'YTD'     ? 'year to date'
                     : date === 'All Time'? 'all time'
+                    : date === 'Custom' && isValidRange(state.dateRange) ? rangeLabel(state.dateRange)
                     : null;
 
     if (parts.length === 0 && !dateLabel) return; // nothing dashboard-specific, skip toast
@@ -663,6 +670,13 @@ const Transactions = () => {
       const rowDate = new Date(row.rawDate || row.date);
       if (rowDate < dashDateFrom) return false;
     }
+    // Custom range: the row's (UTC) day must be inside it, both ends included,
+    // the same days the Dashboard counted.
+    if (filterDateRange === 'Custom' && customRange) {
+      const rowDate = new Date(row.rawDate || row.date);
+      const key = Number.isNaN(rowDate.getTime()) ? '' : rowDate.toISOString().slice(0, 10);
+      if (!key || key < customRange.from || key > customRange.to) return false;
+    }
     if (dashCardScope === 'sold' && !row.isSale) return false;
     if (filterTxnType === 'sale' && !row.isSale) return false;
     if (filterTxnType === 'buy' && row.isSale) return false;
@@ -775,7 +789,7 @@ const Transactions = () => {
           <p className="text-sm text-gray-400">Track and manage your purchases by mode</p>
         </div>
         {(txnMode !== 'All' || filterDateRange || dashCardScope) && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {txnMode !== 'All' && (
               <span className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border ${
                 txnMode === 'Cashout'
@@ -787,8 +801,8 @@ const Transactions = () => {
               </span>
             )}
             {filterDateRange && (
-              <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 text-xs font-medium">
-                <Calendar className="w-3 h-3" /> {filterDateRange}
+              <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 text-xs font-medium whitespace-nowrap">
+                <Calendar className="w-3 h-3" /> {filterDateRange === 'Custom' && customRange ? rangeLabel(customRange) : filterDateRange}
               </span>
             )}
             {dashCardScope === 'sold' && (
@@ -1013,6 +1027,7 @@ const Transactions = () => {
               <option value="7 Days">Last 7 Days</option>
               <option value="30 Days">Last 30 Days</option>
               <option value="YTD">Year to Date</option>
+              {customRange && <option value="Custom">{rangeLabel(customRange)}</option>}
             </select>
             {receiptFilter && (
               <button

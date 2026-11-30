@@ -465,7 +465,17 @@ const dashboardPreferences = z.object({
 
 const analyticsDashboardQuery = z.object({
   mode: z.enum(['All', 'Cashout', 'Marketplace']).optional(),
-  date: z.enum(['All Time', '7 Days', '30 Days', 'YTD']).optional(),
+  date: z.enum(['All Time', '7 Days', '30 Days', 'YTD', 'Custom']).optional(),
+  // Custom: the first and last day to include (UTC days, both inclusive).
+  from: calendarDate.optional(),
+  to: calendarDate.optional(),
+}).superRefine((query, ctx) => {
+  if (query.date !== 'Custom') return;
+  if (!query.from || !query.to) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['from'], message: 'Pick a start and an end date.' });
+  } else if (query.from > query.to) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['to'], message: 'The end date is before the start date.' });
+  }
 });
 
 const productNote = z.object({

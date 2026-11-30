@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
   Clock, Layers, Zap, Store, Calendar, Settings,
-  CreditCard, Info, TrendingUp, ChevronRight, Target, DollarSign, ShoppingBag, Flame
+  CreditCard, Info, TrendingUp, ChevronRight, ChevronDown, Target, DollarSign, ShoppingBag, Flame
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useDashboardSettings } from '../hooks/useDashboardSettings';
@@ -26,6 +26,8 @@ import CountUp from '../components/UI/CountUp';
 import WorkflowPipeline from '../components/Dashboard/WorkflowPipeline';
 import TodoSummary from '../components/Dashboard/TodoSummary';
 import DashboardGoalsCard from '../components/Goals/DashboardGoalsCard';
+import DateRangePicker from '../components/Dashboard/DateRangePicker';
+import { isValidRange, rangeLabel } from '../utils/dateRange';
 import { useMatchMedia } from '../hooks/useMatchMedia';
 
 // Status Pipeline views: every step, stock through paid ("All", the default),
@@ -77,8 +79,12 @@ const MODE_FILTERS = ['All', 'Cashout', 'Marketplace'];
 function readSavedFilters() {
   try {
     const saved = JSON.parse(localStorage.getItem(FILTERS_KEY) || '{}');
+    const range = isValidRange(saved.range) ? { from: saved.range.from, to: saved.range.to } : null;
+    const date = DATE_FILTERS.includes(saved.date) ? saved.date
+      : saved.date === 'Custom' && range ? 'Custom' : null;
     return {
-      date: DATE_FILTERS.includes(saved.date) ? saved.date : null,
+      date,
+      range,
       mode: MODE_FILTERS.includes(saved.mode) ? saved.mode : null,
     };
   } catch { return {}; }
@@ -178,7 +184,22 @@ const Dashboard = () => {
   const [savedFilters] = useState(readSavedFilters);
   const [dateFilter, setDateFilter] = useState(savedFilters.date || settings.defaultDateFilter || '30 Days');
   const [modeFilter, setModeFilter] = useState(savedFilters.mode || 'All');
-  useEffect(() => { writeSavedFilters({ date: dateFilter, mode: modeFilter }); }, [dateFilter, modeFilter]);
+  // The days picked under Custom. Kept when you switch back to a preset, so
+  // Custom reopens on them.
+  const [customRange, setCustomRange] = useState(savedFilters.range || null);
+  const [rangePickerOpen, setRangePickerOpen] = useState(false);
+  const customBtnRef = useRef(null);
+  const glassCustomBtnRef = useRef(null);
+  useEffect(() => { writeSavedFilters({ date: dateFilter, mode: modeFilter, range: customRange }); }, [dateFilter, modeFilter, customRange]);
+  const isCustom = dateFilter === 'Custom' && Boolean(customRange);
+  const periodLabel = isCustom ? rangeLabel(customRange) : dateFilter;
+  // What Transactions needs to show the same days when a card is tapped.
+  const dateNavState = isCustom ? { dateFilter: 'Custom', dateRange: customRange } : { dateFilter };
+  const applyCustomRange = (range) => {
+    setCustomRange(range);
+    setDateFilter('Custom');
+    setRangePickerOpen(false);
+  };
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [trendMode, setTrendMode] = useState('period'); // 'period' | 'cumulative'
@@ -190,7 +211,7 @@ const Dashboard = () => {
   const [topCardsPage, setTopCardsPage] = useState(0); // Top Cards pagination (3 per page, all breakpoints)
   const statsRowRef = useRef(null); // KPI row, driven by the drawn scrollbar below it
 
-  const { data, isLoading, isError, error, refetch, isPlaceholderData } = useDashboard(modeFilter, dateFilter);
+  const { data, isLoading, isError, error, refetch, isPlaceholderData } = useDashboard(modeFilter, dateFilter, customRange);
   // A filter change is loading: the page stays exactly as it is, usable, until
   // the new data arrives; the KPI numbers then count to their new values.
   const refreshing = Boolean(isPlaceholderData);
@@ -304,7 +325,7 @@ const Dashboard = () => {
                 breakdown={def.getBreakdown?.(stats)}
                 description={def.description}
                 uiStyle={preferences.style}
-                onClick={() => navigate('/transactions', { state: { dateFilter, cardScope: modeFilter !== 'All' && base.channel ? 'sold' : def.scope, platformMode: modeFilter !== 'All' ? modeFilter : undefined } })}
+                onClick={() => navigate('/transactions', { state: { ...dateNavState, cardScope: modeFilter !== 'All' && base.channel ? 'sold' : def.scope, platformMode: modeFilter !== 'All' ? modeFilter : undefined } })}
               />
             );
           })}
@@ -390,7 +411,7 @@ const Dashboard = () => {
                   </div>
                   <div className={isGlass ? "flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-white/25" : "flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--dp-text-label)]"}>
                     <span className={isGlass ? "rounded-full border border-white/[0.06] bg-white/[0.03] px-2 py-1" : "rounded-full px-2 py-1 bg-[var(--dp-bg)]"}>{modeFilter}</span>
-                    <span className={isGlass ? "rounded-full border border-white/[0.06] bg-white/[0.03] px-2 py-1" : "rounded-full px-2 py-1 bg-[var(--dp-bg)]"}>{dateFilter}</span>
+                    <span className={isGlass ? "rounded-full border border-white/[0.06] bg-white/[0.03] px-2 py-1" : "rounded-full px-2 py-1 bg-[var(--dp-bg)]"}>{periodLabel}</span>
                   </div>
                 </div>
               </div>
@@ -493,7 +514,7 @@ const Dashboard = () => {
           {recent.length === 0 ? (
             <div className="flex flex-col items-center gap-3 py-6 text-center">
               <p className={isGlass ? "text-white/20 text-sm" : "text-[var(--dp-text-secondary)] text-sm"}>
-                {dateFilter === 'All Time' ? 'No sales recorded yet.' : dateFilter === 'YTD' ? 'No sales so far this year.' : `No sales in the last ${dateFilter.toLowerCase()}.`}
+                {dateFilter === 'All Time' ? 'No sales recorded yet.' : dateFilter === 'YTD' ? 'No sales so far this year.' : isCustom ? `No sales ${customRange.from === customRange.to ? 'on' : 'from'} ${periodLabel}.` : `No sales in the last ${dateFilter.toLowerCase()}.`}
               </p>
               {dateFilter !== 'All Time' && (
                 <button
@@ -629,7 +650,7 @@ const Dashboard = () => {
               <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                 <button
                   type="button"
-                  onClick={() => navigate('/transactions', { state: { dateFilter, cardScope: 'sold', platformMode: modeFilter !== 'All' ? modeFilter : undefined } })}
+                  onClick={() => navigate('/transactions', { state: { ...dateNavState, cardScope: 'sold', platformMode: modeFilter !== 'All' ? modeFilter : undefined } })}
                   className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--dp-text-primary)] hover:underline"
                 >
                   View all sales <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -663,7 +684,7 @@ const Dashboard = () => {
                 subtext={def.getSubtext(stats)}
                 highlight={cardConfig.id === 'profit' || cardConfig.id === 'grossProfit'}
                 large={index === 0}
-                onClick={() => navigate('/transactions', { state: { dateFilter, cardScope: def.scope, platformMode: modeFilter !== 'All' ? modeFilter : undefined } })}
+                onClick={() => navigate('/transactions', { state: { ...dateNavState, cardScope: def.scope, platformMode: modeFilter !== 'All' ? modeFilter : undefined } })}
               />
             );
           })}
@@ -855,7 +876,7 @@ const Dashboard = () => {
           return (
             <button
               key={`${panelIndex}-${metricIndex}-${item.label}`}
-              onClick={() => navigate('/transactions', { state: { dateFilter, platformMode: modeFilter !== 'All' ? modeFilter : undefined } })}
+              onClick={() => navigate('/transactions', { state: { ...dateNavState, platformMode: modeFilter !== 'All' ? modeFilter : undefined } })}
               title={item.title}
               className={`h-full min-h-[130px] rounded-[12px] border p-5 text-left shadow-[0_10px_30px_rgba(0,0,0,0.18)] transition-colors hover:bg-[#1d1f21]/78 ${item.accent ? 'border-[#d8a65a]/14 bg-[#181816]/82' : 'border-white/[0.06] bg-[#181a1c]/72'}`}
             >
@@ -954,18 +975,48 @@ const Dashboard = () => {
               ))}
             </div>
 
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#181a1c]/78 border border-white/[0.05]">
-              <Calendar className="w-3.5 h-3.5 text-white/25 ml-1.5" />
+            <div className={`flex items-center p-1 rounded-xl bg-[#181a1c]/78 border border-white/[0.05] ${isPhone ? 'w-full gap-0.5' : 'gap-1'}`}>
+              {!isPhone && <Calendar className="w-3.5 h-3.5 text-white/25 ml-1.5" />}
               {['7 Days', '30 Days', 'YTD', 'All Time'].map((f) => (
                 <button
                   key={f}
                   onClick={() => setDateFilter(f)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${dateFilter === f ? 'bg-[#d8a65a]/12 text-[#d8a65a] ring-1 ring-[#d8a65a]/25' : 'text-white/30 hover:text-[#e8e2d6] hover:bg-white/[0.04]'}`}
+                  className={`py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-all ${isPhone ? 'flex-1 px-1' : 'px-3'} ${dateFilter === f ? 'bg-[#d8a65a]/12 text-[#d8a65a] ring-1 ring-[#d8a65a]/25' : 'text-white/30 hover:text-[#e8e2d6] hover:bg-white/[0.04]'}`}
                 >
                   {f}
                 </button>
               ))}
+              <button
+                ref={glassCustomBtnRef}
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={rangePickerOpen}
+                onClick={() => setRangePickerOpen(true)}
+                className={`flex items-center justify-center gap-1 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-all ${isPhone ? 'flex-1 px-1' : 'px-3'} ${isCustom ? 'bg-[#d8a65a]/12 text-[#d8a65a] ring-1 ring-[#d8a65a]/25' : 'text-white/30 hover:text-[#e8e2d6] hover:bg-white/[0.04]'}`}
+              >
+                {isCustom && !isPhone ? periodLabel : 'Custom'}
+                {!isPhone && <ChevronDown className="w-3 h-3" aria-hidden="true" />}
+              </button>
             </div>
+            {isPhone && isCustom && (
+              <button
+                type="button"
+                onClick={() => setRangePickerOpen(true)}
+                className="flex items-center gap-1.5 px-1 text-xs font-semibold text-[#e8e2d6]"
+              >
+                <Calendar className="w-3.5 h-3.5 text-white/30" aria-hidden="true" />
+                {periodLabel}
+                <span className="text-[#d8a65a]">Change</span>
+              </button>
+            )}
+            <DateRangePicker
+              open={rangePickerOpen}
+              anchorRef={glassCustomBtnRef}
+              isGlass
+              value={customRange}
+              onApply={applyCustomRange}
+              onClose={() => setRangePickerOpen(false)}
+            />
 
             <button
               aria-label="Dashboard settings"
@@ -1009,6 +1060,19 @@ const Dashboard = () => {
     );
   }
 
+  const settingsButton = (
+    <button
+      type="button"
+      data-tutorial-id="dashboard-settings-btn"
+      onClick={() => setSettingsOpen(true)}
+      aria-label="Dashboard settings"
+      title="Dashboard settings"
+      className="flex items-center justify-center w-9 h-9 rounded-full bg-[var(--dp-card-bg)] text-[var(--dp-text-secondary)] dp-elevated hover:text-[var(--dp-text-primary)] transition-colors"
+    >
+      <Settings className="w-4 h-4" aria-hidden="true" />
+    </button>
+  );
+
   if (isLoading) return <PageLoader variant="dashboard" />;
 
   // A failed refresh keeps the last good numbers on screen (see the bar below);
@@ -1035,7 +1099,8 @@ const Dashboard = () => {
 
       {/* Welcome Header */}
       {/* Phone: title and settings on one row, filters wrap underneath.
-          Wider: title left, filters then settings on the right. */}
+          Wider: title left, filters then settings on the right (settings is
+          part of the filter row there, so it never wraps onto a line alone). */}
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-3 sm:flex sm:flex-wrap sm:items-center sm:justify-between sm:gap-4 animate-in fade-in duration-300">
         <div className="min-w-0">
           <h1 className="text-[22px] font-semibold tracking-[-0.3px] text-[var(--dp-text-primary)] [overflow-wrap:anywhere]">Welcome back, {user?.username || 'User'}</h1>
@@ -1044,16 +1109,7 @@ const Dashboard = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          data-tutorial-id="dashboard-settings-btn"
-          onClick={() => setSettingsOpen(true)}
-          aria-label="Dashboard settings"
-          title="Dashboard settings"
-          className="flex items-center justify-center w-9 h-9 rounded-full bg-[var(--dp-card-bg)] text-[var(--dp-text-secondary)] dp-elevated hover:text-[var(--dp-text-primary)] transition-colors sm:order-last"
-        >
-          <Settings className="w-4 h-4" aria-hidden="true" />
-        </button>
+        {isPhone && settingsButton}
 
         <div className="col-span-2 flex flex-wrap items-center gap-2 sm:ml-auto">
           {/* Mode Filters */}
@@ -1083,22 +1139,63 @@ const Dashboard = () => {
           <div className="hidden h-[14px] w-px bg-[var(--dp-border)] sm:block" />
 
           {/* Date Filters */}
-          <div role="group" aria-label="Date range" className="flex items-center gap-1 rounded-full bg-[var(--dp-card-bg)] p-1 dp-elevated">
-            <Calendar className="w-3.5 h-3.5 text-[var(--dp-text-label)] ml-1.5" aria-hidden="true" />
+          {/* Date filters and (wider screens) settings wrap as one unit. */}
+          <div className={`flex items-center gap-2 ${isPhone ? 'w-full' : ''}`}>
+          {/* Phone: the five buttons share the full row; a picked range is
+              shown on its own line underneath, since it doesn't fit a button. */}
+          <div role="group" aria-label="Date range" className={`flex items-center rounded-full bg-[var(--dp-card-bg)] p-1 dp-elevated ${isPhone ? 'w-full gap-0.5' : 'gap-1'}`}>
+            {!isPhone && <Calendar className="w-3.5 h-3.5 text-[var(--dp-text-label)] ml-1.5" aria-hidden="true" />}
             {['7 Days', '30 Days', 'YTD', 'All Time'].map((f) => (
               <button
                 key={f}
                 type="button"
                 aria-pressed={dateFilter === f}
                 onClick={() => setDateFilter(f)}
-                className={`relative px-[10px] py-1 text-[12px] font-medium rounded-full transition-colors ${dateFilter === f ? 'font-semibold text-[var(--dp-text-primary)]' : 'text-[var(--dp-text-secondary)] hover:text-[var(--dp-text-primary)]'}`}
+                className={`relative py-1 text-[12px] font-medium rounded-full whitespace-nowrap transition-colors ${isPhone ? 'flex-1 px-1' : 'px-[10px]'} ${dateFilter === f ? 'font-semibold text-[var(--dp-text-primary)]' : 'text-[var(--dp-text-secondary)] hover:text-[var(--dp-text-primary)]'}`}
               >
                 {dateFilter === f && <MotionSpan layoutId="dashboard-date-pill" aria-hidden="true" data-filter-pill="" className="absolute inset-0 rounded-full bg-[var(--dp-accent-bg)]" />}
                 <span className="relative">{f}</span>
               </button>
             ))}
+            {/* Custom: opens a calendar; once applied it shows the picked days. */}
+            <button
+              ref={customBtnRef}
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={rangePickerOpen}
+              aria-pressed={isCustom}
+              onClick={() => setRangePickerOpen(true)}
+              className={`relative py-1 text-[12px] font-medium rounded-full whitespace-nowrap transition-colors ${isPhone ? 'flex-1 px-1' : 'px-[10px]'} ${isCustom ? 'font-semibold text-[var(--dp-text-primary)]' : 'text-[var(--dp-text-secondary)] hover:text-[var(--dp-text-primary)]'}`}
+            >
+              {isCustom && <MotionSpan layoutId="dashboard-date-pill" aria-hidden="true" data-filter-pill="" className="absolute inset-0 rounded-full bg-[var(--dp-accent-bg)]" />}
+              <span className="relative flex items-center justify-center gap-1">
+                {isCustom && !isPhone ? periodLabel : 'Custom'}
+                {!isPhone && <ChevronDown className="w-3 h-3" aria-hidden="true" />}
+              </span>
+            </button>
+          </div>
+          {/* Wider screens: settings ends the filter row. */}
+          {!isPhone && settingsButton}
           </div>
           </MotionConfig>
+          {isPhone && isCustom && (
+            <button
+              type="button"
+              onClick={() => setRangePickerOpen(true)}
+              className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-[var(--dp-text-primary)]"
+            >
+              <Calendar className="w-3.5 h-3.5 text-[var(--dp-text-label)]" aria-hidden="true" />
+              {periodLabel}
+              <span className="text-[var(--dp-accent-text)]">Change</span>
+            </button>
+          )}
+          <DateRangePicker
+            open={rangePickerOpen}
+            anchorRef={customBtnRef}
+            value={customRange}
+            onApply={applyCustomRange}
+            onClose={() => setRangePickerOpen(false)}
+          />
         </div>
       </div>
 

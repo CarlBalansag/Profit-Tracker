@@ -206,14 +206,18 @@ export const useDataReset = () => {
 // ─── Dashboard analytics ──────────────────────────────────────────────────────
 // Longer staleTime: this is the heaviest endpoint and data doesn't change mid-session
 // unless the user explicitly adds a transaction (which calls invalidate.dashboard()).
-export const dashboardQuery = (mode, date) => ({
-  queryKey: ['dashboard', mode, date],
-  queryFn: () => fetcher(`/api/analytics/dashboard?mode=${mode}&date=${encodeURIComponent(date)}`),
-  staleTime: 1000 * 60 * 10, // 10 minutes — overrides the global 5-minute default
-});
-export const useDashboard = (mode, date) =>
+// date 'Custom' takes range { from, to } ('YYYY-MM-DD', both days included).
+export const dashboardQuery = (mode, date, range) => {
+  const custom = date === 'Custom' && range;
+  return {
+    queryKey: custom ? ['dashboard', mode, date, range.from, range.to] : ['dashboard', mode, date],
+    queryFn: () => fetcher(`/api/analytics/dashboard?mode=${mode}&date=${encodeURIComponent(date)}${custom ? `&from=${range.from}&to=${range.to}` : ''}`),
+    staleTime: 1000 * 60 * 10, // 10 minutes — overrides the global 5-minute default
+  };
+};
+export const useDashboard = (mode, date, range) =>
   useQuery({
-    ...dashboardQuery(mode, date),
+    ...dashboardQuery(mode, date, range),
     // Switching All/Cashout/Marketplace or the date range keeps the last numbers
     // on screen (as isPlaceholderData) until the new ones arrive, instead of
     // blanking the whole page.
