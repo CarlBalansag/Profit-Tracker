@@ -222,28 +222,55 @@ export function groupStoreLinks(group) {
 // Returns null with no saved cards, and { card: null } when none earns anything.
 export function bestCardForDeal(deal, cards, today = new Date()) {
   if (!Array.isArray(cards) || cards.length === 0) return null;
+  let best = null;
+  for (const card of cards) {
+    const pick = bestStoreForCard(deal, card, today);
+    if (!best || pick.rate > best.rate) best = pick;
+  }
+  if (!(best.rate > 0)) return { card: null, store: null, rate: 0, cashback: null, profit: null };
+  return withCardProfit(deal, best);
+}
+
+// What each chosen card would earn on a deal ("Other Cards"), at the store
+// where that card earns the most, in the order they were chosen. The best card
+// is left out: Best Card already shows it. A card that earns nothing still
+// shows, with the plain profit.
+export function chosenCardsForDeal(deal, cards, chosenIds, today = new Date()) {
+  if (!Array.isArray(cards) || !Array.isArray(chosenIds) || chosenIds.length === 0) return [];
+  const bestId = bestCardForDeal(deal, cards, today)?.card?.id;
+  return chosenIds
+    .map((id) => cards.find((card) => card.id === id))
+    .filter((card) => card && card.id !== bestId)
+    .map((card) => withCardProfit(deal, bestStoreForCard(deal, card, today)));
+}
+
+function dealStoreCandidates(deal) {
   const stores = [];
   for (const link of groupStoreLinks(deal)) {
     if (link.name && !stores.some((name) => storeKey(name) === storeKey(link.name))) stores.push(link.name);
   }
   // A deal with no store links still gets each card's base rate.
-  const candidates = stores.length ? stores : [null];
+  return stores.length ? stores : [null];
+}
 
+function bestStoreForCard(deal, card, today) {
   let best = null;
-  for (const card of cards) {
-    for (const store of candidates) {
-      const rate = effectiveCashbackRate({ payment_method: card, vendor: store ? { name: store } : null }, today);
-      if (!best || rate > best.rate) best = { card, store, rate };
-    }
+  for (const store of dealStoreCandidates(deal)) {
+    const rate = effectiveCashbackRate({ payment_method: card, vendor: store ? { name: store } : null }, today);
+    if (!best || rate > best.rate) best = { card, store, rate };
   }
-  if (!(best.rate > 0)) return { card: null, store: null, rate: 0, cashback: null, profit: null };
+  return best;
+}
 
+function withCardProfit(deal, pick) {
   const retail = Number(deal.retail);
-  const cashback = retail > 0 ? roundCents((retail * best.rate) / 100) : null;
+  const rate = pick.rate > 0 ? pick.rate : 0;
+  const cashback = retail > 0 ? roundCents((retail * rate) / 100) : null;
   const estimate = deal.estimatedProfit === undefined ? estimateDealProfit(deal) : deal.estimatedProfit;
   const profitAmount = estimate && cashback !== null ? roundCents(estimate.amount + cashback) : null;
   return {
-    ...best,
+    ...pick,
+    rate,
     cashback,
     profit: profitAmount === null ? null : { amount: profitAmount, pct: roundCents((profitAmount / retail) * 100) },
   };

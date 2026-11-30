@@ -4,4 +4,4 @@ Shared ledger for agents/developers working on different branches at the same ti
 
 | Branch | Task | Files / folders owned | Status | Started |
 |---|---|---|---|---|
-| feat-deal-other-cards | Cashout deals: Cards multi-select + Other Cards under Best Card | profit-tracker-app/src/pages/Cashout.jsx, Cashout.test.jsx, src/utils/cashoutDeals.js (+test) | In progress | 2026-11-30 |
+| feat-deal-other-cards | Cashout deals: Cards multi-select + Other Cards under Best Card | profit-tracker-app/src/pages/Cashout.jsx (+test), src/components/Cashout/CardPicker.jsx, src/utils/cashoutDeals.js (+test) | Ready for batch push | 2026-11-30 |
