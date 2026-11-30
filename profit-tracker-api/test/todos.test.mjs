@@ -169,6 +169,22 @@ describe('sale items', () => {
     ]);
   });
 
+  it('items sold together in one sale get one to-do, not one each', async () => {
+    const first = addSale({ workflow_status_changed_at: day(-4), sale_date: day(-4), sale_group_id: 'g1', unit_price: 100 });
+    addSale({ workflow_status_changed_at: day(-4), sale_date: day(-4), sale_group_id: 'g1', unit_price: 50, quantity: 2 });
+    addSale({ workflow_status_changed_at: day(-4), sale_date: day(-4), sale_group_id: 'g1', unit_price: 25 });
+    // Sold on its own the same day: still its own to-do.
+    addSale({ workflow_status_changed_at: day(-4), sale_date: day(-4) });
+    const { body } = await list();
+    const ships = byType(body.items, 'ship');
+    expect(ships).toHaveLength(2);
+    const whole = ships.find((entry) => entry.key === `ship:${first.id}`);
+    expect(whole.detail).toMatch(/^QA Multi-unit Sneaker \+ 2 more · sold on /);
+    expect(whole.amount).toBe(225);
+    // Add tracking goes on every item of the sale, so it stays a button.
+    expect(whole.record.allowed_actions.map((a) => a.action)).toEqual(['add_outbound_tracking']);
+  });
+
   it('reads the legacy status when the workflow status is empty', async () => {
     addSale({ workflow_status: null, status: 'SOLD', workflow_status_changed_at: null, sale_date: day(-5) });
     const { body } = await list();

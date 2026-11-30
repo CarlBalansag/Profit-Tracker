@@ -414,10 +414,47 @@ function emailItems(review, accounts, extra = {}) {
   return out;
 }
 
+// Items sold together in one sale (Record Sale with several items) need the
+// same thing done once, not once per item: their to-dos of the same kind
+// become one, "Echo Dot + 18 more", with the amounts added up. Only Add
+// tracking stays as a button on it (it goes on every item of the sale); the
+// rest open the sale.
+function mergeSaleGroups(items) {
+  const out = [];
+  const byKey = new Map();
+  for (const it of items) {
+    const { _saleGroup: group, _lead: lead, _name: name, ...clean } = it;
+    if (!group) { out.push(clean); continue; }
+    const key = `${clean.type}|${group}`;
+    const held = byKey.get(key);
+    if (!held) {
+      const entry = { item: clean, lead, name, count: 1 };
+      byKey.set(key, entry);
+      out.push(entry);
+      continue;
+    }
+    held.count += 1;
+    if (clean.amount != null) held.item.amount = Math.round(((held.item.amount || 0) + clean.amount) * 100) / 100;
+    if (clean.due_date && (!held.item.due_date || clean.due_date < held.item.due_date)) held.item.due_date = clean.due_date;
+  }
+  return out.map((entry) => {
+    if (!entry.item) return entry;
+    const { item: merged, count, lead, name } = entry;
+    if (count === 1) return merged;
+    const whole = { ...merged, detail: merged.detail.replace(lead, `${name} + ${count - 1} more`), lot: null };
+    const tracking = merged.record?.allowed_actions?.filter((a) => a.action === 'add_outbound_tracking') || [];
+    whole.record = tracking.length ? { ...merged.record, allowed_actions: tracking } : null;
+    if (!whole.record) delete whole.record;
+    return whole;
+  });
+}
+
 function saleItems(sales, today) {
   const items = [];
   for (const sale of sales) {
     if (sale.voided_at || sale.cancelled_at) continue;
+    const startAt = items.length;
+    try {
     const status = saleStatus(sale);
     const cashout = isCashoutSale(sale);
     const group = cashout ? 'cashout' : 'sales';
@@ -548,8 +585,14 @@ function saleItems(sales, today) {
         link,
       }));
     }
+    } finally {
+      // This sale's to-dos carry its sale group, to be merged below.
+      if (sale.sale_group_id) {
+        for (const it of items.slice(startAt)) Object.assign(it, { _saleGroup: sale.sale_group_id, _lead: `${sale.quantity > 1 ? `${sale.quantity}× ` : ''}${productOf(sale)}`, _name: productOf(sale) });
+      }
+    }
   }
-  return items;
+  return mergeSaleGroups(items);
 }
 
 function purchaseItems(inventories, today) {
