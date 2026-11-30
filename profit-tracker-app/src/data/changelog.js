@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.64',
+    date: '2026-11-30',
+    notes: "Transactions now shows the same statuses as Statuses, marks purchases with none left as Sold (or \"2 of 6 sold\"), and a sale of several items reads as one sale on Statuses, Shipping, To-Do and Cash Flow. Also new: a Custom date range on the Dashboard, a Report an issue page, a Cards picker and price sorting on Cashout deals, and the store account on Statuses' Outbound cards.",
+  },
+  {
     version: '1.63',
     date: '2026-11-30',
     notes: "Record Sale has a new layout: pick items from the list on the left and build the sale on the right, with room for several tracking numbers when a sale ships in more than one box. On Cashout > Commitments, each EB purchase not committed yet has Commit to EB and Send tracking to EB boxes, so a purchase you already committed on EB yourself isn't committed again when you add its tracking.",

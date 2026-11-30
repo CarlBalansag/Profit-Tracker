@@ -18,6 +18,13 @@
 
 export const AI_GUIDE_UPDATES = [
   {
+    version: '1.64',
+    date: '2026-11-30',
+    notes: [
+      'get_todos now lists a sale of several items (one Record Sale) once per to-do instead of once per item: the detail names the first item "+ N more", amount is the total for the whole sale, and the only action offered is adding its tracking, which covers every item.',
+    ],
+  },
+  {
     version: '1.63',
     date: '2026-11-30',
     notes: [
@@ -152,7 +159,7 @@ LOGGING A CASHOUT PURCHASE
 
 TOOLS -- READ ONLY
 - get_ai_guide: this guide, or only what changed since you last read it.
-- get_todos: the user's To-Do list -- what needs them now (unshipped sales, late payouts, cash-out tracking, card bills, unlisted stock, their reminders), by urgency, plus money owed by each payer and what got done this week. A to-do clears on its own once its record is fixed; to act on one, change the record with the usual tools after the user confirms. Snoozing and dismissing happen only in the app. Email automation never adds, cancels or pays money on its own: to-dos from email ask to add an order as a purchase or a receipt as an expense, or to mark sales paid from a cash-out check. Point the user to the To-Do page for those, or, if they ask you to, do the same with the usual tools after they confirm. Good for "what should I do today?".
+- get_todos: the user's To-Do list -- what needs them now (unshipped sales, late payouts, cash-out tracking, card bills, unlisted stock, their reminders), by urgency, plus money owed by each payer and what got done this week. Several items sold together as one sale show as one to-do ("Item + 2 more", the whole sale's amount). A to-do clears on its own once its record is fixed; to act on one, change the record with the usual tools after the user confirms. Snoozing and dismissing happen only in the app. Email automation never adds, cancels or pays money on its own: to-dos from email ask to add an order as a purchase or a receipt as an expense, or to mark sales paid from a cash-out check. Point the user to the To-Do page for those, or, if they ask you to, do the same with the usual tools after they confirm. Good for "what should I do today?".
 - list_sales: sales by date range, platform (buyer) or payout_status, with net, fees, cost and payout fields.
 - list_inventory: purchases, paged; filter by receiving status, availability, or return window closing soon.
 - list_expenses: manual expenses, with notes and external_id.
