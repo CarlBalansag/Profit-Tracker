@@ -25,5 +25,6 @@ export function pageList({ hasCashoutAccess = false, scheduleC = false } = {}) {
     { label: 'Data Setup', to: '/settings', state: { tab: 'datasetup' }, group: 'Account', words: 'vendors marketplaces cards accounts' },
     { label: 'Activity', to: '/activity', group: 'Account', words: 'log history undo' },
     { label: 'Guide', to: '/guide', group: 'Account', words: 'help how to' },
+    { label: 'Report an issue', to: '/report-issue', group: 'Account', words: 'bug problem feedback broken error help contact' },
   ];
 }

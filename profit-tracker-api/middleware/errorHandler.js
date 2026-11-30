@@ -9,7 +9,9 @@ function publicErrorMessage(err, isProd) {
   return isProd ? 'Internal Server Error' : (err?.message || 'Internal Server Error');
 }
 
-const createErrorHandler = ({ isProd, monitoring }) =>
+// reportError (services/errorReports.recordServerError) saves 5xx failures and
+// posts them to Discord; it never throws and isn't waited on.
+const createErrorHandler = ({ isProd, monitoring, reportError }) =>
   // eslint-disable-next-line no-unused-vars
   (err, req, res, next) => {
     console.error(err);
@@ -20,6 +22,7 @@ const createErrorHandler = ({ isProd, monitoring }) =>
         userId: req.user?.id,
       },
     });
+    if ((err?.status || 500) >= 500) reportError?.(err, req);
     res.status(err?.status || 500).json({ error: publicErrorMessage(err, isProd) });
   };
 

@@ -91,6 +91,7 @@ const PAGES = {
   '/activity': { code: Pages.Activity.preload, data: () => [] },
   '/automation': { code: Pages.Automation.preload, data: () => [] },
   '/guide': { code: Pages.Guide.preload, data: () => [] },
+  '/report-issue': { code: Pages.ReportIssue.preload, data: () => [] },
 };
 
 // Data fetched in the last 30 s isn't fetched again by a prefetch (pages

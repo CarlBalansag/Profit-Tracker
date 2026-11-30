@@ -3,7 +3,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, ShoppingCart, ArrowLeftRight, Boxes,
   ReceiptText, FileText, ChartLine, Wallet, CreditCard as CreditCardIcon,
-  Settings, History, ChevronDown, PanelLeftClose, PanelLeft, Database, LogOut, Search, Plus, DollarSign, RefreshCw, X, BadgeDollarSign, BadgePercent, BookOpen, Target, CalendarDays, Truck, Sparkles, ClipboardList, BanknoteArrowDown, Landmark, HandCoins, ListChecks, Zap
+  Settings, History, ChevronDown, PanelLeftClose, PanelLeft, Database, LogOut, Search, Plus, DollarSign, RefreshCw, X, BadgeDollarSign, BadgePercent, BookOpen, Target, CalendarDays, Truck, Sparkles, ClipboardList, BanknoteArrowDown, Landmark, HandCoins, ListChecks, Zap, MessageSquareWarning
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
@@ -145,6 +145,7 @@ const Sidebar = ({ isOpen, setIsOpen, isCollapsed: collapsedPref, setIsCollapsed
             <div className="my-2 h-px w-7 bg-white/[0.07]" />
 
             <GlassNavItem icon={BookOpen} label="Guide" to="/guide" />
+            <GlassNavItem icon={MessageSquareWarning} label="Report an issue" to="/report-issue" />
             <GlassNavButton icon={Settings} label="Settings" onClick={() => navigate('/settings')} />
           </div>
         </aside>
@@ -296,6 +297,10 @@ const Sidebar = ({ isOpen, setIsOpen, isCollapsed: collapsedPref, setIsCollapsed
             <NavItem icon={FileText} label="Invoices" to="/invoices" isCollapsed={isCollapsed} />
             <NavItem icon={BadgePercent} label="Tax Exempt" to="/tax-exempt" isCollapsed={isCollapsed} tutorialId="sidebar-tax-exempt" />
             {SCHEDULE_C_ENABLED && <NavItem icon={Landmark} label="Schedule C" to="/schedule-c" isCollapsed={isCollapsed} />}
+          </SidebarSection>
+
+          <SidebarSection title="Help" isCollapsed={isCollapsed} foldable={false}>
+            <NavItem icon={MessageSquareWarning} label="Report an issue" to="/report-issue" isCollapsed={isCollapsed} />
           </SidebarSection>
         </nav>
 

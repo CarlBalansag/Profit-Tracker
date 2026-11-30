@@ -3127,6 +3127,7 @@ router.post('/', async (req, res) => {
     });
   } catch (err) {
     console.error('[mcp] request failed:', err);
+    require('../services/errorReports').recordServerError(err, req);
     if (!res.headersSent) {
       res.status(500).json({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null });
     }

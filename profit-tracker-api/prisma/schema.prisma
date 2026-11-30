@@ -1539,3 +1539,26 @@ model EmailStoreCandidate {
   @@unique([user_id, domain])
   @@index([requested_at])
 }
+
+// One row per distinct problem: an app error (grouped by fingerprint, with a
+// count) or one "Report an issue" message from a person. Read by Discord's
+// /recap command (services/errorReports.js). Never holds request bodies.
+model ErrorReport {
+  id               String    @id @default(uuid())
+  fingerprint      String    @unique
+  source           String // server | client | report
+  kind             String // e.g. "500 POST /api/sales/:id", "crash", "unhandled", "network"
+  message          String
+  detail           String? // trimmed stack trace, or the person's recent errors
+  page             String?
+  app_version      String?
+  user_id          String?
+  user_agent       String?
+  count            Int       @default(1)
+  first_seen       DateTime  @default(now())
+  last_seen        DateTime  @default(now())
+  last_notified_at DateTime?
+  notified_count   Int       @default(0)
+
+  @@index([last_seen])
+}

@@ -11,8 +11,9 @@ import Shell from './components/Layout/Shell';
 import {
   Dashboard, AddTransaction, Inventory, Expenses, Receipts, Invoices, Transactions, Analytics,
   CashFlow, CreditCard, Settings, AddSale, TaxExempt, Guide, Login, Goals, Calendar, Cashout,
-  Shipping, Statuses, ScheduleC, Landing, Activity, Automation, Todos,
+  Shipping, Statuses, ScheduleC, Landing, Activity, Automation, Todos, ReportIssue,
 } from './pages/lazyPages';
+import { notePage } from './utils/errorReporter';
 import { AuthProvider } from './context/AuthContext';
 import { TutorialProvider } from './context/TutorialContext';
 import ProtectedRoute from './components/Auth/ProtectedRoute';
@@ -81,6 +82,8 @@ function AppPages() {
   const location = useLocation();
   const reduceMotion = useReducedMotion();
   const shift = reduceMotion ? 0 : 1;
+  // "Report an issue" names the page the person was on before it.
+  useEffect(() => { notePage(location.pathname); }, [location.pathname]);
 
   // Once the first page is up and the browser is idle, load every other
   // page's code, then (a little later, so the first page's own data goes
@@ -130,6 +133,7 @@ function AppPages() {
           <Route path="/todos" element={<Todos />} />
           <Route path="/tax-exempt" element={<TaxExempt />} />
           <Route path="/guide" element={<Guide />} />
+          <Route path="/report-issue" element={<ReportIssue />} />
           <Route path="/goals" element={<Goals />} />
           <Route path="/calendar" element={<Calendar />} />
           <Route path="/cashout" element={<Cashout />} />

@@ -4,6 +4,7 @@ import { EXPENSES_PAGE_KEY, RECEIPTS_PAGE_KEY, useOptionalQueryClient } from './
 import { toast } from 'sonner';
 import { offerPendingCommit, offerTrackingSend, offerCommitLower } from '../utils/pendingCashoutCommit';
 import { localToday } from '../utils/returnWindow';
+import { reportClientError } from '../utils/errorReporter';
 
 // Leave VITE_API_URL empty in production when Netlify redirects proxy /api and /auth (see netlify.toml).
 // Set it locally to the API dev server, e.g. http://localhost:3000.
@@ -15,8 +16,12 @@ export const apiFetch = (path, options = {}) => {
     'X-Requested-With': 'XMLHttpRequest',
     ...options.headers,
   };
+  const method = (options.method || 'GET').toUpperCase();
+  const isSave = method !== 'GET' && method !== 'HEAD';
   return fetch(`${API}${path}`, { credentials: 'include', ...options, headers }).then(response => {
     if (response.status === 401 && path.startsWith('/api/')) window.dispatchEvent(new Event('auth-expired'));
+    // A save the server failed (it reports its own 500s; the API skips those).
+    if (isSave && response.status >= 500) reportClientError({ kind: 'save-failed', message: `Server answered ${response.status}`, status: response.status, method, path });
     if (response.ok && TRACKING_WRITE.test(path) && (options.method === 'PUT' || options.method === 'POST')) {
       offerCashoutCommitIfPending(response);
     }
@@ -27,6 +32,13 @@ export const apiFetch = (path, options = {}) => {
       offerCommitLowerIfCommitted(response);
     }
     return response;
+  }, (error) => {
+    // A save that never reached the server. Being offline is the phone's
+    // connection, not a bug.
+    if (isSave && error?.name !== 'AbortError' && navigator.onLine !== false) {
+      reportClientError({ kind: 'network', message: `${error?.name || 'Error'}: ${error?.message || 'request failed'}`, method, path });
+    }
+    throw error;
   });
 };
 
