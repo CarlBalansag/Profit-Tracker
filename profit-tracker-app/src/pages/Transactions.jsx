@@ -22,6 +22,7 @@ import { detectCarrier } from '../utils/carrier';
 import { orderTransactionRows } from '../utils/transactionRowOrder';
 import { isValidRange, rangeLabel } from '../utils/dateRange';
 import { recordStatusLabel } from '../data/statusWorkflow';
+import { purchaseDisplayStatus, partlySoldText } from '../utils/purchaseSold';
 import { formatMoney, formatDollars, formatSignedDollars } from '../utils/money';
 import { csvText, downloadFile } from '../utils/downloads';
 import LoadError from '../components/UI/LoadError';
@@ -64,6 +65,17 @@ function StatusBadge({ status }) {
     <span className={`px-2 py-0.5 rounded text-[11px] font-bold tracking-wider border uppercase ${cls}`}>
       {recordStatusLabel(status)}
     </span>
+  );
+}
+
+// A row's status as shown: a purchase with none left reads Sold, and a partly
+// sold one adds "2 of 6 sold" (see utils/purchaseSold.js).
+function RowStatus({ row }) {
+  return (
+    <>
+      <StatusBadge status={row.displayStatus || row.status} />
+      {row.soldText && <span className="text-[11px] text-gray-500 whitespace-nowrap">{row.soldText}</span>}
+    </>
   );
 }
 
@@ -531,6 +543,9 @@ const Transactions = () => {
         payment: inv.payment_method?.name || '',
         paymentMethodId: inv.payment_method_id || '',
         status: inv.status || 'PURCHASED',
+        // Shown instead of the stored status: Sold once none are left.
+        displayStatus: purchaseDisplayStatus(inv, inv.status || 'PURCHASED'),
+        soldText: partlySoldText(inv),
         tax: Number(inv.sales_tax) || 0,
         shipping: Number(inv.shipping_cost_inbound) || 0,
         category: inv.category || null,
@@ -662,7 +677,7 @@ const Transactions = () => {
       if (!row.product.toLowerCase().includes(q) && !row.vendor.toLowerCase().includes(q) && !row.platform.toLowerCase().includes(q))
         return false;
     }
-    if (filterStatus && row.status?.toUpperCase() !== filterStatus.toUpperCase()) return false;
+    if (filterStatus && (row.displayStatus || row.status)?.toUpperCase() !== filterStatus.toUpperCase()) return false;
     if (filterVendorId && row.vendorId !== filterVendorId) return false;
     if (filterPlatformId && row.platformId !== filterPlatformId) return false;
     if (filterPaymentId && row.paymentMethodId !== filterPaymentId) return false;
@@ -721,7 +736,7 @@ const Transactions = () => {
       Cashback: amount(row.cashback),
       Profit: amount(row.profit),
       'Payment Method': row.payment || '',
-      Status: recordStatusLabel(row.status),
+      Status: recordStatusLabel(row.displayStatus || row.status),
       // A sale's own number, never the one its purchase arrived under.
       'Tracking Number': (row.isSale ? row.saleTracking : row.tracking_number) || '',
     }));
@@ -1136,7 +1151,7 @@ const Transactions = () => {
               {row.date && <span>{row.date}</span>}
               {row.vendor && <span>{row.vendor}</span>}
               {row.platform && <span className="text-gray-400">{row.platform}</span>}
-              <StatusBadge status={row.status} />
+              <RowStatus row={row} />
               <ReceiptTag receipt={row.receipt} onPick={pickReceipt} />
             </div>
 
@@ -1462,7 +1477,7 @@ const Transactions = () => {
                               options={(row.isSale ? SALE_STATUSES : STATUSES).map(s => ({ id: s, name: recordStatusLabel(s) }))}
                               placeholder=""
                             />
-                          ) : <StatusBadge status={row.status} />}
+                          ) : <span className="flex flex-wrap items-center gap-x-2 gap-y-1"><RowStatus row={row} /></span>}
                         </td>
                       );
                       case 'retail': return (
