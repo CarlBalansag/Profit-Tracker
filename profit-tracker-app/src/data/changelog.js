@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.60',
+    date: '2026-11-29',
+    notes: "A fresh look for the Dashboard, sidebar, Goals, Log a buy and Record Sale, with goals you set yourself, like a card's welcome bonus. Cash-outs take fewer steps and new LA deals show up within a minute, and email now asks on your To-Do before it adds or pays money, with a simpler Email automation page where you can still undo things you've checked.",
+  },
+  {
     version: '1.59',
     date: '2026-11-29',
     notes: "Items shipped straight to a cash-out are no longer marked On Hand when they're delivered. Their cash-out sale moves to Delivered to Provider instead, and ones marked wrong in the last 30 days are fixed on the next email check.",

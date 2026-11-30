@@ -18,6 +18,15 @@
 
 export const AI_GUIDE_UPDATES = [
   {
+    version: '1.60',
+    date: '2026-11-29',
+    notes: [
+      'Cash-out sales have fewer steps: AWAITING_SHIPMENT -> OUTBOUND -> DELIVERED_TO_PROVIDER -> SCANNED_IN -> WAITING_FOR_PAYMENT -> PAID. WAITING_FOR_SCAN_IN and ACCEPTED are gone. A cash-out receipt moves a sale to WAITING_FOR_PAYMENT; it is PAID only when the money arrives, often weeks later.',
+      'Email automation never adds, cancels or pays money on its own. Those now show in get_todos as questions: add an order as a purchase, add a receipt as an expense, or mark sales paid from a cash-out check. Point the user to the To-Do page, or do the same with the usual tools if they ask and confirm.',
+      'New LA deals can show up within about a minute when the user has set up LA\'s Discord deal posts; until the next daily check those have no store links. Points4Days deals still wait for the daily check.',
+    ],
+  },
+  {
     version: '1.56',
     date: '2026-11-25',
     notes: [
