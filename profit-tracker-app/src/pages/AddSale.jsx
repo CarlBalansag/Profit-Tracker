@@ -295,7 +295,7 @@ const AddSale = () => {
                   type="button"
                   onClick={() => removeLine(line.key)}
                   aria-label={`Take ${line.name} off this sale`}
-                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 text-gray-400 hover:text-white hover:bg-white/5 pointer-coarse:h-11 pointer-coarse:w-11"
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 text-gray-400 hover:text-white hover:bg-white/5 pointer-coarse:h-11 pointer-coarse:w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 >
                   <X className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -395,7 +395,7 @@ const AddSale = () => {
                   type="button"
                   onClick={() => setBoxes(boxes.filter((_, j) => j !== i))}
                   aria-label={`Remove box ${i + 1}`}
-                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 text-gray-400 hover:text-white hover:bg-white/5 pointer-coarse:h-11 pointer-coarse:w-11"
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 text-gray-400 hover:text-white hover:bg-white/5 pointer-coarse:h-11 pointer-coarse:w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 >
                   <X className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -509,7 +509,7 @@ const AddSale = () => {
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto lg:overflow-hidden max-md:scroll-pb-24">
-    <div className="pt-form w-full max-w-7xl mx-auto px-4 pt-6 sm:px-6 lg:h-full lg:flex lg:flex-col">
+    <div className="pt-form w-full max-w-[1800px] mx-auto px-4 pt-6 sm:px-6 lg:px-8 lg:h-full lg:flex lg:flex-col">
 
       <div className="mb-5 lg:shrink-0">
         <h1 className="text-2xl font-bold text-white">Record Sale</h1>
@@ -538,9 +538,12 @@ const AddSale = () => {
           />
         </div>
       ) : isWide ? (
-        <div className="flex-1 min-h-0 grid grid-cols-[minmax(300px,380px)_minmax(0,1fr)] gap-6">
-          <section aria-label="Items in stock" className="min-h-0 overflow-y-auto pr-1 pb-6">{list}</section>
-          <section aria-label="This sale" className="min-h-0 overflow-y-auto pb-0">
+        // The list takes about two fifths of the width and the sale the rest.
+        // Each scrolls on its own, with room between the list's scrollbar
+        // and the sale.
+        <div className="flex-1 min-h-0 grid grid-cols-[minmax(320px,2fr)_minmax(0,3fr)] gap-8 xl:gap-10">
+          <section aria-label="Items in stock" className="min-h-0 overflow-y-auto pr-4 pb-6">{list}</section>
+          <section aria-label="This sale" className="min-h-0 overflow-y-auto pr-4 pb-0">
             {lines.length > 0 && (
               <p className="mb-3 text-sm text-gray-400 tabular-nums">
                 This sale: <span className="text-white font-semibold">{lines.length}</span> {lines.length === 1 ? 'item' : 'items'},{' '}
