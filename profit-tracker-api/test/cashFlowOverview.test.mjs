@@ -66,6 +66,19 @@ describe('GET /api/analytics/cashflow', () => {
     expect(cf.summary.lateCount).toBe(1);
   });
 
+  it('items sold together in one sale are one owed row and one sale', async () => {
+    const [sale] = harness.db.sales;
+    sale.sale_group_id = 'g1';
+    harness.db.sales.push({ ...sale, id: '99999999-9999-4999-8999-0000000000a1', quantity: 1, unit_price: 50, commission_fee: 0, sale_shipping: 0 });
+    const cf = await at('2026-09-30T12:00:00Z');
+    expect(cf.owed).toHaveLength(1);
+    expect(cf.owed[0].count).toBe(1);
+    expect(cf.owed[0].items).toHaveLength(1);
+    expect(cf.owed[0].items[0]).toMatchObject({ product: 'QA Multi-unit Sneaker + 1 more', itemCount: 2 });
+    expect(cf.owed[0].items[0].amount).toBeCloseTo(323, 2);
+    expect(cf.owed[0].amount).toBeCloseTo(323, 2);
+  });
+
   it('drops a paid sale from owed and counts its payout as money in that month', async () => {
     Object.assign(harness.db.sales[0], { paid_at: new Date('2026-09-12T12:00:00Z'), workflow_status: 'PAID' });
     const cf = await at('2026-09-30T12:00:00Z');

@@ -141,7 +141,7 @@ function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving, inP
   return (
     <tr className={ROW_CLASS}>
       <td className={CELL_FIRST}>
-        <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-60">{row.product}</p>
+        <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60">{row.product}</p>
         <p className="text-xs text-gray-500">{row.counterpart}</p>
       </td>
       <td className={CELL_MID}>
@@ -251,7 +251,11 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
   const url = carrierTrackingUrl(chip?.label, first.trackingNumber);
   const combinedQty = items.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
   const sameProduct = items.every(r => r.product === first.product);
-  const label = sameProduct ? first.product : `${items.length} items`;
+  // Items of one sale (or sold to the same place) say where they went.
+  const samePlace = items.every(r => r.counterpart === first.counterpart);
+  const label = sameProduct ? first.product : `${items.length} items${first.sale && samePlace && first.counterpart !== '—' ? ` to ${first.counterpart}` : ''}`;
+  const names = [...new Set(items.map(r => r.product))];
+  const contents = names.length > 1 ? `${names.slice(0, 2).join(', ')}${names.length > 2 ? ` + ${names.length - 2} more` : ''}` : null;
   const anyChecking = items.some(r => checkingIds.has(r.id));
 
   return (
@@ -269,8 +273,9 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
               <ChevronRight className={`w-3.5 h-3.5 text-gray-500 transition-transform ${expanded ? 'rotate-90' : ''}`} />
             </button>
             <div>
-              <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-60">{label}</p>
-              <p className="text-xs text-gray-500">{items.length} entries{combinedQty ? ` · ${combinedQty} units combined` : ''}</p>
+              <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60">{label}</p>
+              {contents && <p className="text-xs text-gray-400 md:truncate md:max-w-40 2xl:max-w-60">{contents}</p>}
+              <p className="text-xs text-gray-500">{sameProduct ? `${items.length} entries` : `${items.length} items`}{combinedQty ? ` · ${combinedQty} units` : ''}</p>
             </div>
           </div>
         </td>
@@ -340,7 +345,7 @@ function UntrackedRow({ row, onSave, saving }) {
   return (
     <tr className={ROW_CLASS}>
       <td className={CELL_FIRST}>
-        <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-60">{row.product}</p>
+        <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60">{row.product}</p>
         <p className="text-xs text-gray-500">{row.counterpart}</p>
       </td>
       <td className={CELL_MID}>

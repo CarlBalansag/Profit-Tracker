@@ -202,10 +202,25 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
     }
     const g = owedGroups.get(key);
     g.amount = g.amount.plus(amount);
-    g.count += 1;
     g.oldestDays = Math.max(g.oldestDays, waitingDays);
     g.maxLateDays = Math.max(g.maxLateDays, lateDays);
+    // Items sold together in one sale are one sale here: one row, its
+    // amounts added up, named "first item + N more".
+    const together = sale.sale_group_id && g.items.find((i) => i.saleGroupId === sale.sale_group_id);
+    if (together) {
+      together.amount = money(decimal(together.amount).plus(amount));
+      together.itemCount += 1;
+      together.product = `${together.firstProduct} + ${together.itemCount - 1} more`;
+      if (status === 'partial') together.payoutStatus = 'partial';
+      if (lateDays > together.lateDays) Object.assign(together, { lateDays, state, expectedDate: isoDay(expected) });
+      expectedPayouts.push({ date: expected < today ? today : expected, amount });
+      return;
+    }
+    g.count += 1;
     g.items.push({
+      saleGroupId: sale.sale_group_id || null,
+      itemCount: 1,
+      firstProduct: sale.inventory?.product_name || 'Untitled item',
       id: sale.id,
       product: sale.inventory?.product_name || 'Untitled item',
       // The store account it was bought on (name only), or null.
@@ -236,7 +251,7 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
         expectedBasis: g.basis,
         shortPaidPct: p && p.count ? Math.round((p.short / p.count) * 100) : null,
         state,
-        items: g.items.sort((a, b) => b.waitingDays - a.waitingDays),
+        items: g.items.sort((a, b) => b.waitingDays - a.waitingDays).map(({ firstProduct: _f, saleGroupId: _g, ...rest }) => rest),
       };
     })
     .sort((a, b) => stateRank[b.state] - stateRank[a.state] || b.oldestDays - a.oldestDays);

@@ -93,7 +93,7 @@ export default function ExtraBoxes({ sale }) {
       <button
         type="button"
         onClick={(e) => { e.stopPropagation(); start(); }}
-        className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-[var(--dp-accent-text)] hover:underline"
+        className="mt-1.5 flex w-fit items-center gap-1 text-xs font-medium text-[var(--dp-accent-text)] hover:underline"
       >
         <Plus className="w-3 h-3" aria-hidden="true" /> Add another box
       </button>

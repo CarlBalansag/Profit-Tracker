@@ -11,6 +11,9 @@ import MoreActionsMenu from '../components/UI/MoreActionsMenu';
 import QuickStatusSelect from '../components/UI/QuickStatusSelect';
 import { detectCarrier } from '../utils/carrier';
 import ExtraBoxes from '../components/Sales/ExtraBoxes';
+import { saleEconomics } from '../../../shared/finance.mjs';
+import { localToday } from '../utils/returnWindow';
+import { inputCls } from '../utils/formHelpers';
 import LoadError from '../components/UI/LoadError';
 import {
   INVENTORY_RECEIVING_STATUSES,
@@ -477,13 +480,95 @@ function RecordCard({ record, quickStatus = false, inPackage = false }) {
 // and useRecordActions already invalidates the inventory/sales/dashboard caches,
 // so the other members pick up the same tracking_info on the refetch. Firing one
 // request per member would be the same carrier answer bought several times over.
+// Several sales in one package, waiting to be paid: pay them all from one
+// payout instead of opening each one. The amount starts at what they were
+// expected to pay out together, and is shared out between them by that.
+function GroupMarkPaid({ records }) {
+  const payable = records.filter((record) => record.__kind === 'sale'
+    && (record.allowed_actions || []).some((entry) => entry.action === 'mark_paid'));
+  const expected = payable.reduce((sum, sale) => sum + (Number(saleEconomics({}, sale).revenue) || 0), 0);
+  const [open, setOpen] = useState(false);
+  const [date, setDate] = useState(localToday());
+  const [amount, setAmount] = useState('');
+  const [saving, setSaving] = useState(false);
+  const invalidate = useInvalidate();
+  if (payable.length < 2) return null;
+
+  const save = async () => {
+    if (saving || !date || !(Number(amount) >= 0) || amount === '') return;
+    setSaving(true);
+    try {
+      const response = await apiFetch('/api/sales/mark-paid-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sale_ids: payable.map((sale) => sale.id), payout_date: date, payout_amount: Number(amount).toFixed(2) }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || `Request failed (${response.status})`);
+      }
+      invalidate.inventory();
+      invalidate.sales();
+      invalidate.dashboard();
+      toast.success(`${payable.length} items marked paid. Undo it from Activity.`);
+      setOpen(false);
+    } catch (err) {
+      toast.error(`Couldn't mark them paid: ${err.message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => { setAmount(expected > 0 ? expected.toFixed(2) : ''); setOpen(true); }}
+        className="page-btn page-btn-secondary page-btn-sm pt-press"
+      >
+        Mark all {payable.length} paid…
+      </button>
+    );
+  }
+  return (
+    <div className="rounded-lg border border-white/10 p-2.5 space-y-2">
+      <p className="text-xs text-gray-400">Paid together from one payout.</p>
+      <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2">
+        <label className="block text-xs text-gray-400">
+          Paid on
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={`${inputCls()} mt-1`} />
+        </label>
+        <label className="block text-xs text-gray-400">
+          Amount received
+          <input type="number" inputMode="decimal" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} className={`${inputCls()} mt-1 tabular-nums`} />
+        </label>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        <button type="button" onClick={save} disabled={saving || !date || amount === ''} className="page-btn page-btn-primary page-btn-sm pt-press">
+          <Check className="w-3.5 h-3.5" aria-hidden="true" /> Mark {payable.length} paid
+        </button>
+        <button type="button" onClick={() => setOpen(false)} disabled={saving} className="page-btn page-btn-secondary page-btn-sm pt-press">Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 function GroupedRecordCard({ records, quickStatus = false }) {
   const [expanded, setExpanded] = useState(false);
   const first = records[0];
   const chip = detectCarrier(first.tracking_number);
   const combinedUnits = records.reduce((sum, record) => sum + unitCountOf(record), 0);
-  const productNames = new Set(records.map(productNameOf));
-  const title = productNames.size === 1 ? productNameOf(first) : `${records.length} items`;
+  const productNames = [...new Set(records.map(productNameOf))];
+  // Items of one sale (or sales to the same place) say where they went.
+  const places = new Set(records.map((record) => (record.__kind === 'sale' ? (record.platform?.name || record.buyer?.name || '') : null)));
+  const place = places.size === 1 ? [...places][0] : null;
+  const title = productNames.length === 1
+    ? productNameOf(first)
+    : `${records.length} items${place ? ` sold to ${place}` : ''}`;
+  // A few of the names, so a mixed package says what's in it before opening.
+  const contents = productNames.length > 1
+    ? `${productNames.slice(0, 2).join(', ')}${productNames.length > 2 ? ` + ${productNames.length - 2} more` : ''}`
+    : null;
   // An exception inside a collapsed group would otherwise be invisible until the
   // group is opened, so the header carries the same accent and tag a single card
   // would -- it is the reason to open it. The first member's tag wins ("Exception"
@@ -526,8 +611,9 @@ function GroupedRecordCard({ records, quickStatus = false }) {
         />
         <div className="min-w-0">
           <p className="text-sm font-medium text-gray-100 truncate">{title}</p>
+          {contents && <p className="text-xs text-gray-400 truncate">{contents}</p>}
           <p className="text-[11px] text-gray-500">
-            {`${records.length} records · ${units(combinedUnits)} combined`}
+            {productNames.length === 1 ? `${records.length} entries · ${units(combinedUnits)}` : units(combinedUnits)}
           </p>
         </div>
       </button>
@@ -545,6 +631,8 @@ function GroupedRecordCard({ records, quickStatus = false }) {
         {/* Items of one sale shipped in more than one box: the rest, once
             for the package rather than on every item under it. */}
         {first.__kind === 'sale' && <ExtraBoxes sale={first} />}
+
+        <GroupMarkPaid records={records} />
 
         {descriptor && (
           <button

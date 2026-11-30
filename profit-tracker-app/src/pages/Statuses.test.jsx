@@ -1089,7 +1089,7 @@ describe('Statuses board', () => {
 
       const node = group('Incoming', TN);
       expect(within(node).getByText('Widget')).toBeTruthy();                 // same product throughout
-      expect(within(node).getByText('3 records · 9 units combined')).toBeTruthy();
+      expect(within(node).getByText('3 entries · 9 units')).toBeTruthy();
       expect(within(node).getByText(TN)).toBeTruthy();
       expect(within(node).getByText('UPS')).toBeTruthy();                    // carrier from utils/carrier
       // Exactly one tracking action for the whole package.
@@ -1111,6 +1111,29 @@ describe('Statuses board', () => {
       expect(within(group('Incoming', TN)).queryByText('Widget')).toBeNull();
     });
 
+    it('a sale of several items says where it went and what is in it, and pays them all from one payout', async () => {
+      const PAY = act('mark_paid', 'Mark Paid', { requiresForm: true });
+      setData({
+        sales: [
+          saleRecord({ id: 'sale1', tracking_number: TN, quantity: 1, unit_price: 100, commission_fee: 10, inventory: { product_name: 'Echo Dot' }, allowed_actions: [PAY] }),
+          saleRecord({ id: 'sale2', tracking_number: TN, quantity: 2, unit_price: 50, inventory: { product_name: 'PS5 Pro' }, allowed_actions: [PAY] }),
+          saleRecord({ id: 'sale3', tracking_number: TN, quantity: 1, unit_price: 20, inventory: { product_name: 'Switch 2' }, allowed_actions: [PAY] }),
+        ],
+      });
+      renderPage();
+      const card = group('Outbound', TN);
+      expect(within(card).getByText('3 items sold to Market')).toBeTruthy();
+      expect(within(card).getByText('Echo Dot, PS5 Pro + 1 more')).toBeTruthy();
+      expect(within(card).getByText('4 units')).toBeTruthy();
+      fireEvent.click(within(card).getByRole('button', { name: 'Mark all 3 paid…' }));
+      // Starts at what they were expected to pay out together.
+      expect(within(card).getByLabelText('Amount received').value).toBe('210.00');
+      fireEvent.click(within(card).getByRole('button', { name: /Mark 3 paid/ }));
+      await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/sales/mark-paid-batch', expect.anything()));
+      const body = JSON.parse(mocks.apiFetch.mock.calls.find(([url]) => url === '/api/sales/mark-paid-batch')[1].body);
+      expect(body).toMatchObject({ sale_ids: ['sale1', 'sale2', 'sale3'], payout_amount: '210.00' });
+    });
+
     it('groups sales sharing a tracking number in Outbound', () => {
       setData({
         sales: [
@@ -1121,7 +1144,7 @@ describe('Statuses board', () => {
       renderPage();
 
       expect(groups('Outbound')).toEqual([TN]);
-      expect(within(group('Outbound', TN)).getByText('2 records · 3 units combined')).toBeTruthy();
+      expect(within(group('Outbound', TN)).getByText('2 entries · 3 units')).toBeTruthy();
     });
 
     // Two records that merely both lack a number are not the same package.
