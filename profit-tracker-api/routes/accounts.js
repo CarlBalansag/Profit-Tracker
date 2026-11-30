@@ -1,4 +1,5 @@
 const express = require('express');
+const { recordServerError } = require('../services/errorReports');
 const router = express.Router();
 const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
@@ -61,6 +62,7 @@ router.get('/', isAuthenticated, async (req, res, next) => {
     res.json(accounts.map(exactAccount));
   } catch (error) {
     console.error('Error fetching accounts:', error);
+    recordServerError(error, req);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
@@ -89,6 +91,7 @@ router.put('/:id', isAuthenticated, validateBody(updateAccount), async (req, res
     res.json({ ...account, activity_id: activity?.id ?? null });
   } catch (error) {
     console.error('Error updating account:', error);
+    recordServerError(error, req);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
@@ -108,6 +111,7 @@ router.delete('/:id', isAuthenticated, async (req, res, next) => {
     res.status(204).send();
   } catch (error) {
     console.error('Error deleting account:', error);
+    recordServerError(error, req);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });

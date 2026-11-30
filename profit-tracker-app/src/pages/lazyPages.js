@@ -34,6 +34,7 @@ export const Todos = lazyWithPreload(() => import('./Todos'));
 export const AddSale = lazyWithPreload(() => import('./AddSale'));
 export const TaxExempt = lazyWithPreload(() => import('./TaxExempt'));
 export const Guide = lazyWithPreload(() => import('./Guide'));
+export const ReportIssue = lazyWithPreload(() => import('./ReportIssue'));
 export const Login = lazyWithPreload(() => import('./Login'));
 export const Landing = lazyWithPreload(() => import('./Landing'));
 export const Goals = lazyWithPreload(() => import('./Goals'));

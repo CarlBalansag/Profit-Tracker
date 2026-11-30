@@ -73,6 +73,12 @@ app.use(cors({
   origin: FRONTEND_URL,
   credentials: true
 }));
+// Discord slash commands (/recap). Signed by Discord, so mounted ahead of the
+// JSON parser (the signature covers the raw body), the CSRF check and the
+// session guard; routes/discordInteractions.js checks the signature and owner.
+const discordInteractions = require('./routes/discordInteractions');
+app.use('/discord/interactions', discordInteractions.createDiscordInteractions());
+
 // A 5 MiB receipt expands to roughly 6.7 MiB when sent as base64 JSON.
 app.use('/auth/firebase', firebaseAuth.preflight, express.json({ limit: '16kb' }));
 app.use(express.json({ limit: '7mb' }));
@@ -253,6 +259,7 @@ app.use('/api/todos', require('./routes/todos'));
 app.use('/api/reminders', require('./routes/reminders'));
 app.use('/api/push', require('./routes/push'));
 app.use('/api/email', require('./routes/email'));
+app.use('/api/error-reports', require('./routes/errorReports'));
 
 // Health Check
 app.get('/health', (req, res) => {
@@ -293,11 +300,19 @@ app.patch('/auth/me', async (req, res) => {
 });
 
 // Central error handler: 4xx messages reach the person, 500s stay hidden in production
-app.use(require('./middleware/errorHandler').createErrorHandler({ isProd, monitoring }));
+app.use(require('./middleware/errorHandler').createErrorHandler({
+  isProd,
+  monitoring,
+  reportError: (err, req) => { require('./services/errorReports').recordServerError(err, req); },
+}));
 
 // Default Port
 const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, () => {
   console.log(`Profit Tracker API server running on port ${PORT}`);
+  // Keeps Discord's /recap command registered (only when the bot is set up).
+  discordInteractions.registerCommands()
+    .then((done) => { if (done) console.log('[discord] slash commands registered'); })
+    .catch((err) => console.error('[discord] could not register slash commands:', err.message));
 });
