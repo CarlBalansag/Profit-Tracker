@@ -6,6 +6,7 @@ const { validateBody } = require('../middleware/validate');
 const { createInventory, createInventoryBatch, updateInventory, updateSale, createSale, statusActionBody } = require('../validation/schemas');
 const { publishCalendarFeed } = require('../services/calendarFeed');
 const { requireOwned, requireStoreAccount, resolveStoreAccountUpdate } = require('../services/ownership');
+const { saleTaxFields } = require('../services/saleTax');
 const { withReceiptLink } = require('../services/privateReceipts');
 const { checkTrackingRateLimit, refreshSharedTracking } = require('../services/tracking');
 const statusTransitions = require('../services/statusTransitions');
@@ -281,10 +282,8 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
                 workflow_type: saleWorkflow,
                 workflow_status: statusTransitions.legacyWorkflowStatus('SOLD', saleWorkflow),
                 workflow_status_changed_at: statusChangedAt,
-                taxable: taxable !== undefined ? (taxable === true || taxable === 'true') : true,
+                ...saleTaxFields(salePlatform, { taxable, customer_tax_exempt, exemption_type }),
                 sale_tax_collected: parseFloat(sale_tax_collected) || 0,
-                customer_tax_exempt: customer_tax_exempt === true || customer_tax_exempt === 'true',
-                exemption_type: exemption_type || null,
             }
         });
         await tx.inventory.update({

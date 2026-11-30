@@ -31,6 +31,7 @@ const multiplierFor = (card, dollarRate, storeRate) => {
 const programOf = (card) => card?.rewards_label || 'points';
 import { MAX_RECEIPT_BYTES, RECEIPT_ACCEPT, saveInventoryWithReceipt, saveInventoryBatchWithReceipt, validateReceiptFile } from '../hooks/receiptUpload';
 import { lineSubtotal, splitReceipt } from '../utils/receiptSplit';
+import { taxBoxesFor } from '../utils/saleTax';
 
 const CATEGORIES = ['Electronics', 'Apparel', 'Home', 'Grocery', 'Auto', 'Sports', 'Other'];
 const newLineKey = () => `line-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1304,7 +1305,11 @@ const AddTransaction = () => {
                 label="Sold through"
                 tabs={[{ id: 'cashout', label: 'Cashout' }, { id: 'marketplace', label: 'Marketplace' }]}
                 value={formData.sale_tab}
-                onChange={(id) => setFormData(p => ({ ...p, sale_tab: id }))}
+                onChange={(id) => setFormData(p => ({
+                  ...p,
+                  sale_tab: id,
+                  ...taxBoxesFor(platforms.find(pl => pl.id === (id === 'cashout' ? p.cashout_platform_id : p.marketplace_platform_id))),
+                }))}
               />
 
               <div className="space-y-4 pt-1">
@@ -1314,7 +1319,9 @@ const AddTransaction = () => {
                     value={formData.sale_tab === 'cashout' ? formData.cashout_platform_id : formData.marketplace_platform_id}
                     onChange={e => {
                       const key = formData.sale_tab === 'cashout' ? 'cashout_platform_id' : 'marketplace_platform_id';
-                      setFormData(p => ({ ...p, [key]: e.target.value }));
+                      const id = e.target.value;
+                      // A Tax Exempt group ticks the tax boxes; the user can still change them.
+                      setFormData(p => ({ ...p, [key]: id, ...taxBoxesFor(platforms.find(pl => pl.id === id)) }));
                     }}
                     className={`${inputCls()} appearance-none`}
                   >

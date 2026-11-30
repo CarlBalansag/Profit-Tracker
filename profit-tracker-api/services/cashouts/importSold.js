@@ -18,6 +18,7 @@
 // types in the preview; left blank it is saved as $0 and the purchase is
 // noted "Cost needed" so it's easy to find and fix.
 const prisma = require('../../prisma');
+const { saleTaxFields } = require('../saleTax');
 const statusTransitions = require('../statusTransitions');
 const { requireOwned } = require('../ownership');
 
@@ -586,6 +587,7 @@ async function commit(userId, { source, platformId, vendorId, paymentMethodId, g
           delivered_at: dateAtNoon(g.date),
           paid_at: g.paid ? dateAtNoon(g.date) : null,
           paid_amount: g.paid ? Math.round((g.unitPrice * g.qty - g.fee) * 100) / 100 : null,
+          ...saleTaxFields(platform),
           tracking_number: g.tracking[0] || null,
           notes,
           import_refs: g.refs,

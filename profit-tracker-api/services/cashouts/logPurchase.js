@@ -10,6 +10,7 @@ const commitsService = require('./commits');
 const pendingCommit = require('./pendingCommit');
 const { getAdapter } = require('./registry');
 const activityLog = require('../activityLog');
+const { saleTaxFields } = require('../saleTax');
 
 const parseLocalDate = (str) => {
   if (!str) return null;
@@ -277,6 +278,7 @@ async function logPurchase(userId, {
         sale_date: parseLocalDate(saleDate || purchaseDate) || new Date(),
         status: saleLegacyStatus,
         ...saleWorkflowData,
+        ...saleTaxFields(salePlatform),
         tracking_number: primaryTracking,
       },
     });
