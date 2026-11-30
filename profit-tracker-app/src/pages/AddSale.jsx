@@ -46,6 +46,8 @@ const AddSale = () => {
   const focusFirstInvalid = useFirstInvalidFocus();
   // Phones keep Confirm in a bar at the bottom; wider screens under the summary.
   const isPhone = useMatchMedia('(max-width: 767px), (max-height: 500px) and (pointer: coarse)');
+  // Phone widths open with the essentials (index.css hides .phone-extra below 768px).
+  const isNarrow = useMatchMedia('(max-width: 767px)');
   const isLoading = inventoryLoading || platformsLoading;
   // Only items with stock available
   const inventory = rawInventory.filter(i => i.qty_on_hand > 0);
@@ -409,15 +411,17 @@ const AddSale = () => {
                 </div>
               </div>
 
+              {isNarrow && (
               <button
                 type="button"
                 onClick={() => setShowExtra(open => !open)}
                 aria-expanded={showExtra}
-                className="md:hidden page-btn page-btn-secondary pt-press w-full"
+                className="page-btn page-btn-secondary pt-press w-full"
               >
                 {showExtra ? 'Hide dates, tax and note' : 'Dates, tax and note'}
                 <ChevronDown className={`w-4 h-4 transition-transform duration-300 ${showExtra ? 'rotate-180' : ''}`} aria-hidden="true" />
               </button>
+              )}
 
               <div className="phone-extra card p-5 space-y-4">
                 <SectionTitle icon={Calendar}>Dates</SectionTitle>

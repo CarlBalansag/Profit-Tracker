@@ -143,3 +143,34 @@ describe('Add Transaction', () => {
     expect(mocks.apiFetch).not.toHaveBeenCalled();
   });
 });
+
+describe('More details button', () => {
+  const setWidth = (narrow) => {
+    window.matchMedia = (query) => ({ matches: narrow && query.includes('max-width: 767px'), media: query, addEventListener() {}, removeEventListener() {} });
+  };
+  afterEach(() => { delete window.matchMedia; });
+
+  it('is not shown on wider screens, where every field already shows', () => {
+    setWidth(false);
+    mount(AddTransaction);
+    expect(screen.queryByRole('button', { name: /More details/ })).toBeNull();
+  });
+
+  it('shows on phone widths below Payment & Cashback, and opens the rest', () => {
+    setWidth(true);
+    mount(AddTransaction);
+    const more = screen.getByRole('button', { name: /More details: shipping, order number, cashback/ });
+    const payment = screen.getByText('Payment & Cashback');
+    expect(payment.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(more);
+    expect(document.querySelector('form').dataset.showExtra).toBe('true');
+    expect(screen.getByRole('button', { name: 'Fewer details' })).toBeInTheDocument();
+  });
+
+  it('Record Sale shows its button only on phone widths', () => {
+    setWidth(false);
+    mount(AddSale);
+    fireEvent.click(screen.getByRole('button', { name: /Fixture item/ }));
+    expect(screen.queryByRole('button', { name: /Dates, tax and note/ })).toBeNull();
+  });
+});

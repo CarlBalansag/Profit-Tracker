@@ -175,6 +175,8 @@ const AddTransaction = () => {
   const focusFirstInvalid = useFirstInvalidFocus();
   // Phones keep Save in a bar at the bottom; wider screens under the summary.
   const isPhone = useMatchMedia('(max-width: 767px), (max-height: 500px) and (pointer: coarse)');
+  // Phone widths open with the essentials (index.css hides .phone-extra below 768px).
+  const isNarrow = useMatchMedia('(max-width: 767px)');
 
   const { data: paymentMethods = [] } = usePaymentMethods();
   const { data: platforms = [] } = usePlatforms();
@@ -914,19 +916,6 @@ const AddTransaction = () => {
               </div>
             </div>
 
-            {/* Phones open with the essentials; this shows the rest in place. */}
-            <button
-              type="button"
-              onClick={() => setShowExtra(open => !open)}
-              aria-expanded={showExtra}
-              className="md:hidden page-btn page-btn-secondary pt-press w-full"
-              // The long label wraps on a 320px phone instead of overflowing.
-              style={{ whiteSpace: 'normal', height: 'auto', minHeight: 44, paddingTop: 8, paddingBottom: 8 }}
-            >
-              {showExtra ? 'Show fewer fields' : 'All fields: shipping, order number, cashback, note'}
-              <ChevronDown className={`w-4 h-4 shrink-0 transition-transform duration-300 ${showExtra ? 'rotate-180' : ''}`} aria-hidden="true" />
-            </button>
-
             {/* ── Purchase Details ───────────────────────────────────── */}
             <div className="card p-5 space-y-4">
               <SectionTitle icon={ShoppingCart}>Purchase Details</SectionTitle>
@@ -1261,6 +1250,22 @@ const AddTransaction = () => {
 
               <p className="phone-extra text-xs text-gray-400">Cashback uses purchase cost including tax, shipping and fees, less gift cards.</p>
             </div>
+
+            {/* Phones open with the essentials; this shows the rest. Only on phone
+                widths: wider screens already show every field. */}
+            {isNarrow && (
+            <button
+              type="button"
+              onClick={() => setShowExtra(open => !open)}
+              aria-expanded={showExtra}
+              className="page-btn page-btn-secondary pt-press w-full"
+              // The long label wraps on a 320px phone instead of overflowing.
+              style={{ whiteSpace: 'normal', height: 'auto', minHeight: 44, paddingTop: 8, paddingBottom: 8 }}
+            >
+              {showExtra ? 'Fewer details' : 'More details: shipping, order number, cashback'}
+              <ChevronDown className={`w-4 h-4 shrink-0 transition-transform duration-300 ${showExtra ? 'rotate-180' : ''}`} aria-hidden="true" />
+            </button>
+            )}
 
             {/* ── "Has item been sold?" switch ──────────────────── */}
             {/* Several items on one receipt: sales are recorded later, per item. */}
