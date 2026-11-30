@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.62',
+    date: '2026-11-29',
+    notes: "Record Sale can now hold several items sold together: enter one total or a price for each, and the fees, label and tax are split between them. Adding tracking or marking one Completed does the whole sale, and Transactions tags the items so you can see just that sale.",
+  },
+  {
     version: '1.61',
     date: '2026-11-29',
     notes: "You can now change an item's status right from the Dashboard's Status Pipeline: open a step, pick the new status next to the price and press the check mark. Marking a sale Completed asks the day you were paid first.",
