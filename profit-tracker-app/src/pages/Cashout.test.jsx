@@ -1580,6 +1580,53 @@ describe('Cashout Page', () => {
       window.removeEventListener('cashout-tracking-send', seen);
     });
 
+    it('shows Commit to / Send tracking checkboxes on a not-committed purchase, ticked, and saves a change', async () => {
+      const base = { external_deal_id: '5232', external_item_id: '1', quantity: 1, created_at: new Date().toISOString(), connection: { display_name: 'EB Primary' }, tracking_codes: [] };
+      currentCommitments = [
+        { ...base, id: 'p1', status: 'pending', sale_id: 's1', sale: { tracking_number: null } },
+        { ...base, id: 'a1', external_item_id: '2', status: 'active', external_commitment_id: 'eb-1', sale: { tracking_number: null } },
+      ];
+      mockApiFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('tab', { name: /Commitments/i }));
+
+      // Only the not-committed row has them.
+      const commit = screen.getByRole('checkbox', { name: 'Commit to EB Primary' });
+      const send = screen.getByRole('checkbox', { name: 'Send tracking to EB Primary' });
+      expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+      expect(commit).toBeChecked();
+      expect(send).toBeChecked();
+
+      fireEvent.click(commit);
+      expect(commit).not.toBeChecked();
+      await waitFor(() => expect(mockApiFetch).toHaveBeenCalledWith('/api/cashouts/commitments/p1/switches', expect.objectContaining({
+        method: 'PATCH', body: JSON.stringify({ auto_commit: false }),
+      })));
+    });
+
+    it('offers Mark committed instead of Commit when Commit is off and tracking is in', () => {
+      currentCommitments = [{
+        id: 'p1', status: 'pending', auto_commit: false, send_tracking: false, external_deal_id: '5232', external_item_id: '1', quantity: 1,
+        created_at: new Date().toISOString(), connection: { display_name: 'EB Primary' }, tracking_codes: [], sale_id: 's1', sale: { tracking_number: '1ZIN' },
+      }];
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('tab', { name: /Commitments/i }));
+      expect(screen.queryByRole('button', { name: 'Commit' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Mark committed' })).toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: 'Send tracking to EB Primary' })).not.toBeChecked();
+    });
+
+    it('does not offer Send tracking on a committed purchase whose Send tracking was off', () => {
+      currentCommitments = [{
+        id: 'a1', status: 'active', send_tracking: false, external_commitment_id: 'eb-1', external_deal_id: '5232', external_item_id: '1', quantity: 1,
+        created_at: new Date().toISOString(), connection: { display_name: 'EB Primary' }, tracking_codes: [], sale: { tracking_number: '1ZHELD' },
+      }];
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('tab', { name: /Commitments/i }));
+      expect(screen.queryByRole('button', { name: 'Send tracking' })).not.toBeInTheDocument();
+      expect(screen.getByText('Not sent (turned off)')).toBeInTheDocument();
+    });
+
     describe('several purchases of one item', () => {
       const row = (id, status, quantity, extra = {}) => ({
         id, status, quantity, connection_id: 'conn-1', external_deal_id: '5232', external_item_id: '1', open_item_id: '1',

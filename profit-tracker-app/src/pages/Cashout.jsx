@@ -1062,6 +1062,8 @@ function StoreLinks({ deal, large = false }) {
 const needsTrackingSend = (c) => {
   const number = String(c.sale?.tracking_number || '').trim().toUpperCase();
   if (!number) return false;
+  // "Send tracking" was turned off for this purchase before it was committed.
+  if (c.send_tracking === false) return false;
   if (c.tracking_error) return true;
   return !(c.tracking_codes || []).some((code) => String(code).toUpperCase() === number);
 };
@@ -1160,6 +1162,64 @@ function TrackingEntry({ commitment }) {
   );
 }
 
+// A not-committed purchase's two checkboxes, both on unless turned off.
+// "Commit to <cashout>" off: already committed on the cashout's own site, so
+// adding tracking only marks it committed here. "Send tracking" off: its
+// tracking number is never sent. Saved right away; nothing goes to the cashout.
+function CommitSwitches({ commitment }) {
+  const invalidate = useInvalidate();
+  const [saving, setSaving] = useState(null);
+  const cashout = commitment.connection?.display_name || commitment.connection?.provider || 'the cashout';
+  const values = {
+    auto_commit: commitment.auto_commit !== false,
+    send_tracking: commitment.send_tracking !== false,
+  };
+  const [shown, setShown] = useState(values);
+  useEffect(() => { setShown(values); }, [values.auto_commit, values.send_tracking]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const change = async (key, on) => {
+    setShown((prev) => ({ ...prev, [key]: on }));
+    setSaving(key);
+    try {
+      const response = await apiFetch(`/api/cashouts/commitments/${commitment.id}/switches`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [key]: on }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || 'Could not save that.');
+      }
+      invalidate.cashouts();
+    } catch (err) {
+      setShown((prev) => ({ ...prev, [key]: !on }));
+      toast.error(err.message);
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const box = (key, label, hint) => (
+    <label className="inline-flex items-center gap-1.5 min-h-[28px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:text-[13px] cursor-pointer text-[11px] text-[var(--dp-text-secondary)]" title={hint}>
+      <input
+        type="checkbox"
+        checked={shown[key]}
+        disabled={saving === key}
+        onChange={(e) => change(key, e.target.checked)}
+        className="w-3.5 h-3.5 [@media(pointer:coarse)]:w-5 [@media(pointer:coarse)]:h-5 accent-[var(--dp-accent)] cursor-pointer"
+      />
+      <span>{label}</span>
+    </label>
+  );
+
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5">
+      {box('auto_commit', `Commit to ${cashout}`, `Untick if you already committed this on ${cashout}'s site. Adding tracking then marks it committed here without committing again.`)}
+      {box('send_tracking', `Send tracking to ${cashout}`, `Untick to keep this tracking number from being sent to ${cashout}.`)}
+    </div>
+  );
+}
+
 function CommitmentsPanel({ commitments, allDeals }) {
   const { deleteCommitment } = useCashoutMutations();
   const invalidate = useInvalidate();
@@ -1196,6 +1256,9 @@ function CommitmentsPanel({ commitments, allDeals }) {
     const account = commitment.sale?.inventory?.account?.name;
     const which = account && group && group.rows.length > 1 ? ` (bought on ${account})` : '';
     const shared = !pending && group && group.committed > commitment.quantity;
+    // Marked committed by the user, and its commitment on the cashout's site
+    // couldn't be found: withdrawing here can't reach it there.
+    const unlinked = !pending && !commitment.external_commitment_id;
     // Not committed yet: Remove also deletes the purchase and sale Log Purchase
     // made for it, unless that purchase has other sales too.
     const deletesPurchase = pending && commitment.sale && (commitment.sale.inventory?._count?.sales ?? 1) <= 1;
@@ -1203,6 +1266,8 @@ function CommitmentsPanel({ commitments, allDeals }) {
       ? deletesPurchase
         ? `Remove this${account ? ` ${account} purchase` : ''}? This deletes the commitment and the purchase and sale it logged. Nothing was committed to the cashout, so nothing is sent there. You can undo it.`
         : `Remove this${account ? ` ${account} purchase` : ''} from Commitments? Nothing was committed to the cashout, so nothing is sent there. The purchase stays because it has other sales.`
+      : unlinked
+        ? `Withdraw this commitment here? You committed it on ${commitment.connection?.display_name || 'the cashout'}'s site and it isn't linked to it, so withdraw it there too.`
       : shared
         ? `Take these ${commitment.quantity}${which} off your commitment? It goes from ${group.committed} to ${group.committed - commitment.quantity} with the cashout. The purchase and sale stay.`
         : 'Withdraw this commitment? The cashout frees the quantity back to the deal immediately.')) return;
@@ -1218,6 +1283,21 @@ function CommitmentsPanel({ commitments, allDeals }) {
       }
       await deleteCommitment.mutateAsync({ id: commitment.id });
       toast.success(shared ? `Commitment lowered to ${group.committed - commitment.quantity}.` : 'Commitment withdrawn.');
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  // "Commit to <cashout>" off and the tracking number already in: the user
+  // committed on the cashout's site, so this only marks it committed here.
+  const markCommitted = async (commitment) => {
+    try {
+      const response = await apiFetch(`/api/cashouts/commitments/${commitment.id}/mark-committed`, { method: 'POST' });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || 'Could not mark it committed.');
+      invalidate.cashouts();
+      toast.success('Marked committed. Nothing was sent to the cashout.');
+      if (body.tracking_send) offerTrackingSend(body.tracking_send);
     } catch (err) {
       toast.error(err.message);
     }
@@ -1282,17 +1362,30 @@ function CommitmentsPanel({ commitments, allDeals }) {
         <div className="text-[11px] text-[var(--dp-text-secondary)] font-mono truncate" title={c.sale.tracking_number}>{c.sale.tracking_number}</div>
       )}
       {c.status === 'pending' && !c.sale?.tracking_number && <TrackingEntry commitment={c} />}
-      {!c.tracking_codes?.length && !c.tracking_error && c.status !== 'pending' && <span className="text-[var(--dp-text-label)]">—</span>}
+      {c.status === 'pending' && <CommitSwitches commitment={c} />}
+      {c.status === 'active' && c.send_tracking === false && !c.tracking_codes?.length && c.sale?.tracking_number && (
+        <>
+          <div className="text-[11px] text-[var(--dp-text-secondary)] font-mono truncate" title={c.sale.tracking_number}>{c.sale.tracking_number}</div>
+          <div className="text-[11px] text-[var(--dp-text-label)]">Not sent (turned off)</div>
+        </>
+      )}
+      {!c.tracking_codes?.length && !c.tracking_error && c.status !== 'pending' && !(c.status === 'active' && c.send_tracking === false && c.sale?.tracking_number) && <span className="text-[var(--dp-text-label)]">—</span>}
     </>
   );
 
   const actionsCell = (c, group) => (
     <>
       {c.status === 'pending' && (
-        <div className="inline-flex gap-1.5">
-          {c.sale?.tracking_number && (
+        <div className="inline-flex flex-wrap justify-end gap-1.5">
+          {c.sale?.tracking_number && c.auto_commit !== false && (
             <button type="button" onClick={() => offerPendingCommit(c.id)} className={PRIMARY_BTN}>
               {c.commit_error ? 'Try again' : 'Commit'}
+            </button>
+          )}
+          {c.sale?.tracking_number && c.auto_commit === false && (
+            <button type="button" onClick={() => markCommitted(c)} className={`${PRIMARY_BTN.replace('whitespace-nowrap', 'whitespace-normal')} leading-tight`}
+              title={`You committed this on ${c.connection?.display_name || 'the cashout'}'s site. Marks it committed here; nothing is sent.`}>
+              Mark committed
             </button>
           )}
           <button type="button" onClick={() => withdraw(c, group)} className={QUIET_BTN}>Remove</button>

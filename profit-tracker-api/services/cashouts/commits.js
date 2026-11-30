@@ -475,6 +475,13 @@ async function deleteCommitment(userId, commitmentRecordId, { all = false } = {}
     return { ...record, status: 'removed' };
   }
 
+  // Marked committed by the user on the cashout's own site, and its
+  // commitment there couldn't be found: nothing here can withdraw it with
+  // the provider, so only our row changes (the user withdraws it there).
+  if (record.status === 'active' && !record.external_commitment_id) {
+    return prisma.cashoutCommitment.update({ where: { id: record.id }, data: { status: 'withdrawn', open_item_id: null } });
+  }
+
   const ctx = await connectionAndAdapter(userId, record.connection_id);
   return withItemLock(record.connection_id, record.external_item_id, async () => {
     const group = await activeGroupFor(record.connection_id, record.external_item_id, { exceptId: record.id });
@@ -688,6 +695,8 @@ async function trackingChangedForSale(saleId, trackingNumber) {
     include: { connection: true, sale: { include: { inventory: { include: { account: { select: { name: true } } } } } } },
   });
   if (!record) return null;
+  // "Send tracking" was turned off for this purchase in Commitments.
+  if (record.send_tracking === false) return null;
   if ((record.tracking_codes || []).some((c) => c.toUpperCase() === value.toUpperCase())) return null;
   return {
     commitment_id: record.id,
@@ -730,6 +739,7 @@ module.exports = {
   connectionAndAdapter,
   requireLiveItem,
   commitWithProvider,
+  findProviderCommit,
   recoverStuck,
   openRowFor,
   ebWrite,

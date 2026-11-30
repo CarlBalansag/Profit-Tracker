@@ -153,6 +153,12 @@ function presentCommitment(record) {
     // Why this purchase isn't committed (the provider refused, e.g. limit
     // reached) -- contact the cashout about these units.
     commit_error: record.commit_error || null,
+    // The user's two checkboxes in Commitments (both true unless turned off).
+    // auto_commit false: they committed on the cashout's site, so
+    // adding tracking only marks it committed here. send_tracking false: its
+    // tracking is never sent to the cashout.
+    auto_commit: record.auto_commit !== false,
+    send_tracking: record.send_tracking !== false,
     created_at: new Date(record.created_at).toISOString(),
   };
 }
@@ -3081,6 +3087,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         commitment: presentCommitment({ ...done.commitment, connection: conn }),
         sale_id: saleId,
         tracking_submitted: done.trackingSubmitted,
+        // The user turned off "Send tracking" for this purchase: none was sent.
+        tracking_skipped: done.trackingSkipped,
         tracking_error: done.trackingError,
         payout: done.payout,
         // Set when the cashout's payout had changed since it was logged.

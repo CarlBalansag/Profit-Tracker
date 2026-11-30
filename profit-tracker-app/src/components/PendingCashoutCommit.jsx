@@ -285,7 +285,11 @@ function CommitDialog({ commitmentId, onClose }) {
         ? ` The sale's payout changed from $${formatMoney(result.previousPayout)} to $${formatMoney(result.payout)} each.`
         : '';
       const raised = result.raisedTo ? ` Your commitment is now ${result.raisedTo}.` : '';
-      if (result.raisedTo && result.trackingSubmitted) {
+      if (result.trackingSkipped) {
+        toast.success(result.raisedTo ? `Added to your commitment with ${preview.cashout}: now ${result.raisedTo}.` : `Committed to ${preview.cashout}.`, {
+          description: `Tracking wasn't sent: Send tracking is off for this purchase.${priceNote}`,
+        });
+      } else if (result.raisedTo && result.trackingSubmitted) {
         toast.success(`Added to your commitment with ${preview.cashout}: now ${result.raisedTo}.`, {
           description: `${result.trackingShared ? "That tracking number was already sent with another item, so it wasn't sent again." : 'Tracking sent.'}${priceNote}`,
         });
@@ -352,8 +356,8 @@ function CommitDialog({ commitmentId, onClose }) {
             )}
             <p className="text-[11px] text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
               {preview.adds_to
-                ? `You already have ${preview.adds_to.committed} of this item committed to ${preview.cashout}. Committing adds these ${qty}, raising your binding commitment to ${preview.adds_to.new_total}, and sends this tracking number.`
-                : `You added a tracking number to a purchase you logged before it shipped. Committing is a real, binding pledge to ${preview.cashout}, sent with this tracking number.`}
+                ? `You already have ${preview.adds_to.committed} of this item committed to ${preview.cashout}. Committing adds these ${qty}, raising your binding commitment to ${preview.adds_to.new_total}${preview.send_tracking === false ? '. The tracking number is not sent (Send tracking is off).' : ', and sends this tracking number.'}`
+                : `You added a tracking number to a purchase you logged before it shipped. Committing is a real, binding pledge to ${preview.cashout}${preview.send_tracking === false ? '. The tracking number is not sent (Send tracking is off).' : ', sent with this tracking number.'}`}
             </p>
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
               <dt className="text-[var(--dp-text-label)]">Quantity</dt>
@@ -372,7 +376,10 @@ function CommitDialog({ commitmentId, onClose }) {
                 )}
               </dd>
               <dt className="text-[var(--dp-text-label)]">Tracking</dt>
-              <dd className="text-[var(--dp-text-primary)] font-mono break-all">{preview.tracking_number}</dd>
+              <dd className="text-[var(--dp-text-primary)] font-mono break-all">
+                {preview.tracking_number}
+                {preview.send_tracking === false && <span className="block font-sans text-[11px] text-[var(--dp-text-secondary)]">Not sent</span>}
+              </dd>
             </dl>
             <div className="space-y-1.5">
               <label htmlFor="pc-insured" className="block text-[11px] text-[var(--dp-text-label)]">Insured value (optional, $200–$1,500)</label>

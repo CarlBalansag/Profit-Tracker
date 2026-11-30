@@ -329,3 +329,122 @@ describe('committing a pending purchase', () => {
     expect(harness.db.cashoutCommitment[0].quantity).toBe(3);
   });
 });
+
+describe('Commitments checkboxes: Commit to EB / Send tracking to EB', () => {
+  const setSwitches = (id, body) => call('PATCH', `/api/cashouts/commitments/${id}/switches`, body);
+
+  it('starts with both on, and saves a change without sending anything to EB', async () => {
+    const conn = seed();
+    const commitSpy = vi.spyOn(ebAdapter, 'createCommit');
+    const { commitment } = await logWithoutTracking(conn);
+    const listed = await call('GET', '/api/cashouts/commitments');
+    expect(listed.body[0].auto_commit).not.toBe(false);
+    expect(listed.body[0].send_tracking).not.toBe(false);
+
+    const res = await setSwitches(commitment.id, { auto_commit: false });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ auto_commit: false, status: 'pending' });
+    expect(commitSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects bad values and rows that are already committed', async () => {
+    const conn = seed();
+    const { commitment } = await logWithoutTracking(conn);
+    expect((await setSwitches(commitment.id, { send_tracking: 'no' })).status).toBe(400);
+    expect((await setSwitches(commitment.id, {})).status).toBe(400);
+    harness.db.cashoutCommitment[0].status = 'active';
+    expect((await setSwitches(commitment.id, { send_tracking: false })).status).toBe(409);
+  });
+
+  it('does not change another user\'s commitment', async () => {
+    const conn = seed();
+    const { commitment } = await logWithoutTracking(conn);
+    harness.db.cashoutCommitment[0].user_id = 'someone-else';
+    expect((await setSwitches(commitment.id, { send_tracking: false })).status).toBe(404);
+  });
+
+  it('with Commit off, adding tracking marks it committed (linked to EB\'s own commitment) and commits nothing', async () => {
+    const conn = seed();
+    const commitSpy = vi.spyOn(ebAdapter, 'createCommit');
+    const trackSpy = vi.spyOn(ebAdapter, 'submitTracking');
+    vi.spyOn(ebAdapter, 'listCommits').mockResolvedValue({ commits: [{ id: 'eb-manual-1', item_id: 101, quantity: 2, status: 'active' }] });
+    const { sale, commitment } = await logWithoutTracking(conn);
+    await setSwitches(commitment.id, { auto_commit: false });
+
+    const res = await addTracking(sale.id);
+
+    expect(res.status).toBe(200);
+    expect(res.body.cashout_commit_pending).toBeUndefined();
+    // Send tracking is still on: the app offers to send it.
+    expect(res.body.cashout_tracking_changed).toMatchObject({ commitment_id: commitment.id, tracking_number: TRACKING });
+    expect(commitSpy).not.toHaveBeenCalled();
+    expect(trackSpy).not.toHaveBeenCalled();
+    expect(harness.db.cashoutCommitment[0]).toMatchObject({ status: 'active', external_commitment_id: 'eb-manual-1' });
+  });
+
+  it('with both off, adding tracking marks it committed and offers nothing', async () => {
+    const conn = seed();
+    vi.spyOn(ebAdapter, 'listCommits').mockRejectedValue(new Error('down'));
+    const { sale, commitment } = await logWithoutTracking(conn);
+    await setSwitches(commitment.id, { auto_commit: false, send_tracking: false });
+
+    const res = await addTracking(sale.id);
+
+    expect(res.body.cashout_commit_pending).toBeUndefined();
+    expect(res.body.cashout_tracking_changed).toBeUndefined();
+    // EB couldn't be asked: kept unlinked, and Withdraw only changes our row.
+    expect(harness.db.cashoutCommitment[0]).toMatchObject({ status: 'active', external_commitment_id: null });
+    const deleteSpy = vi.spyOn(ebAdapter, 'deleteCommit');
+    const withdrawn = await call('DELETE', `/api/cashouts/commitments/${commitment.id}`);
+    expect(withdrawn.status).toBe(200);
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(harness.db.cashoutCommitment[0].status).toBe('withdrawn');
+  });
+
+  it('refuses Commit while Commit is off, and Mark committed works once tracking is in', async () => {
+    const conn = seed();
+    const commitSpy = vi.spyOn(ebAdapter, 'createCommit');
+    vi.spyOn(ebAdapter, 'listCommits').mockResolvedValue({ commits: [] });
+    const { sale, commitment } = await logWithoutTracking(conn);
+    await addTracking(sale.id); // still on: asks to commit, nothing committed
+    await setSwitches(commitment.id, { auto_commit: false });
+
+    const refused = await call('POST', `/api/cashouts/commitments/${commitment.id}/commit`, {});
+    expect(refused.status).toBe(409);
+    expect(commitSpy).not.toHaveBeenCalled();
+
+    const marked = await call('POST', `/api/cashouts/commitments/${commitment.id}/mark-committed`);
+    expect(marked.status).toBe(200);
+    expect(marked.body.commitment).toMatchObject({ status: 'active', external_commitment_id: null });
+    expect(marked.body.tracking_send).toMatchObject({ commitment_id: commitment.id });
+    expect(commitSpy).not.toHaveBeenCalled();
+  });
+
+  it('Mark committed is refused while Commit is on', async () => {
+    const conn = seed();
+    const { commitment } = await logWithoutTracking(conn);
+    expect((await call('POST', `/api/cashouts/commitments/${commitment.id}/mark-committed`)).status).toBe(409);
+    expect(harness.db.cashoutCommitment[0].status).toBe('pending');
+  });
+
+  it('with Send tracking off, Commit commits but sends no tracking', async () => {
+    const conn = seed();
+    vi.spyOn(ebAdapter, 'createCommit').mockResolvedValue({ id: 'commit-uuid-20', item_id: 101, quantity: 2 });
+    const trackSpy = vi.spyOn(ebAdapter, 'submitTracking').mockResolvedValue({ received_tracking_codes: [] });
+    const { sale, commitment } = await logWithoutTracking(conn);
+    await setSwitches(commitment.id, { send_tracking: false });
+    const added = await addTracking(sale.id);
+    expect(added.body.cashout_commit_pending).toEqual({ commitment_id: commitment.id });
+
+    const res = await call('POST', `/api/cashouts/commitments/${commitment.id}/commit`, {});
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ trackingSkipped: true, trackingSubmitted: false, trackingError: null });
+    expect(trackSpy).not.toHaveBeenCalled();
+    expect(harness.db.cashoutCommitment[0]).toMatchObject({ status: 'active', external_commitment_id: 'commit-uuid-20', tracking_codes: [] });
+
+    // A later tracking change isn't offered for sending either.
+    const changed = await call('PUT', `/api/sales/${sale.id}`, { tracking_number: '1Z999AA10123456785' });
+    expect(changed.body.cashout_tracking_changed).toBeUndefined();
+  });
+});

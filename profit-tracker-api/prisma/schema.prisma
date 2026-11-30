@@ -922,6 +922,12 @@ model CashoutCommitment {
   tracking_codes         String[]          @default([])
   tracking_submitted_at  DateTime?
   tracking_error         String?
+  // Set per purchase from Commitments while it's not committed yet. Off
+  // auto_commit: the user committed on the cashout's own site, so
+  // adding tracking marks it committed here instead of committing again.
+  // Off send_tracking: its tracking number is never sent to the cashout.
+  auto_commit            Boolean           @default(true)
+  send_tracking          Boolean           @default(true)
   // When the provider's deal ends (services/cashouts/dealEnds.js), so the
   // To-Do list can warn first. Null when the provider gives no end date.
   deal_expires_at        DateTime?

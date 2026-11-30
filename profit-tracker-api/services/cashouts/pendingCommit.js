@@ -15,9 +15,17 @@
 // one raises it by its own quantity. If the provider refuses (limit reached,
 // deal closed), the purchase stays logged and pending, with a note saying so
 // (commit_error) -- it can be tried again later.
+//
+// Two switches per purchase, both on unless turned off in Commitments:
+//   auto_commit off -- the user already committed on the cashout's own
+//     site. Adding tracking marks the purchase committed here (linked to the
+//     cashout's commitment for the item when it can be found) and commits
+//     nothing.
+//   send_tracking off -- the tracking number is never sent to the cashout,
+//     on commit or afterwards.
 const prisma = require('../../prisma');
 const {
-  connectionAndAdapter, commitWithProvider, recoverStuck, sendNewTracking,
+  connectionAndAdapter, commitWithProvider, findProviderCommit, recoverStuck, sendNewTracking,
   cleanTrackingCode, cleanInsuredValue, cleanQuantity,
   activeGroupFor, withItemLock, setProviderQuantity, refusedNote, isRefusal,
 } = require('./commits');
@@ -74,6 +82,7 @@ async function previewPending(userId, commitmentId) {
     quantity: record.quantity,
     account: record.sale?.inventory?.account?.name || null,
     tracking_number: record.sale?.tracking_number || null,
+    send_tracking: record.send_tracking !== false,
     logged_payout: record.sale ? Number(record.sale.unit_price) : null,
     current_payout: offer.available ? offer.payout : null,
     available: offer.available,
@@ -91,6 +100,9 @@ async function commitPending(userId, commitmentId, { insuredValue, extraTracking
   }
   if (record.status === 'committing') throw fail(409, 'This purchase is already being committed.');
   if (record.status !== 'pending') throw fail(409, 'This purchase has already been committed.');
+  if (record.auto_commit === false) {
+    throw fail(409, `"Commit to ${record.connection?.display_name || 'the cashout'}" is turned off for this purchase, so nothing was committed. Turn it back on in Cashout > Commitments to commit it from here.`);
+  }
   if (!record.sale) throw fail(409, 'The sale for this purchase was deleted, so there is nothing to commit.');
   if (!String(record.sale.tracking_number || '').trim()) throw fail(400, 'Add a tracking number to the sale before committing.');
   // Checked before anything is sent.
@@ -168,7 +180,8 @@ async function commitPending(userId, commitmentId, { insuredValue, extraTracking
     let trackingSubmitted = false;
     let trackingShared = false;
     let trackingError = null;
-    try {
+    const trackingSkipped = record.send_tracking === false;
+    if (!trackingSkipped) try {
       // Same box as an item already committed: its tracking is already with the
       // cashout, so it isn't sent a second time.
       const sent = await sendNewTracking(userId, ctx, {
@@ -220,6 +233,8 @@ async function commitPending(userId, commitmentId, { insuredValue, extraTracking
       commitment,
       sale,
       trackingSubmitted,
+      // "Send tracking" is off for this purchase: nothing was sent.
+      trackingSkipped,
       trackingShared,
       trackingError,
       payout: offer.payout,
@@ -232,9 +247,73 @@ async function commitPending(userId, commitmentId, { insuredValue, extraTracking
 
 // For the sale routes: the pending commitment to offer, when a sale has just
 // been given a tracking number and is still waiting to be committed.
+// With "Commit to <cashout>" off there's nothing to offer: the purchase is
+// marked committed by the user instead, and the route's next check offers the
+// tracking send (unless that's off too).
 async function pendingForSale(saleId) {
   const record = await prisma.cashoutCommitment.findFirst({ where: { sale_id: saleId, status: 'pending' } });
-  return record ? { commitment_id: record.id } : null;
+  if (!record) return null;
+  if (record.auto_commit === false) {
+    await markCommittedByUser(record);
+    return null;
+  }
+  return { commitment_id: record.id };
+}
+
+// The user committed this purchase on the cashout's own site. Marked active
+// without anything sent there. It's linked to the cashout's commitment for
+// the item when one can be found (the one other purchases here already
+// share, or the cashout's own list), so withdrawing and lowering still reach
+// it; otherwise it's kept unlinked.
+async function markCommittedByUser(record) {
+  return withItemLock(record.connection_id, record.external_item_id, async () => {
+    const group = await activeGroupFor(record.connection_id, record.external_item_id, { exceptId: record.id });
+    let externalId = group?.externalId || null;
+    if (!externalId) {
+      try {
+        const ctx = await connectionAndAdapter(record.user_id, record.connection_id, { write: false });
+        const found = await findProviderCommit(ctx.adapter, ctx.rawKey, { dealId: record.external_deal_id, itemId: record.external_item_id });
+        if (found.known && found.commit) {
+          const taken = await prisma.cashoutCommitment.findFirst({ where: { external_commitment_id: found.commit.id, status: 'active' } });
+          if (!taken) externalId = found.commit.id;
+        }
+      } catch {
+        // Couldn't ask the cashout: kept unlinked.
+      }
+    }
+    await prisma.cashoutCommitment.updateMany({
+      where: { id: record.id, status: 'pending' },
+      data: { status: 'active', external_commitment_id: externalId, commit_error: null },
+    });
+    return prisma.cashoutCommitment.findFirst({ where: { id: record.id } });
+  });
+}
+
+// Commitments' "Mark committed": a purchase with "Commit to <cashout>" off
+// that already had its tracking number when the box was turned off.
+async function markCommitted(userId, commitmentId) {
+  const record = await loadPending(userId, commitmentId);
+  if (record.status !== 'pending') throw fail(409, 'This purchase is already committed.');
+  if (record.auto_commit !== false) throw fail(409, `Turn off "Commit to ${record.connection?.display_name || 'the cashout'}" first, or press Commit to commit it from here.`);
+  const updated = await markCommittedByUser(record);
+  if (updated?.status !== 'active') throw fail(409, 'This purchase changed meanwhile. Reload and try again.');
+  return updated;
+}
+
+// Commitments' two checkboxes on a purchase that isn't committed yet.
+async function setSwitches(userId, commitmentId, body = {}) {
+  const data = {};
+  for (const key of ['auto_commit', 'send_tracking']) {
+    if (body[key] === undefined) continue;
+    if (typeof body[key] !== 'boolean') throw fail(400, `${key} must be true or false.`);
+    data[key] = body[key];
+  }
+  if (!Object.keys(data).length) throw fail(400, 'Nothing to change.');
+  const record = await loadPending(userId, commitmentId);
+  if (record.status !== 'pending') throw fail(409, 'This purchase is already committed, so these can no longer be changed.');
+  const updated = await prisma.cashoutCommitment.updateMany({ where: { id: record.id, user_id: userId, status: 'pending' }, data });
+  if (updated.count !== 1) throw fail(409, 'This purchase changed meanwhile. Reload and try again.');
+  return prisma.cashoutCommitment.findFirst({ where: { id: record.id } });
 }
 
 // For the purchase routes: a purchase that just got a tracking number, whose
@@ -266,4 +345,4 @@ const newTracking = (next, previous) => {
   return value && value !== String(previous || '').trim() ? value : null;
 };
 
-module.exports = { previewPending, commitPending, pendingForSale, pendingForPurchase, newTracking };
+module.exports = { previewPending, commitPending, pendingForSale, pendingForPurchase, newTracking, setSwitches, markCommittedByUser, markCommitted };
