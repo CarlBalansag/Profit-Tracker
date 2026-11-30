@@ -20,7 +20,7 @@ const axisMoney = (v) => `${v < 0 ? '−' : ''}$${Math.abs(v) >= 1000 ? (Math.ab
 const monthLabel = (key) => new Date(`${key}-01T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
 const dayLabel = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 // "▲ $620 vs previous 30 days": the change against the period before.
-const compareLabel = (date, prev) => {
+const compareLabel = (date) => {
   if (date === '7 Days') return 'previous 7 days';
   if (date === '30 Days') return 'previous 30 days';
   if (date === 'YTD') return 'same time last year';
@@ -194,7 +194,7 @@ function CashFlow() {
   const s = data.summary;
   const p = period;
   const prev = p?.previous;
-  const vs = compareLabel(range.date, prev);
+  const vs = compareLabel(range.date);
   const change = (key) => {
     if (!p || !prev) return null;
     const d = p[key] - prev[key];
