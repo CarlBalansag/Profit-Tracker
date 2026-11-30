@@ -496,6 +496,7 @@ router.put('/:id', isAuthenticated, validateBody(updateInventory), async (req, r
       if (existing.status?.toUpperCase().includes('PRE') && status === 'On Hand') {
         data.received_date = new Date();
       }
+      Object.assign(data, statusTransitions.legacyStatusEditPatch(existing, status));
     }
     if (sales_tax !== undefined)             data.sales_tax = parseFloat(sales_tax) || 0;
     if (shipping_cost_inbound !== undefined) data.shipping_cost_inbound = parseFloat(shipping_cost_inbound) || 0;

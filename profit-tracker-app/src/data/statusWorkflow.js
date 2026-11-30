@@ -86,6 +86,7 @@ const RECORD_STATUS_LABELS = {
   ON_HAND: 'On Hand',
   PURCHASED: 'Purchased',
   SHIPPED_IN: 'Shipped In',
+  INBOUND: 'Inbound',
   DELIVERED: 'Delivered',
   SCANNED_IN: 'Scanned In',
   LISTED: 'Listed',

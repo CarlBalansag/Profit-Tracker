@@ -1,0 +1,57 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const harness = require('../../qa/harness.cjs');
+
+let server;
+let baseUrl;
+beforeAll(async () => {
+  server = harness.app().listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+beforeEach(() => harness.reset());
+afterAll(() => server.close());
+
+const put = async (path, body) => {
+  const response = await fetch(`${baseUrl}/api/inventory/${harness.ids.inventory}${path}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json() };
+};
+
+// A status picked on Transactions (old vocabulary) moves the arrival status
+// that Statuses and Transactions now show, so the edit is visible.
+describe('editing a purchase status moves its arrival status too', () => {
+  it('detail/Transactions save: On Hand sets ON_HAND with a fresh stamp', async () => {
+    harness.db.inventory[0].receiving_status = 'PURCHASED';
+    expect((await put('/transaction', { inventory: { status: 'On Hand' }, sales: [] })).status).toBe(200);
+    expect(harness.db.inventory[0]).toMatchObject({ status: 'On Hand', receiving_status: 'ON_HAND' });
+    expect(harness.db.inventory[0].receiving_status_changed_at).toBeInstanceOf(Date);
+  });
+
+  it('PUT /:id: Shipped In sets INBOUND, and back to Purchased sets PURCHASED', async () => {
+    harness.db.inventory[0].receiving_status = 'PURCHASED';
+    expect((await put('', { status: 'SHIPPED_IN' })).status).toBe(200);
+    expect(harness.db.inventory[0].receiving_status).toBe('INBOUND');
+    expect((await put('', { status: 'PURCHASED' })).status).toBe(200);
+    expect(harness.db.inventory[0].receiving_status).toBe('PURCHASED');
+  });
+
+  it('moves it even when the old status column already had that value', async () => {
+    // e.g. arrived (On Hand) but the old column still said Purchased.
+    harness.db.inventory[0].receiving_status = 'ON_HAND';
+    expect((await put('/transaction', { inventory: { status: 'PURCHASED' }, sales: [] })).status).toBe(200);
+    expect(harness.db.inventory[0].receiving_status).toBe('PURCHASED');
+  });
+
+  it('leaves the arrival status alone when the form sends the same status or one with no equivalent', async () => {
+    harness.db.inventory[0].receiving_status = 'ON_HAND';
+    harness.db.inventory[0].receiving_status_changed_at = null;
+    expect((await put('/transaction', { inventory: { status: 'On Hand', product_name: 'Renamed' }, sales: [] })).status).toBe(200);
+    expect(harness.db.inventory[0]).toMatchObject({ receiving_status: 'ON_HAND', receiving_status_changed_at: null });
+    expect((await put('', { status: 'SOLD' })).status).toBe(200);
+    expect(harness.db.inventory[0].receiving_status).toBe('ON_HAND');
+  });
+});

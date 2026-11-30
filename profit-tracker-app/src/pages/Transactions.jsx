@@ -22,7 +22,7 @@ import { detectCarrier } from '../utils/carrier';
 import { orderTransactionRows } from '../utils/transactionRowOrder';
 import { isValidRange, rangeLabel } from '../utils/dateRange';
 import { recordStatusLabel } from '../data/statusWorkflow';
-import { purchaseDisplayStatus, partlySoldText } from '../utils/purchaseSold';
+import { purchaseDisplayStatus, partlySoldText, purchaseArrivalStatus, purchaseEditStatus, statusKey } from '../utils/purchaseSold';
 import { formatMoney, formatDollars, formatSignedDollars } from '../utils/money';
 import { csvText, downloadFile } from '../utils/downloads';
 import LoadError from '../components/UI/LoadError';
@@ -43,7 +43,10 @@ function EditInput({ value, onChange, type = 'text', className = '', label }) {
 // ─── Status badge ─────────────────────────────────────────────────────────────
 export const STATUS_COLORS = {
   'PRE ORDER':     'bg-indigo-500/10 text-indigo-400 border-indigo-500/20',
+  PRE_ORDER:       'bg-indigo-500/10 text-indigo-400 border-indigo-500/20',
   'ON HAND':       'bg-teal-500/10 text-teal-400 border-teal-500/20',
+  ON_HAND:         'bg-teal-500/10 text-teal-400 border-teal-500/20',
+  INBOUND:         'bg-purple-500/10 text-purple-400 border-purple-500/20',
   PURCHASED:       'bg-blue-500/10 text-blue-400 border-blue-500/20',
   SHIPPED_IN:      'bg-purple-500/10 text-purple-400 border-purple-500/20',
   SHIPPED_OUT:     'bg-sky-500/10 text-sky-400 border-sky-500/20',
@@ -386,7 +389,7 @@ const Transactions = () => {
       qty: row.qty,
       cost: row.rawCost,
       sale: row.rawSale,
-      status: row.status,
+      status: row.editStatus ?? row.status,
       isSale: row.isSale,
       rawId: row.rawId,
       saleId: row.saleId,
@@ -543,8 +546,9 @@ const Transactions = () => {
         payment: inv.payment_method?.name || '',
         paymentMethodId: inv.payment_method_id || '',
         status: inv.status || 'PURCHASED',
-        // Shown instead of the stored status: Sold once none are left.
-        displayStatus: purchaseDisplayStatus(inv, inv.status || 'PURCHASED'),
+        // Shown: the arrival status Statuses uses, or Sold once none are left.
+        displayStatus: purchaseDisplayStatus(inv, purchaseArrivalStatus(inv)),
+        editStatus: purchaseEditStatus(inv),
         soldText: partlySoldText(inv),
         tax: Number(inv.sales_tax) || 0,
         shipping: Number(inv.shipping_cost_inbound) || 0,
@@ -677,7 +681,7 @@ const Transactions = () => {
       if (!row.product.toLowerCase().includes(q) && !row.vendor.toLowerCase().includes(q) && !row.platform.toLowerCase().includes(q))
         return false;
     }
-    if (filterStatus && (row.displayStatus || row.status)?.toUpperCase() !== filterStatus.toUpperCase()) return false;
+    if (filterStatus && statusKey(row.displayStatus || row.status) !== statusKey(filterStatus)) return false;
     if (filterVendorId && row.vendorId !== filterVendorId) return false;
     if (filterPlatformId && row.platformId !== filterPlatformId) return false;
     if (filterPaymentId && row.paymentMethodId !== filterPaymentId) return false;

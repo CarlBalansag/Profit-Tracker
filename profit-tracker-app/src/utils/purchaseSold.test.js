@@ -42,3 +42,17 @@ describe('purchaseSoldState', () => {
     expect(partlySoldText(inv)).toBe('2 of 5 sold');
   });
 });
+
+describe('purchase arrival status', () => {
+  it('shows the arrival status, not the old status column', async () => {
+    const { purchaseArrivalStatus, purchaseEditStatus, statusKey } = await import('./purchaseSold');
+    const m18 = { status: 'PURCHASED', receiving_status: 'ON_HAND' };
+    expect(purchaseArrivalStatus(m18)).toBe('ON_HAND');
+    expect(purchaseEditStatus(m18)).toBe('On Hand');
+    expect(purchaseEditStatus({ status: 'SHIPPED_IN', receiving_status: 'INBOUND' })).toBe('SHIPPED_IN');
+    expect(purchaseArrivalStatus({ status: 'DELIVERED', receiving_status: null })).toBe('DELIVERED');
+    expect(statusKey('On Hand')).toBe(statusKey('ON_HAND'));
+    expect(statusKey('SHIPPED_IN')).toBe(statusKey('INBOUND'));
+    expect(statusKey('Pre Order')).toBe(statusKey('PRE_ORDER'));
+  });
+});

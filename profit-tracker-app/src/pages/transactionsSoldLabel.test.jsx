@@ -13,6 +13,8 @@ const inventory = [
   { ...base, id: 'b', product_name: 'Card Box', purchase_date: '2026-01-01', unit_purchase_cost: 40, qty_purchased: 3, qty_on_hand: 1, status: 'On Hand',
     sales: [{ id: 's2', quantity: 2, unit_price: 45, commission_fee: 0, sale_shipping: 0, status: 'SOLD', workflow_status: 'PAID', sale_date: '2026-01-03' }] },
   { ...base, id: 'c', product_name: 'Drill', purchase_date: '2026-01-01', unit_purchase_cost: 100, qty_purchased: 1, qty_on_hand: 1, status: 'PURCHASED', sales: [] },
+  // Arrived, but the old status column still says Purchased.
+  { ...base, id: 'd', product_name: 'Battery Kit', purchase_date: '2026-01-01', unit_purchase_cost: 100, qty_purchased: 9, qty_on_hand: 9, status: 'PURCHASED', receiving_status: 'ON_HAND', sales: [] },
 ];
 
 vi.mock('../hooks/useApi', () => ({
@@ -39,5 +41,7 @@ describe('Transactions Sold label', () => {
     expect(buyRows('Fire Stick')[0].textContent).not.toMatch(/Purchased/i);
     expect(screen.getAllByText('2 of 3 sold').length).toBeGreaterThan(0);
     expect(rowOf('Drill').textContent).toMatch(/Purchased/i);
+    expect(rowOf('Battery Kit').textContent).toMatch(/On Hand/i);
+    expect(rowOf('Battery Kit').textContent).not.toMatch(/Purchased/i);
   });
 });

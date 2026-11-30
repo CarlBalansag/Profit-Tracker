@@ -94,6 +94,7 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
       if (advanced.data.receiving_status) inventoryData.receiving_status_changed_at = new Date();
     }
     if (existing.status?.toUpperCase().includes('PRE') && inventoryData.status === 'On Hand') inventoryData.received_date = new Date();
+    Object.assign(inventoryData, statusTransitions.legacyStatusEditPatch(existing, payload.inventory.status));
     await tx.inventory.update({ where: { id: inventoryId }, data: inventoryData });
 
     for (const sale of payload.sales) {

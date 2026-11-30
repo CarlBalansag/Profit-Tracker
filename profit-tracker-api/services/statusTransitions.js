@@ -695,6 +695,18 @@ function legacyReceivingPatch(legacyStatus) {
   return legacyStatus === 'LISTED' ? { receiving_status, is_listed: true } : { receiving_status };
 }
 
+// A status picked in an edit form (the old vocabulary, e.g. 'On Hand') moves
+// the arrival status with it, so the screens that show the arrival status see
+// the change. The forms start from the arrival status, so an untouched form
+// sends what is already there. {} when the pick has no arrival equivalent or
+// matches the arrival status already stored.
+function legacyStatusEditPatch(existing = {}, legacyStatus) {
+  if (legacyStatus === undefined) return {};
+  const patch = legacyReceivingPatch(legacyStatus);
+  if (!patch.receiving_status || patch.receiving_status === existing.receiving_status) return {};
+  return { ...patch, receiving_status_changed_at: new Date() };
+}
+
 const resolveSaleWorkflow = (preset) =>
   SALE_STATUSES_BY_WORKFLOW[preset] ? preset : DEFAULT_SALE_WORKFLOW;
 
@@ -864,6 +876,7 @@ module.exports = {
   WORKFLOW_TO_LEGACY_SALE_STATUS,
   LEGACY_AUTO_SHIP,
   legacyReceivingPatch,
+  legacyStatusEditPatch,
   legacySaleStatusPatch,
   legacyWorkflowStatus,
   resolveSaleWorkflow,

@@ -13,10 +13,11 @@ import { accountsForStore, accountLabel, validAccountId } from '../utils/storeAc
 import TransactionNotesPanel from './TransactionNotesPanel';
 import RefundsPanel from './RefundsPanel';
 import { recordStatusLabel } from '../data/statusWorkflow';
+import { purchaseEditStatus } from '../utils/purchaseSold';
 import { RECEIPT_ACCEPT, MAX_RECEIPT_BYTES, attachInventoryReceipt, readReceiptFile, validateReceiptFile } from '../hooks/receiptUpload';
 import { isExpiringReceiptLink, openReceiptInNewTab } from '../utils/receiptLink';
 
-const STATUSES = ['Pre Order', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
+const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
 // Same list as Add Transaction.
 const CATEGORIES = ['Electronics', 'Apparel', 'Home', 'Grocery', 'Auto', 'Sports', 'Other'];
 const SALE_STATUSES = ['SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
@@ -203,7 +204,8 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
             product_name:            d.product_name ?? '',
             // Saved name, for note lookups (not live-edited; not sent on save)
             _savedProductName:       d.product_name ?? '',
-            status:                  d.status ?? 'PURCHASED',
+            // The arrival status Statuses shows, in this list's vocabulary.
+            status:                  purchaseEditStatus(d),
             vendor_id:               d.vendor_id ?? '',
             account_id:              d.account_id ?? '',
             purchase_date:           d.purchase_date ? d.purchase_date.split('T')[0] : '',
