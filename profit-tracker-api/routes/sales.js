@@ -2,7 +2,8 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
-const { createSale, updateSale, statusActionBody } = require('../validation/schemas');
+const { createSale, createSaleBatch, updateSale, statusActionBody } = require('../validation/schemas');
+const crypto = require('crypto');
 const { publishCalendarFeed } = require('../services/calendarFeed');
 const { requireOwned } = require('../services/ownership');
 const { checkTrackingRateLimit, refreshSharedTracking } = require('../services/tracking');
@@ -10,7 +11,8 @@ const statusTransitions = require('../services/statusTransitions');
 const activityLog = require('../services/activityLog');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { markPaidBatch } = require('../validation/schemas');
-const { markSalesPaid } = require('../services/markSalesPaid');
+const { markSalesPaid, isCompletable } = require('../services/markSalesPaid');
+const { Decimal } = require('../services/money');
 const { saleEconomics } = require('../services/decimalFinance');
 const { z } = require('zod');
 const pendingCommit = require('../services/cashouts/pendingCommit');
@@ -59,62 +61,81 @@ router.get('/', isAuthenticated, async (req, res, next) => {
   }
 });
 
+// A new sale's workflow and stored fields, from the request body. Shared by
+// POST / (one item) and POST /batch (several items sold together).
+function saleCreateFields(body, platform) {
+  const {
+    inventory_id, platform_id, buyer_id, quantity, unit_price, commission_fee, sale_shipping,
+    sale_shipping_payment_method_id, sale_date, payout_date, status, taxable, sale_tax_collected,
+    customer_tax_exempt, exemption_type, tracking_number,
+  } = body;
+  const saleQty = parseInt(quantity, 10) || 1;
+  // The platform's preset is copied onto the sale now, so changing that
+  // platform's default workflow later never rewrites this sale.
+  const workflow_type = statusTransitions.resolveSaleWorkflow(platform && platform.workflow_preset);
+  // A tracking number entered at creation time advances status the same
+  // way adding one later does — unless the caller explicitly chose a status.
+  let resolvedStatus = status || 'SOLD';
+  let workflowData = { workflow_type, workflow_status: statusTransitions.legacyWorkflowStatus(resolvedStatus, workflow_type) };
+  if (!status && tracking_number) {
+    const advanced = statusTransitions.trackingAttached(
+      'sale',
+      { status: resolvedStatus, quantity: saleQty, ...workflowData },
+      tracking_number,
+    );
+    if (advanced.legacy_status) resolvedStatus = advanced.legacy_status;
+    workflowData = { ...workflowData, ...advanced.data };
+  }
+  if (workflowData.workflow_status) workflowData.workflow_status_changed_at = new Date();
+  return {
+    saleQty,
+    data: {
+      inventory_id,
+      platform_id: platform_id || null,
+      buyer_id: buyer_id || null,
+      quantity: saleQty,
+      unit_price: parseFloat(unit_price),
+      commission_fee: parseFloat(commission_fee) || 0,
+      sale_shipping: parseFloat(sale_shipping) || 0,
+      sale_shipping_payment_method_id: sale_shipping_payment_method_id || null,
+      sale_date: parseLocalDate(sale_date) || new Date(),
+      payout_date: payout_date ? parseLocalDate(payout_date) : null,
+      status: resolvedStatus,
+      ...workflowData,
+      taxable: taxable !== undefined ? (taxable === true || taxable === 'true') : true,
+      sale_tax_collected: parseFloat(sale_tax_collected) || 0,
+      customer_tax_exempt: customer_tax_exempt === true || customer_tax_exempt === 'true',
+      exemption_type: exemption_type || null,
+      tracking_number: tracking_number || null,
+    },
+  };
+}
+
+// Takes `qty` units of a purchase out of stock, or refuses if they are no
+// longer there (a conditional update, so two sales can't oversell).
+async function claimStock(tx, userId, inventoryId, qty) {
+  const stockClaim = await tx.inventory.updateMany({
+    where: { id: inventoryId, user_id: userId, qty_on_hand: { gte: qty } },
+    data: { qty_on_hand: { decrement: qty } },
+  });
+  if (stockClaim.count !== 1) throw requestError(400, 'Insufficient quantity on hand');
+}
+
 // POST /api/sales
 router.post('/', isAuthenticated, validateBody(createSale), async (req, res, next) => {
   try {
-    const {
-      inventory_id,
-      platform_id,
-      buyer_id,
-      quantity,
-      unit_price,
-      commission_fee,
-      sale_shipping,
-      sale_shipping_payment_method_id,
-      sale_date,
-      payout_date,
-      status,
-      taxable,
-      sale_tax_collected,
-      customer_tax_exempt,
-      exemption_type,
-      tracking_number,
-    } = req.body;
-
+    const { inventory_id, platform_id, buyer_id, sale_shipping_payment_method_id } = req.body;
     // Check ownership before opening the transaction. Stock itself is claimed
     // below with a conditional update so concurrent requests cannot oversell.
     const inv = await prisma.inventory.findUnique({ where: { id: inventory_id } });
     if (!inv || inv.user_id !== req.user.id) {
       return res.status(404).json({ error: 'Inventory not found or access denied' });
     }
-
-    const saleQty = parseInt(quantity, 10) || 1;
     const platform = await requireOwned('platform', platform_id, req.user.id, 'Sale platform');
     await requireOwned('buyer', buyer_id, req.user.id, 'Buyer');
     await requireOwned('paymentMethod', sale_shipping_payment_method_id, req.user.id, 'Shipping label card');
-    // The platform's preset is copied onto the sale now, so changing that
-    // platform's default workflow later never rewrites this sale.
-    const workflow_type = statusTransitions.resolveSaleWorkflow(platform && platform.workflow_preset);
-    // A tracking number entered at creation time advances status the same
-    // way adding one later does — unless the caller explicitly chose a status.
-    // The legacy `status` column keeps the exact values it has always had; the
-    // status-workflow columns are written alongside it from the same decision.
-    let resolvedStatus = status || 'SOLD';
-    let workflowData = { workflow_type, workflow_status: statusTransitions.legacyWorkflowStatus(resolvedStatus, workflow_type) };
-    if (!status && tracking_number) {
-      const advanced = statusTransitions.trackingAttached(
-        'sale',
-        { status: resolvedStatus, quantity: saleQty, ...workflowData },
-        tracking_number,
-      );
-      if (advanced.legacy_status) resolvedStatus = advanced.legacy_status;
-      workflowData = { ...workflowData, ...advanced.data };
-    }
-    // The workflow status starts its life right now, so the "last status
-    // updated" stamp starts with it rather than being NULL until the first
-    // action. A legacy status with no new-column equivalent resolves
-    // workflow_status to null, and such a sale gets no stamp either.
-    if (workflowData.workflow_status) workflowData.workflow_status_changed_at = new Date();
+    const { saleQty, data } = saleCreateFields(req.body, platform);
+
     // Logged as one change (the new sale + the stock it took) so it can be
     // undone from the toast or the Activity page.
     const { result: sale, activity } = await prisma.$transaction(async (tx) => activityLog.trackChange(tx, req.user.id, {
@@ -123,43 +144,65 @@ router.post('/', isAuthenticated, validateBody(createSale), async (req, res, nex
       refs: async (t, created) => ({ inventory: [inventory_id], sales: created ? [created.id] : [] }),
       recordId: (created) => created.id,
     }, async () => {
-      const stockClaim = await tx.inventory.updateMany({
-        where: {
-          id: inventory_id,
-          user_id: req.user.id,
-          qty_on_hand: { gte: saleQty },
-        },
-        data: { qty_on_hand: { decrement: saleQty } },
-      });
-      if (stockClaim.count !== 1) {
-        throw requestError(400, 'Insufficient quantity on hand');
-      }
-
-      return tx.sales.create({
-        data: {
-          inventory_id,
-          platform_id: platform_id || null,
-          buyer_id: buyer_id || null,
-          quantity: saleQty,
-          unit_price: parseFloat(unit_price),
-          commission_fee: parseFloat(commission_fee) || 0,
-          sale_shipping: parseFloat(sale_shipping) || 0,
-          sale_shipping_payment_method_id: sale_shipping_payment_method_id || null,
-          sale_date: parseLocalDate(sale_date) || new Date(),
-          payout_date: payout_date ? parseLocalDate(payout_date) : null,
-          status: resolvedStatus,
-          ...workflowData,
-          taxable: taxable !== undefined ? (taxable === true || taxable === 'true') : true,
-          sale_tax_collected: parseFloat(sale_tax_collected) || 0,
-          customer_tax_exempt: customer_tax_exempt === true || customer_tax_exempt === 'true',
-          exemption_type: exemption_type || null,
-          tracking_number: tracking_number || null,
-        }
-      });
+      await claimStock(tx, req.user.id, inventory_id, saleQty);
+      return tx.sales.create({ data });
     }));
 
     await publishCalendarFeed(req.user.id);
     res.json({ ...exactSale(sale), activity_id: activity?.id ?? null });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/sales/batch - several items sold together in one deal (Record
+// Sale with more than one item). Each item is its own sale sharing the buyer,
+// platform, dates, label card and tracking, tied by one sale_group_id. All
+// or nothing: every item's stock is claimed and every sale created in one
+// transaction, logged as one change so a single Undo removes the whole sale.
+const SALE_SHARED_FIELDS = ['platform_id', 'buyer_id', 'sale_date', 'payout_date', 'sale_shipping_payment_method_id', 'tracking_number', 'taxable', 'customer_tax_exempt', 'exemption_type', 'status'];
+router.post('/batch', isAuthenticated, validateBody(createSaleBatch), async (req, res, next) => {
+  try {
+    const { items } = req.body;
+    const shared = items[0];
+    const same = (key) => items.every((it) => String(it[key] ?? '') === String(shared[key] ?? ''));
+    const mismatch = SALE_SHARED_FIELDS.find((key) => !same(key));
+    if (mismatch) {
+      return res.status(400).json({ error: 'Every item in one sale must have the same buyer, platform, dates, label card, tracking and tax settings.' });
+    }
+    const ids = items.map((it) => it.inventory_id);
+    if (new Set(ids).size !== ids.length) {
+      return res.status(400).json({ error: 'An item is in this sale twice. Use its quantity instead.' });
+    }
+    const owned = await prisma.inventory.findMany({ where: { id: { in: ids }, user_id: req.user.id }, select: { id: true, product_name: true } });
+    if (owned.length !== ids.length) {
+      return res.status(404).json({ error: 'Inventory not found or access denied' });
+    }
+    const platform = await requireOwned('platform', shared.platform_id, req.user.id, 'Sale platform');
+    await requireOwned('buyer', shared.buyer_id, req.user.id, 'Buyer');
+    await requireOwned('paymentMethod', shared.sale_shipping_payment_method_id, req.user.id, 'Shipping label card');
+
+    const groupId = crypto.randomUUID();
+    const rows = items.map((it) => saleCreateFields(it, platform));
+    const names = ids.map((id) => owned.find((o) => o.id === id).product_name);
+    const { result: created, activity } = await prisma.$transaction(async (tx) => activityLog.trackChange(tx, req.user.id, {
+      action: 'create',
+      recordType: 'sale',
+      refs: async (_t, made) => ({ inventory: ids, sales: made ? made.map((m) => m.id) : [] }),
+      recordId: (made) => made[0].id,
+      productName: `${names[0]} + ${names.length - 1} more`,
+    }, async () => {
+      const made = [];
+      // One at a time, in the order entered.
+      for (const { saleQty, data } of rows) {
+        await claimStock(tx, req.user.id, data.inventory_id, saleQty);
+        made.push(await tx.sales.create({ data: { ...data, sale_group_id: groupId } }));
+      }
+      return made;
+    }));
+
+    await publishCalendarFeed(req.user.id);
+    res.json({ sale_group_id: groupId, items: created.map((c) => exactSale(c)), activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
   }
@@ -364,16 +407,23 @@ router.post('/:id/complete', isAuthenticated, validateBody(completeBody), async 
     if (!existing || existing.inventory.user_id !== req.user.id) {
       return res.status(404).json({ error: 'Sale not found or access denied' });
     }
-    const { revenue } = saleEconomics({}, existing);
+    // Items sold together are paid together: the others in its sale group
+    // that aren't paid yet come along, from one payout with one Undo.
+    const group = existing.sale_group_id
+      ? (await prisma.sales.findMany({ where: { sale_group_id: existing.sale_group_id, id: { not: existing.id }, inventory: { user_id: req.user.id } }, include: { inventory: true, platform: true } }))
+        .filter((s) => isCompletable(s))
+      : [];
+    const sales = [existing, ...group];
+    const total = sales.reduce((sum, s) => sum.plus(saleEconomics({}, s).revenue), new Decimal(0));
     const { sales: updated, activity } = await markSalesPaid({
       userId: req.user.id,
-      saleIds: [existing.id],
+      saleIds: sales.map((s) => s.id),
       payoutDate: parseLocalDate(req.body.paid_date),
-      payoutAmount: revenue.toFixed(2),
+      payoutAmount: total.toFixed(2),
       fromAnyStep: true,
     });
     await publishCalendarFeed(req.user.id);
-    res.json({ ...withActions(exactSale(updated[0])), activity_id: activity?.id ?? null });
+    res.json({ ...withActions(exactSale(updated[0])), count: updated.length, activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
   }
@@ -419,7 +469,29 @@ router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBo
     }
 
     const payload = { ...statusTransitions.actionPayload(action, req.body), user_id: req.user.id };
+    // Items sold together ship together: tracking added to one goes on the
+    // others still waiting to ship, as one change with one Undo.
+    const siblings = action === 'add_outbound_tracking' && existing.sale_group_id
+      ? (await prisma.sales.findMany({
+        where: { sale_group_id: existing.sale_group_id, id: { not: existing.id }, inventory: { user_id: req.user.id } },
+        include: { inventory: true },
+      })).filter((s) => statusTransitions.isActionAllowed(s, 'sale', action))
+      : [];
     const result = await prisma.$transaction(async (tx) => {
+      if (siblings.length) {
+        const ids = [existing.id, ...siblings.map((s) => s.id)];
+        const { result: transition, activity } = await activityLog.trackChange(tx, req.user.id, {
+          action: 'edit',
+          recordType: 'sale',
+          recordId: existing.id,
+          refs: async () => ({ sales: ids }),
+        }, async () => {
+          const first = await statusTransitions.applyTransition(tx, 'sale', existing, action, payload);
+          for (const sibling of siblings) await statusTransitions.applyTransition(tx, 'sale', sibling, action, payload);
+          return first;
+        });
+        return { ...transition, activity, group_count: ids.length };
+      }
       const transition = await statusTransitions.applyTransition(tx, 'sale', existing, action, payload);
       // Logged in the same transaction, so every action shows in Activity and
       // can be undone from there or from the toast (activity_id below).
@@ -439,7 +511,8 @@ router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBo
       ? await cashoutCommits.lowerOfferForSale(id) : null;
     res.json({
       ...withActions(exactSale(result.record)),
-      activity_id: result.activity.id,
+      activity_id: result.activity?.id ?? null,
+      ...(result.group_count ? { group_count: result.group_count } : {}),
       ...(cashoutCommitPending ? { cashout_commit_pending: cashoutCommitPending } : {}),
       ...(cashoutTrackingChanged ? { cashout_tracking_changed: cashoutTrackingChanged } : {}),
       ...(cashoutCommitLower ? { cashout_commit_lower: cashoutCommitLower } : {}),

@@ -136,19 +136,22 @@ const RefundPill = ({ row }) => (
 );
 
 // A purchase that came from the same receipt as others (same store, day and
-// order number): "1 of 2 · #R-77". Tapping it shows just that receipt.
+// order number): "1 of 2 · #R-77"; an item sold together with others in one
+// sale: "1 of 3 · Sale to Tradepost". Tapping it shows just those.
+const receiptName = (receipt) => receipt.label || `#${receipt.order}`;
 function ReceiptTag({ receipt, onPick }) {
   if (!receipt) return null;
+  const what = receipt.label ? `the ${receipt.count} items in this ${receipt.label.toLowerCase()}` : `the ${receipt.count} items on receipt ${receipt.order}`;
   return (
     <button
       type="button"
       onClick={() => onPick(receipt)}
-      aria-label={`Show the ${receipt.count} items on receipt ${receipt.order}`}
-      title={`Show the ${receipt.count} items on receipt ${receipt.order}`}
+      aria-label={`Show ${what}`}
+      title={`Show ${what}`}
       className="inline-flex items-center gap-1 max-w-full rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[11px] text-gray-400 hover:text-white hover:border-white/20 whitespace-nowrap"
     >
       <Receipt className="w-3 h-3 shrink-0" aria-hidden="true" />
-      <span className="truncate">{receipt.index} of {receipt.count} · #{receipt.order}</span>
+      <span className="truncate">{receipt.index} of {receipt.count} · {receiptName(receipt)}</span>
     </button>
   );
 }
@@ -581,6 +584,7 @@ const Transactions = () => {
           refundedUnits: Number(sale.refunded_qty) || 0,
           rawSaleDate: sale.sale_date,
           rawPayoutDate: sale.payout_date,
+          saleGroupId: sale.sale_group_id || null,
         });
       });
     }
@@ -605,6 +609,21 @@ const Transactions = () => {
     for (const [key, members] of groups) {
       if (members.length < 2) continue;
       members.forEach((row, i) => { row.receipt = { key, order: row.orderNumber, index: i + 1, count: members.length }; });
+    }
+  }
+
+  // Items sold together in one sale (Record Sale with several items).
+  {
+    const groups = new Map();
+    for (const row of rows) {
+      if (!row.isSale || !row.saleGroupId) continue;
+      if (!groups.has(row.saleGroupId)) groups.set(row.saleGroupId, []);
+      groups.get(row.saleGroupId).push(row);
+    }
+    for (const [id, members] of groups) {
+      if (members.length < 2) continue;
+      const label = members[0].platform ? `Sale to ${members[0].platform}` : 'Sale';
+      members.forEach((row, i) => { row.receipt = { key: `sale:${id}`, label, index: i + 1, count: members.length }; });
     }
   }
 
@@ -736,6 +755,9 @@ const Transactions = () => {
   }, [openTarget, isLoading]);
 
   const [showMobileFilters, setShowMobileFilters] = useState(false);
+  // A "1 of 2" tag shows only those rows; on phones the filter row (where the
+  // chip that undoes it lives) opens too, so the way back is in sight.
+  const pickReceipt = (receipt) => { setReceiptFilter(receipt); setShowMobileFilters(true); };
   const activeFilterCount = [filterStatus, filterVendorId, filterPlatformId, filterPaymentId, filterDateRange].filter(Boolean).length;
 
   // ─── Render ─────────────────────────────────────────────────────────────────
@@ -996,10 +1018,10 @@ const Transactions = () => {
               <button
                 type="button"
                 onClick={() => setReceiptFilter(null)}
-                aria-label={`Stop showing only receipt ${receiptFilter.order}`}
+                aria-label={`Stop showing only ${receiptFilter.label ? `this ${receiptFilter.label.toLowerCase()}` : `receipt ${receiptFilter.order}`}`}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-indigo-300 bg-indigo-500/10 border border-indigo-500/30 hover:bg-indigo-500/20 transition-colors"
               >
-                <Receipt className="w-3.5 h-3.5" /> Receipt #{receiptFilter.order} <X className="w-3.5 h-3.5" />
+                <Receipt className="w-3.5 h-3.5" /> {receiptFilter.label || `Receipt #${receiptFilter.order}`} <X className="w-3.5 h-3.5" />
               </button>
             )}
             {(search || receiptFilter || filterStatus || filterVendorId || filterPlatformId || filterPaymentId || filterDateRange || filterTxnType) && (
@@ -1100,7 +1122,7 @@ const Transactions = () => {
               {row.vendor && <span>{row.vendor}</span>}
               {row.platform && <span className="text-gray-400">{row.platform}</span>}
               <StatusBadge status={row.status} />
-              <ReceiptTag receipt={row.receipt} onPick={setReceiptFilter} />
+              <ReceiptTag receipt={row.receipt} onPick={pickReceipt} />
             </div>
 
             {/* Bottom row: cost → sale → profit */}
@@ -1309,7 +1331,7 @@ const Transactions = () => {
                               {row.restoredUnits > 0 ? <BackInStockBadge units={row.restoredUnits} /> : null}
                               <ProductNoteButton productName={row.product} />
                             </div>
-                            {row.receipt && <div className="mt-1"><ReceiptTag receipt={row.receipt} onPick={setReceiptFilter} /></div>}
+                            {row.receipt && <div className="mt-1"><ReceiptTag receipt={row.receipt} onPick={pickReceipt} /></div>}
                             </>
                           )}
                         </td>
