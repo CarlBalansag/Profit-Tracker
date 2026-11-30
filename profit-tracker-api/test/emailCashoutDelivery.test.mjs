@@ -14,7 +14,7 @@ import EmbeddedPostgres from 'embedded-postgres';
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma, automations, review, user, p4d;
+let pg, prisma, automations, review, tracking, user, p4d;
 const SETTINGS = { updateShipping: true, returnReminders: false, homeState: 'CA' };
 const TRACKING = '1ZCASH0UT0000001';
 
@@ -65,6 +65,7 @@ describe('cash-out deliveries from email', () => {
     require.cache[require.resolve('../prisma.js')] = { id: 'prisma', filename: require.resolve('../prisma.js'), loaded: true, exports: prisma };
     automations = require('../services/email/automations.js');
     review = require('../services/email/review.js');
+    tracking = require('../services/tracking.js');
   }, 120000);
 
   afterAll(async () => {
@@ -182,5 +183,57 @@ describe('cash-out deliveries from email', () => {
     await review.rejectEntry(user.id, ids[0]);
     const back = await prisma.inventory.findFirst({ where: { id: { in: [a.inv.id, b.inv.id, c.inv.id] }, receiving_status: 'INBOUND' } });
     expect(back).not.toBeNull();
+  });
+
+  describe('the carrier tracking check', () => {
+    const UPS = '1Z999AA10123456784';
+    const delivered = { UPS: { isConfigured: () => true, trackByNumber: async () => ({ status: 'Delivered', events: [], deliveredAt: '2026-11-24T19:30:00.000Z' }) } };
+    const check = () => tracking.refreshSharedTracking({ prisma, userId: user.id, trackingNumber: UPS, clients: delivered });
+    const inbound = (data = {}) => prisma.inventory.create({ data: {
+      user_id: user.id, product_name: 'Apple Watch', purchase_date: new Date('2026-11-20T12:00:00Z'), unit_purchase_cost: 299, qty_purchased: 1, qty_on_hand: 0,
+      receiving_status: 'INBOUND', tracking_number: UPS, ...data,
+    } });
+    const cashoutSale = (inv, data = {}) => prisma.sales.create({ data: {
+      inventory_id: inv.id, platform_id: p4d.id, quantity: 1, unit_price: 320, unit_price_decimal: 320, sale_date: new Date('2026-11-20T12:00:00Z'),
+      workflow_type: 'CASHOUT', workflow_status: 'OUTBOUND', ...data,
+    } });
+    const homeState = (state) => prisma.user.update({ where: { id: user.id }, data: { accounting_preferences: JSON.stringify({ emailAutomation: { homeState: state } }) } });
+
+    it('a cash-out sale shares the tracking number: the sale is Delivered to Provider, the purchase is not On Hand', async () => {
+      const inv = await inbound();
+      const sale = await cashoutSale(inv, { tracking_number: UPS });
+      const result = await check();
+      expect(result.advanced).toEqual([{ kind: 'sale', id: sale.id, from: 'OUTBOUND', to: 'DELIVERED_TO_PROVIDER' }]);
+      expect((await prisma.inventory.findUnique({ where: { id: inv.id } })).receiving_status).toBe('INBOUND');
+      expect((await prisma.sales.findUnique({ where: { id: sale.id } })).workflow_status).toBe('DELIVERED_TO_PROVIDER');
+    });
+
+    it("the order email ships to another state than home: not On Hand", async () => {
+      await homeState('CA');
+      const inv = await inbound({ qty_on_hand: 1 });
+      await prisma.emailOrder.create({ data: { user_id: user.id, key: 'amazon:113-77', merchant: 'amazon', type: 'purchase', status: 'shipped', tracking_numbers: [UPS], ship_to: 'NEW CASTLE, DE' } });
+      const result = await check();
+      expect(result.advanced).toEqual([]);
+      expect((await prisma.inventory.findUnique({ where: { id: inv.id } })).receiving_status).toBe('INBOUND');
+    });
+
+    it('shipped home, or nothing says otherwise: On Hand as before', async () => {
+      await homeState('CA');
+      const inv = await inbound({ qty_on_hand: 1 });
+      await prisma.emailOrder.create({ data: { user_id: user.id, key: 'amazon:113-78', merchant: 'amazon', type: 'purchase', status: 'shipped', tracking_numbers: [UPS], ship_to: 'SACRAMENTO, CA' } });
+      // A cash-out sale the user will ship themselves (no tracking yet) doesn't count.
+      await cashoutSale(inv, { workflow_status: 'AWAITING_SHIPMENT' });
+      await check();
+      expect((await prisma.inventory.findUnique({ where: { id: inv.id } })).receiving_status).toBe('ON_HAND');
+    });
+
+    it('two purchases in one box: only the one going to the cash-out stays off On Hand', async () => {
+      const toCashout = await inbound();
+      await cashoutSale(toCashout, { tracking_number: UPS });
+      const mine = await inbound({ product_name: 'Charger', qty_on_hand: 1 });
+      await check();
+      expect((await prisma.inventory.findUnique({ where: { id: toCashout.id } })).receiving_status).toBe('INBOUND');
+      expect((await prisma.inventory.findUnique({ where: { id: mine.id } })).receiving_status).toBe('ON_HAND');
+    });
   });
 });
