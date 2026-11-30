@@ -9,7 +9,6 @@ import { PageLoader } from '../components/PageLoader';
 import LoadError from '../components/UI/LoadError';
 import { Rise, RiseItem, SlidingTabs, GrowBar, FlashNumber, Expand, Panel, Empty, LateGlow } from '../components/Analytics/Motion';
 import MoneyMap from '../components/CashFlow/MoneyMap';
-import { TaxReservePanel } from '../components/CashFlow/TaxReservePanel';
 import RangeBar from '../components/CashFlow/RangeBar';
 import { useCashFlowRange } from '../hooks/useCashFlowRange';
 
@@ -255,8 +254,6 @@ function CashFlow() {
               sub={p ? `${dollars(p.purchases)} buys · ${dollars(p.expenses)} expenses` : ' '} change={change('spent')} />
           </Rise>
         </div>
-
-        <TaxReservePanel />
 
         {/* Owed vs due */}
         <Panel title="Owed vs due" sub="Who owes you for items they've taken in, what's still on the way to them, and the card bills coming up.">
