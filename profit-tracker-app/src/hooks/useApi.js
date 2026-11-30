@@ -239,7 +239,9 @@ export const useDashboard = (mode, date, range) =>
 // Cash Flow page. Keyed under 'dashboard' so every mutation that refreshes
 // the Dashboard numbers refreshes these too.
 export const cashFlowQuery = () => ({
-  queryKey: ['dashboard', 'cashflow'],
+  // 'v2': the response gained onTheWay (owed = taken in only). A new key
+  // keeps a saved response from before that from showing after an update.
+  queryKey: ['dashboard', 'cashflow', 'v2'],
   queryFn: () => fetcher('/api/analytics/cashflow'),
   staleTime: 1000 * 60 * 10,
 });
