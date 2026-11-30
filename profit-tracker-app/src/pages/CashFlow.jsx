@@ -1,15 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import { useMatchMedia } from '../hooks/useMatchMedia';
-import { RotateCcw, ChevronRight, ArrowDownLeft, ArrowUpRight, CreditCard, Package } from 'lucide-react';
+import { RotateCcw, ChevronRight, ArrowDownLeft, ArrowUpRight, Tag, Clock } from 'lucide-react';
 import {
   ComposedChart, Bar, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
 } from 'recharts';
-import { useCashFlow } from '../hooks/useApi';
+import { useCashFlow, useCashFlowPeriod } from '../hooks/useApi';
 import { PageLoader } from '../components/PageLoader';
 import LoadError from '../components/UI/LoadError';
 import { Rise, RiseItem, SlidingTabs, GrowBar, FlashNumber, Expand, Panel, Empty, LateGlow } from '../components/Analytics/Motion';
 import MoneyMap from '../components/CashFlow/MoneyMap';
 import { TaxReservePanel } from '../components/CashFlow/TaxReservePanel';
+import RangeBar from '../components/CashFlow/RangeBar';
+import { useCashFlowRange } from '../hooks/useCashFlowRange';
 
 const fmt = (n) => (n ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const usd = (n) => `${n < 0 ? '−' : ''}$${fmt(Math.abs(n ?? 0))}`;
@@ -17,6 +19,13 @@ const signed = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}$${fmt(Math.abs(n ?? 0
 const axisMoney = (v) => `${v < 0 ? '−' : ''}$${Math.abs(v) >= 1000 ? (Math.abs(v) / 1000).toFixed(1) + 'k' : Math.round(Math.abs(v))}`;
 const monthLabel = (key) => new Date(`${key}-01T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
 const dayLabel = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+// "▲ $620 vs previous 30 days": the change against the period before.
+const compareLabel = (date, prev) => {
+  if (date === '7 Days') return 'previous 7 days';
+  if (date === '30 Days') return 'previous 30 days';
+  if (date === 'YTD') return 'same time last year';
+  return 'previous period';
+};
 const dollars = (n) => `${Math.round(n ?? 0) < 0 ? '−' : ''}$${Math.abs(Math.round(n ?? 0)).toLocaleString('en-US')}`;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -34,13 +43,14 @@ const STATE_PILL = {
 };
 const Pill = ({ cls, children }) => <span className={`shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${cls}`}>{children}</span>;
 
-function Kpi({ label, value, number, sub, tone = 'text-[var(--dp-text-primary)]', icon: Icon, pending }) {
+function Kpi({ label, value, number, sub, change, tone = 'text-[var(--dp-text-primary)]', icon: Icon, pending }) {
   return (
     <RiseItem className="card relative min-w-0 p-4">
       {Icon && <Icon size={16} className="absolute right-4 top-4 text-[var(--dp-text-label)]" />}
       <span className="block pr-6 text-[11px] font-semibold uppercase tracking-wider text-[var(--dp-text-label)]">{label}</span>
       <p className={`mt-2 text-xl font-bold tabular-nums ${tone}`}><FlashNumber value={value} number={number} pending={pending} /></p>
       {sub && <p className="mt-1 text-[11px] text-[var(--dp-text-muted)]">{sub}</p>}
+      {change && <p className="mt-0.5 text-[11px] text-[var(--dp-text-label)] tabular-nums">{change}</p>}
     </RiseItem>
   );
 }
@@ -168,6 +178,8 @@ function BillRow({ bill, index }) {
 
 function CashFlow() {
   const { data, isLoading, isFetching, isLoadingError, refetch } = useCashFlow();
+  const range = useCashFlowRange();
+  const { data: period, isFetching: periodFetching, refetch: refetchPeriod } = useCashFlowPeriod(range.date, range.range);
   const [months, setMonths] = useState('6');
 
   const monthly = useMemo(() => {
@@ -180,8 +192,14 @@ function CashFlow() {
   if (isLoadingError) return <LoadError title="Cash Flow" what="your cash flow" onRetry={() => refetch()} />;
 
   const s = data.summary;
-  const tiedNow = tiedUp.length ? tiedUp[tiedUp.length - 1].total : s.inStock;
-  const netDelta = s.netThisMonth - s.netLastMonth;
+  const p = period;
+  const prev = p?.previous;
+  const vs = compareLabel(range.date, prev);
+  const change = (key) => {
+    if (!p || !prev) return null;
+    const d = p[key] - prev[key];
+    return d === 0 ? `Same as ${vs}` : `${d > 0 ? '▲' : '▼'} ${dollars(Math.abs(d))} vs ${vs}`;
+  };
   const upcomingBills = data.coverage.filter((b) => b.dueInDays <= 45);
   const gap30 = s.coverageGap;
   const refreshing = isFetching && !isLoading;
@@ -195,29 +213,32 @@ function CashFlow() {
             <h1 className="text-2xl font-bold text-[var(--dp-text-primary)] tracking-tight">Cash Flow</h1>
             <p className="text-sm text-[var(--dp-text-secondary)] mt-1">Money in, money out, and what's still owed</p>
           </div>
-          <button type="button" onClick={() => refetch()} className="page-btn page-btn-secondary">
+          <button type="button" onClick={() => { refetch(); refetchPeriod(); }} className="page-btn page-btn-secondary">
             <RotateCcw size={14} className={refreshing ? 'animate-spin' : ''} /> Refresh
           </button>
         </div>
 
-        <Rise className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <Kpi label="Owed to you" icon={ArrowDownLeft} value={usd(s.owedTotal)} number={s.owedTotal} pending={refreshing}
-            tone="text-[var(--dp-green-text)]"
-            sub={s.owedCount ? `${plural(s.owedCount, 'sale')} unpaid${s.lateCount ? ` · ${s.lateCount} late` : ''}` : 'Nothing waiting'} />
-          <Kpi label="Bills due, 30d" icon={CreditCard} value={usd(s.billsDue30)} number={s.billsDue30} pending={refreshing}
-            tone={s.billsDue30 > 0 ? 'text-[var(--dp-red-text)]' : undefined} sub="Estimated from charges" />
-          <Kpi label="Net this month" icon={ArrowUpRight} value={signed(s.netThisMonth)} number={s.netThisMonth} pending={refreshing}
-            tone={s.netThisMonth >= 0 ? 'text-[var(--dp-green-text)]' : 'text-[var(--dp-red-text)]'}
-            sub={`${netDelta >= 0 ? '▲' : '▼'} ${usd(Math.abs(netDelta))} vs last month`} />
-          <Kpi label="Tied up now" icon={Package} value={usd(tiedNow)} number={tiedNow} pending={refreshing}
-            sub={s.awaitingPayout != null ? (
-              <>
-                <span className="block">{dollars(s.inStock)} in stock</span>
-                <span className="block">{dollars(s.onTheWay)} not delivered</span>
-                <span className="block">{dollars(s.awaitingPayout)} awaiting payout</span>
-              </>
-            ) : `${usd(s.inStock)} in stock + ${usd(s.owedTotal)} unpaid`} />
-        </Rise>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-[var(--dp-text-muted)]">
+              Sold, paid and spent for <b className="font-semibold text-[var(--dp-text-secondary)]">{range.label === 'All Time' ? 'all time' : range.label}</b>. Owed is right now.
+            </p>
+            <RangeBar value={range} />
+          </div>
+          <Rise className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <Kpi label="Sold" icon={Tag} value={p ? usd(p.sold) : '—'} number={p?.sold ?? 0} pending={periodFetching}
+              sub={p ? `${plural(p.soldCount, 'sale')} · after fees` : ' '} change={change('sold')} />
+            <Kpi label="Paid to you" icon={ArrowDownLeft} value={p ? usd(p.paid) : '—'} number={p?.paid ?? 0} pending={periodFetching}
+              tone="text-[var(--dp-green-text)]"
+              sub={p ? `${plural(p.paidCount, 'payout')} received` : ' '} change={change('paid')} />
+            <Kpi label="Owed to you" icon={Clock} value={usd(s.owedTotal)} number={s.owedTotal} pending={refreshing}
+              sub={s.owedCount ? `${plural(s.owedCount, 'sale')} unpaid${s.lateCount ? ` · ${s.lateCount} late` : ''}` : 'Nothing waiting'}
+              change={s.awaitingPayout > 0 ? `${dollars(s.awaitingPayout)} delivered, awaiting payout` : null} />
+            <Kpi label="Spent" icon={ArrowUpRight} value={p ? usd(p.spent) : '—'} number={p?.spent ?? 0} pending={periodFetching}
+              tone="text-[var(--dp-red-text)]"
+              sub={p ? `${dollars(p.purchases)} buys · ${dollars(p.expenses)} expenses` : ' '} change={change('spent')} />
+          </Rise>
+        </div>
 
         <TaxReservePanel />
 

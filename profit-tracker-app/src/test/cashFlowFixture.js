@@ -31,3 +31,10 @@ export const cashFlowFixture = (over = {}) => ({
   map: { putIn: 1040, inStock: 312, stockUnits: 3, unpaid: 296, unpaidCount: 2, onTheWay: 96, onTheWayCount: 1, awaitingPayout: 200, awaitingPayoutCount: 1, paidBack: 400 },
   ...over,
 });
+
+// GET /api/analytics/cashflow/period for 30 Days.
+export const cashFlowPeriodFixture = () => ({
+  date: '30 Days', from: '2026-08-17', to: '2026-09-15',
+  sold: 1250, soldCount: 4, paid: 980, paidCount: 3, spent: 1600, purchases: 1450, expenses: 150,
+  previous: { from: '2026-07-18', to: '2026-08-16', sold: 1000, soldCount: 3, paid: 980, paidCount: 3, spent: 1900, purchases: 1800, expenses: 100 },
+});

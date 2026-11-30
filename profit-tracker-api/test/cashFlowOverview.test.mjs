@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
-const { computeCashFlow, _internal } = require('../services/cashFlow');
+const { computeCashFlow, computeCashFlowPeriod, _internal } = require('../services/cashFlow');
 
 let server;
 let baseUrl;
@@ -174,6 +174,68 @@ describe('GET /api/analytics/cashflow', () => {
     harness.db.expense.push({ id: 'other-exp', user_id: harness.ids.other, name: 'Not mine', amount: 999, date: new Date('2026-09-05T12:00:00Z'), tax_version: 0 });
     const cf = await at('2026-09-30T12:00:00Z');
     expect(cf.monthly.find((m) => m.month === '2026-09').expenses).toBeCloseTo(25, 2);
+  });
+});
+
+// Purchase and expense on 2026-09-01 ($520 + $25), sale on 2026-09-03 ($273 net).
+const period = (q, iso = '2026-09-30T12:00:00Z') => computeCashFlowPeriod(harness.prisma, harness.ids.user, q, new Date(iso));
+
+describe('Cash Flow tiles for a date range', () => {
+  it('adds up sold, paid and spent in the last 30 days, next to the 30 before', async () => {
+    const p = await period({ date: '30 Days' });
+    expect([p.from, p.to]).toEqual(['2026-09-01', '2026-09-30']);
+    expect(p.sold).toBeCloseTo(273, 2);
+    expect(p.soldCount).toBe(1);
+    expect(p.paid).toBe(0);
+    expect(p.spent).toBeCloseTo(545, 2);
+    expect(p.purchases).toBeCloseTo(520, 2);
+    expect(p.expenses).toBeCloseTo(25, 2);
+    expect([p.previous.from, p.previous.to]).toEqual(['2026-08-02', '2026-08-31']);
+    expect(p.previous.sold).toBe(0);
+    expect(p.previous.spent).toBe(0);
+  });
+
+  it('counts a payout on the day it was paid, not the day it sold', async () => {
+    Object.assign(harness.db.sales[0], { paid_at: new Date('2026-10-02T12:00:00Z'), paid_amount: 270 });
+    const sept = await period({ date: 'Custom', from: '2026-09-01', to: '2026-09-30' }, '2026-10-05T12:00:00Z');
+    expect(sept.sold).toBeCloseTo(273, 2);
+    expect(sept.paid).toBe(0);
+    const week = await period({ date: '7 Days' }, '2026-10-05T12:00:00Z');
+    expect(week.sold).toBe(0);
+    expect(week.paid).toBeCloseTo(270, 2);
+    expect(week.paidCount).toBe(1);
+    expect(week.previous.sold).toBe(0);
+  });
+
+  it('leaves cancelled sales out and has nothing to compare for All Time', async () => {
+    let p = await period({ date: 'All Time' });
+    expect(p.from).toBeNull();
+    expect(p.previous).toBeNull();
+    expect(p.sold).toBeCloseTo(273, 2);
+    harness.db.sales[0].status = 'CANCELLED';
+    p = await period({ date: 'All Time' });
+    expect(p.sold).toBe(0);
+  });
+
+  it('compares YTD with the same days last year', async () => {
+    const p = await period({ date: 'YTD' });
+    expect([p.from, p.to]).toEqual(['2026-01-01', '2026-09-30']);
+    expect([p.previous.from, p.previous.to]).toEqual(['2025-01-01', '2025-09-30']);
+  });
+
+  it('is served at /api/analytics/cashflow/period and checks the range', async () => {
+    const ok = await get('/api/analytics/cashflow/period?date=All%20Time');
+    expect(ok.status).toBe(200);
+    expect(ok.body.sold).toBeCloseTo(273, 2);
+    expect((await get('/api/analytics/cashflow/period?date=Custom&from=2026-09-10')).status).toBe(400);
+    expect((await get('/api/analytics/cashflow/period?date=Custom&from=2026-09-10&to=2026-09-01')).status).toBe(400);
+    expect((await get('/api/analytics/cashflow/period?date=Forever')).status).toBe(400);
+  });
+
+  it('only counts the signed-in user\'s records', async () => {
+    harness.db.expense.push({ id: 'other-exp-2', user_id: harness.ids.other, name: 'Not mine', amount: 999, date: new Date('2026-09-05T12:00:00Z'), tax_version: 0 });
+    const p = await period({ date: '30 Days' });
+    expect(p.expenses).toBeCloseTo(25, 2);
   });
 });
 

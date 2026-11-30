@@ -6,24 +6,52 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import CashFlow from './CashFlow';
-import { cashFlowFixture } from '../test/cashFlowFixture';
+import { cashFlowFixture, cashFlowPeriodFixture } from '../test/cashFlowFixture';
 
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 globalThis.IntersectionObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 
-const mocks = vi.hoisted(() => ({ data: null, apiFetch: null }));
+const mocks = vi.hoisted(() => ({ data: null, apiFetch: null, periodArgs: [] }));
 vi.mock('../hooks/useApi', () => ({
   useCashFlow: () => ({ data: mocks.data, isLoading: false, isFetching: false, isLoadingError: false, refetch: vi.fn() }),
+  useCashFlowPeriod: (...args) => { mocks.periodArgs.push(args); return { data: cashFlowPeriodFixture(), isFetching: false, refetch: vi.fn() }; },
   apiFetch: (...args) => mocks.apiFetch(...args),
 }));
 const res = (body, ok = true) => ({ ok, json: async () => structuredClone(body) });
 
 const page = () => render(<MemoryRouter><CashFlow /></MemoryRouter>);
 
-beforeEach(() => { mocks.data = cashFlowFixture(); mocks.apiFetch = vi.fn(async () => res({ enabled: false })); });
+beforeEach(() => { localStorage.clear(); mocks.periodArgs = []; mocks.data = cashFlowFixture(); mocks.apiFetch = vi.fn(async () => res({ enabled: false })); });
 afterEach(cleanup);
 
 describe('Cash Flow page', () => {
+  it('shows Sold, Paid to you, Owed to you and Spent with the change from the period before', () => {
+    page();
+    const tile = (name) => screen.getByText(name, { selector: 'span' }).closest('.card');
+    expect(tile('Sold')).toHaveTextContent('$1,250.00');
+    expect(tile('Sold')).toHaveTextContent('4 sales · after fees');
+    expect(tile('Sold')).toHaveTextContent('▲ $250 vs previous 30 days');
+    expect(tile('Paid to you')).toHaveTextContent('3 payouts received');
+    expect(tile('Paid to you')).toHaveTextContent('Same as previous 30 days');
+    expect(tile('Spent')).toHaveTextContent('$1,450 buys · $150 expenses');
+    expect(tile('Spent')).toHaveTextContent('▼ $300 vs previous 30 days');
+    expect(tile('Owed to you')).toHaveTextContent('$200 delivered, awaiting payout');
+    expect(screen.queryByText('Tied up now')).toBeNull();
+    expect(screen.queryByText('Net this month')).toBeNull();
+  });
+
+  it('switches the tiles range and remembers it', () => {
+    page();
+    expect(mocks.periodArgs.at(-1)[0]).toBe('30 Days');
+    fireEvent.click(screen.getByRole('button', { name: 'YTD' }));
+    expect(mocks.periodArgs.at(-1)[0]).toBe('YTD');
+    expect(screen.getByRole('button', { name: 'YTD' })).toHaveAttribute('aria-pressed', 'true');
+    expect(JSON.parse(localStorage.getItem('pt-cashflow-range')).date).toBe('YTD');
+    cleanup();
+    page();
+    expect(mocks.periodArgs.at(-1)[0]).toBe('YTD');
+  });
+
   it('lists who owes you, flags the late one, and opens to the sales inside', () => {
     page();
     const row = screen.getByRole('button', { name: /eBay Buyer/ });

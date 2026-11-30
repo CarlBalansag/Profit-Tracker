@@ -464,4 +464,85 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
   };
 }
 
-module.exports = { computeCashFlow, _internal: { cardBalances, lastOccurrence, nextOccurrenceAfter, dayInMonth } };
+// ── KPI totals for a date range ────────────────────────────────────────────
+// The Cash Flow tiles: what was sold, what was paid to you and what you spent
+// in a range, next to the same-length period just before it. Ranges match the
+// Dashboard's: '7 Days' and '30 Days' end today, 'YTD' is Jan 1 to today,
+// 'Custom' is two inclusive UTC days, 'All Time' has no start (and nothing to
+// compare with). Days are UTC days, like the rest of this file.
+function periodWindow(date, from, to, today) {
+  const end = addDays(today, 1);
+  if (date === '7 Days') return { start: addDays(today, -6), end };
+  if (date === '30 Days') return { start: addDays(today, -29), end };
+  if (date === 'YTD') return { start: new Date(Date.UTC(today.getUTCFullYear(), 0, 1)), end };
+  if (date === 'Custom' && from && to) return { start: utcDay(new Date(`${from}T00:00:00Z`)), end: addDays(new Date(`${to}T00:00:00Z`), 1) };
+  return { start: null, end };
+}
+
+// YTD compares with the same days last year; the others with the days just before.
+function previousWindow(date, win) {
+  if (!win.start) return null;
+  if (date === 'YTD') {
+    const back = (d) => new Date(Date.UTC(d.getUTCFullYear() - 1, d.getUTCMonth(), d.getUTCDate()));
+    return { start: back(win.start), end: back(win.end) };
+  }
+  const days = daysBetween(win.start, win.end);
+  return { start: addDays(win.start, -days), end: win.start };
+}
+
+async function computeCashFlowPeriod(prisma, userId, { date = '30 Days', from, to } = {}, now = new Date()) {
+  const today = utcDay(now);
+  const [rawInventories, rawSales, rawExpenses] = await Promise.all([
+    prisma.inventory.findMany({ where: { user_id: userId } }),
+    prisma.sales.findMany({ where: { inventory: { user_id: userId } }, include: { inventory: true } }),
+    prisma.expense.findMany({ where: { user_id: userId } }),
+  ]);
+  const inventories = rawInventories.map(exactInventory);
+  const sales = rawSales.map(exactSale);
+  const expenses = rawExpenses.map((e) => withExactFields(e, MAPPINGS.expense));
+  const realized = sales.filter(isRealizedSale).map((sale) => {
+    const { revenue } = saleEconomics(sale.inventory, sale);
+    return { sale, revenue, status: payoutStatus(sale) };
+  });
+
+  const totals = (win) => {
+    const inside = (d) => {
+      if (!d) return false;
+      const day = utcDay(d);
+      return (!win.start || day >= win.start) && day < win.end;
+    };
+    let sold = zero();
+    const soldSales = new Set();
+    let paid = zero();
+    const paidSales = new Set();
+    realized.forEach(({ sale, revenue, status }) => {
+      // Items sold together are one sale.
+      const key = sale.sale_group_id || sale.id;
+      if (inside(sale.sale_date)) { sold = sold.plus(revenue); soldSales.add(key); }
+      if (status !== 'unpaid' && inside(paidDateOf(sale))) { paid = paid.plus(payoutAmountOf(sale, revenue)); paidSales.add(key); }
+    });
+    const purchases = inventories.filter((inv) => inside(inv.purchase_date)).reduce((t, inv) => t.plus(grossBatchCost(inv)), zero());
+    const spentOnExpenses = expenses.filter((e) => inside(e.date)).reduce((t, e) => t.plus(decimal(e.amount || 0)), zero());
+    return {
+      sold: money(sold),
+      soldCount: soldSales.size,
+      paid: money(paid),
+      paidCount: paidSales.size,
+      spent: money(purchases.plus(spentOnExpenses)),
+      purchases: money(purchases),
+      expenses: money(spentOnExpenses),
+    };
+  };
+
+  const win = periodWindow(date, from, to, today);
+  const prev = previousWindow(date, win);
+  return {
+    date,
+    from: win.start ? isoDay(win.start) : null,
+    to: isoDay(addDays(win.end, -1)),
+    ...totals(win),
+    previous: prev ? { from: isoDay(prev.start), to: isoDay(addDays(prev.end, -1)), ...totals(prev) } : null,
+  };
+}
+
+module.exports = { computeCashFlow, computeCashFlowPeriod, _internal: { cardBalances, lastOccurrence, nextOccurrenceAfter, dayInMonth } };
