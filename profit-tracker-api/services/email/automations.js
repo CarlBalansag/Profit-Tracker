@@ -2,7 +2,11 @@
 // purchases made from order emails nobody entered. Every change goes through
 // the same status actions and Activity log as a person's change, with Undo.
 //   shipped   -> purchase gets its tracking number (Add Tracking)
-//   delivered -> purchase marked delivered; blank return-by date filled
+//   delivered -> purchase marked delivered; blank return-by date filled.
+//                Shipped to a cash-out instead (another state than home, or
+//                the cash-out sale's own tracking number): the cash-out sale
+//                moves to Delivered to Provider and the purchase isn't put
+//                On Hand.
 //   cancelled / refund -> a To-Do item; cancelling automatically is a
 //                 separate switch, off by default (it changes stock)
 const { Prisma } = require('@prisma/client');
@@ -12,6 +16,7 @@ const { trackChange } = activityLog;
 const { carrierFor, nameMatches, pairCashoutLines, CASHOUTS, lockOrder } = require('./match');
 const { markSalesPaid } = require('../markSalesPaid');
 const { labelFor } = require('./rules');
+const { stateOf } = require('./sorting');
 
 // Days a store usually allows for returns, when the user hasn't set one on
 // the vendor. Used only to fill a blank return-by date.
@@ -27,6 +32,49 @@ async function runAction(prisma, userId, row, action, payload, orderId = null) {
     await activityLog.logStatus(tx, userId, 'inventory', fresh, result, { source: 'email', extra: orderId ? { email_order_id: orderId } : {} });
   });
   return true;
+}
+
+// A cash-out sale that hasn't reached the provider yet.
+const CASHOUT_ON_THE_WAY = ['AWAITING_SHIPMENT', 'OUTBOUND'];
+const openCashoutSales = (prisma, userId, inventoryIds) => prisma.sales.findMany({
+  where: { inventory_id: { in: inventoryIds }, inventory: { user_id: userId }, workflow_type: 'CASHOUT', workflow_status: { in: CASHOUT_ON_THE_WAY } },
+});
+
+// Whether a delivered order went to a cash-out rather than to the user.
+// Returns null when it came to the user (or nothing says otherwise), else the
+// purchase's cash-out sales it reached, which can be none: shipped to another
+// state with no cash-out sale recorded yet still isn't On Hand.
+//   ship-to in the home state           -> the user's (null)
+//   ship-to in another state            -> cash-out (all its open cash-out sales)
+//   no ship-to, a cash-out sale has the
+//   order's tracking number             -> cash-out (those sales)
+function cashoutDelivery(order, homeState, row, sales) {
+  const state = stateOf(order.ship_to);
+  if (state && homeState && state === homeState) return null;
+  const mine = sales.filter((s) => s.inventory_id === row.id);
+  if (state && homeState) return mine;
+  const sameTracking = mine.filter((s) => s.tracking_number && (order.tracking_numbers || []).includes(s.tracking_number));
+  return sameTracking.length ? sameTracking : null;
+}
+
+// The cash-out sale's package reached the provider: Add Tracking (if it was
+// still Awaiting Shipment) then Delivered to Provider, each in Activity with Undo.
+async function deliverToProvider(prisma, userId, sale, tracking, deliveredAt, orderId) {
+  return prisma.$transaction(async (tx) => {
+    let fresh = await tx.sales.findFirst({ where: { id: sale.id, inventory: { user_id: userId } } });
+    if (!fresh || !CASHOUT_ON_THE_WAY.includes(fresh.workflow_status)) return false;
+    const log = (before, result) => activityLog.logStatus(tx, userId, 'sale', before, result, { source: 'email', extra: orderId ? { email_order_id: orderId } : {} });
+    if (fresh.workflow_status === 'AWAITING_SHIPMENT') {
+      const number = fresh.tracking_number || tracking;
+      if (!number || !statusTransitions.isActionAllowed(fresh, 'sale', 'add_outbound_tracking')) return false;
+      const shipped = await statusTransitions.applyTransition(tx, 'sale', fresh, 'add_outbound_tracking', { tracking_number: number, user_id: userId });
+      await log(fresh, shipped);
+      fresh = shipped.record;
+    }
+    const delivered = await statusTransitions.applyTransition(tx, 'sale', fresh, 'mark_delivered', { delivered_at: deliveredAt, user_id: userId });
+    await log(fresh, delivered);
+    return true;
+  });
 }
 
 // Only orders whose newest status hasn't been applied yet, picked in the
@@ -70,7 +118,7 @@ async function applyOrderUpdates(prisma, userId, settings) {
     include: { matches: { where: { state: 'linked', record_type: 'purchase' } } },
     orderBy: { last_seen: 'asc' },
   });
-  const summary = { tracking: 0, delivered: 0, attention: 0 };
+  const summary = { tracking: 0, delivered: 0, toProvider: 0, attention: 0 };
   for (const order of orders) {
     const ids = order.matches.flatMap((m) => m.record_ids);
     const rows = await prisma.inventory.findMany({ where: { id: { in: ids }, user_id: userId }, include: { vendor: { select: { default_return_days: true } } } });
@@ -83,8 +131,14 @@ async function applyOrderUpdates(prisma, userId, settings) {
       }
       if (settings.updateShipping && order.status === 'delivered') {
         const fresh = await prisma.inventory.findMany({ where: { id: { in: ids }, user_id: userId } });
+        const sales = await openCashoutSales(prisma, userId, fresh.map((r) => r.id));
         for (const r of fresh.filter((x) => statusTransitions.SYSTEM_ACTION_FROM.inventory.mark_delivered.includes(x.receiving_status))) {
-          if (await runAction(prisma, userId, r, 'mark_delivered', { delivered_at: order.last_seen }, order.id)) summary.delivered += 1;
+          const toCashout = cashoutDelivery(order, settings.homeState, r, sales);
+          if (toCashout) {
+            for (const sale of toCashout) {
+              if (await deliverToProvider(prisma, userId, sale, tracking, order.last_seen, order.id)) summary.toProvider += 1;
+            }
+          } else if (await runAction(prisma, userId, r, 'mark_delivered', { delivered_at: order.last_seen }, order.id)) summary.delivered += 1;
         }
       }
       if (settings.returnReminders && order.status === 'delivered') await fillReturnBy(prisma, userId, rows, order);
@@ -102,6 +156,52 @@ async function applyOrderUpdates(prisma, userId, settings) {
     }
   }
   return summary;
+}
+
+// Delivery emails used to put cash-out drop-ships On Hand. Within Undo's
+// window, each of those is undone (the purchase goes back to how it was) and
+// its cash-out sale moves to Delivered to Provider instead, which then waits
+// on the Automation page like any other change. The fixed entry and its undo
+// go to Done, marked as fixed by the sync. Undone entries aren't found again,
+// so this is a no-op once they're all fixed.
+async function repairCashoutDeliveries(prisma, userId, settings) {
+  if (!settings.updateShipping || !prisma.activityLog) return 0;
+  const since = new Date(Date.now() - activityLog.UNDO_WINDOW_DAYS * DAY);
+  const entries = await prisma.activityLog.findMany({
+    where: {
+      user_id: userId, source: 'email', kind: 'status', record_type: 'purchase', undone_at: null,
+      created_at: { gte: since }, detail: { path: ['action'], equals: 'mark_delivered' },
+    },
+    orderBy: { created_at: 'asc' },
+    take: 300,
+  });
+  if (!entries.length) return 0;
+  const orderIds = [...new Set(entries.map((e) => e.detail?.email_order_id).filter(Boolean))];
+  const orders = new Map((await prisma.emailOrder.findMany({ where: { id: { in: orderIds }, user_id: userId } })).map((o) => [o.id, o]));
+  const rows = new Map((await prisma.inventory.findMany({ where: { id: { in: entries.map((e) => e.record_id) }, user_id: userId, receiving_status: 'ON_HAND' } })).map((r) => [r.id, r]));
+  const sales = await openCashoutSales(prisma, userId, [...rows.keys()]);
+  let fixed = 0;
+  for (const entry of entries) {
+    const order = orders.get(entry.detail?.email_order_id);
+    const row = rows.get(entry.record_id);
+    if (!order || !row) continue;
+    const toCashout = cashoutDelivery(order, settings.homeState, row, sales);
+    if (!toCashout) continue;
+    try {
+      const { entry: undo } = await activityLog.undoActivity(userId, entry.id, { source: 'email' });
+      const stamp = { reviewed_at: new Date(), review_via: 'repair' };
+      await prisma.activityLog.update({ where: { id: entry.id }, data: { review_state: 'rejected', ...stamp } });
+      if (undo?.id) await prisma.activityLog.update({ where: { id: undo.id }, data: { review_state: 'confirmed', ...stamp } });
+      for (const sale of toCashout) {
+        await deliverToProvider(prisma, userId, sale, order.tracking_numbers[0], entry.detail?.fields?.received_at?.after || order.last_seen, order.id);
+      }
+      fixed += 1;
+    } catch (err) {
+      // Changed by hand since (or otherwise refused): left as it is.
+      console.error(`[email] cash-out delivery repair skipped for ${entry.id}: ${err?.status || err?.code || 'error'}`);
+    }
+  }
+  return fixed;
 }
 
 // Cash-out receipts (Points4Days): the items were scanned in and the money is
@@ -467,4 +567,4 @@ async function namePlaceholderPurchases(prisma, userId) {
   return named;
 }
 
-module.exports = { unappliedOrderIds, namePlaceholderPurchases, applyOrderUpdates, applyCashoutReceipt, applyCashoutReceipts, applyCashoutChecks, salesForAmount, createPurchasesFromOrder, payCheck, declineCheck, RETURN_DAYS };
+module.exports = { repairCashoutDeliveries, cashoutDelivery, unappliedOrderIds, namePlaceholderPurchases, applyOrderUpdates, applyCashoutReceipt, applyCashoutReceipts, applyCashoutChecks, salesForAmount, createPurchasesFromOrder, payCheck, declineCheck, RETURN_DAYS };

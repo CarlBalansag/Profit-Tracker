@@ -166,7 +166,7 @@ export default function Automation() {
             <p className="mx-auto mt-1 max-w-sm text-sm text-gray-400">
               {view === 'open'
                 ? 'When your email links an order, adds tracking or a receipt comes in, the change shows up here.'
-                : "Changes you've checked or undone move here, so you can still look them up."}
+                : "Changes you've checked or undone move here. You can still undo one for 30 days."}
             </p>
           </div>
         ) : (
@@ -188,16 +188,18 @@ export default function Automation() {
           onClose={() => setDetails(null)}
           onName={(name) => handleName(details.entry, name)}
           busy={busy}
-          actions={detailOpen ? (
+          actions={detailOpen || canUndo(details.entry) ? (
             <>
               {canUndo(details.entry) && (
                 <button type="button" disabled={busy} onClick={() => handleUndo(details.entry, details.change.kind)} className="page-btn page-btn-secondary">
                   <RotateCcw size={14} aria-hidden="true" /> {undoLabel(details.change.kind)}
                 </button>
               )}
-              <button type="button" disabled={busy} onClick={() => handleConfirm(details.entry)} className="page-btn page-btn-primary">
-                <Check size={14} aria-hidden="true" /> Looks right
-              </button>
+              {detailOpen && (
+                <button type="button" disabled={busy} onClick={() => handleConfirm(details.entry)} className="page-btn page-btn-primary">
+                  <Check size={14} aria-hidden="true" /> Looks right
+                </button>
+              )}
             </>
           ) : null}
         />

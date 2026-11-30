@@ -459,7 +459,7 @@ async function linkMatch(prisma, userId, matchId, { auto = false } = {}) {
   const filled = await fillBlanks(prisma, userId, match.order, match);
   if (auto) await logAutoLink(prisma, userId, match);
   // The user reviewed this link (Review & link): nothing left to confirm.
-  else if (filled?.activity?.id) await prisma.activityLog.update({ where: { id: filled.activity.id }, data: { review_state: 'confirmed', reviewed_at: new Date() } });
+  else if (filled?.activity?.id) await prisma.activityLog.update({ where: { id: filled.activity.id }, data: { review_state: 'confirmed', reviewed_at: new Date(), review_via: 'link' } });
   return match;
 }
 

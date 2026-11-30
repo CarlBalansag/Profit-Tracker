@@ -22,8 +22,16 @@ export const undoText = (kind) => UNDO_TEXT[kind] || 'Put back what this change 
 export const undoLabel = (kind) => (kind === 'sorted' ? "It's business" : 'Undo');
 
 export const isOpen = (entry) => !entry.review_state && !entry.undone_at;
-export const canUndo = (entry) => isOpen(entry) && (entry.kind === 'event' || entry.undo_state === 'available');
+// Open changes, and ones already marked as looking right (Done), can still be
+// undone within Undo's window. Ones already undone can't.
+// The sync's own repair (taking back an On Hand) isn't offered: undoing it would
+// put the cash-out item On Hand again. Undo the cash-out delivery instead.
+export const canUndo = (entry) => !takenBack(entry) && entry.review_via !== 'repair' && (entry.kind === 'event' || entry.undo_state === 'available');
 export const takenBack = (entry) => entry.review_state === 'rejected' || Boolean(entry.undone_at);
+
+// How a change in Done was marked as looking right.
+const VIA_TEXT = { one: 'You checked it', all: 'All look right', link: 'You linked it', repair: 'Fixed by a later sync' };
+export const confirmedVia = (entry) => VIA_TEXT[entry.review_via] || 'Looks right';
 
 export const dayKey = (iso) => new Date(iso).toDateString();
 export function dayLabel(iso) {

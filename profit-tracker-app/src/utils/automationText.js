@@ -5,6 +5,8 @@
 import { describeActivity } from './activityText';
 
 const STATUS_TITLES = { add_tracking: 'Added tracking', mark_delivered: 'Marked delivered', cancel: 'Cancelled the purchase', receipt_received: 'Receipt received' };
+// A cash-out sale's package (shipped straight from the store) reached the provider.
+const SALE_STATUS_TITLES = { add_outbound_tracking: 'Added tracking', mark_delivered: 'Delivered to the cash-out' };
 const FIELD_LABELS = { order_number: 'Order #', tracking_number: 'Tracking', carrier: 'Carrier', return_by_date: 'Return by' };
 const SERIALS = /^Serials \(([^)]*)\): (.+)$/m;
 
@@ -33,7 +35,12 @@ export function describeAutomation(entry) {
   if (entry.kind === 'status') {
     const tracking = d.fields?.tracking_number?.after;
     const kind = d.action === 'cancel' ? 'details' : d.action === 'receipt_received' ? 'paid' : 'shipping';
-    return { kind, title: STATUS_TITLES[d.action] || base.title, subject, facts: [tracking, base.change].filter(Boolean), details: [] };
+    // The sync took back its own On Hand: the package went to a cash-out.
+    if (entry.reverts_id && entry.review_via === 'repair') {
+      return { kind: 'shipping', title: 'Not On Hand: it went to a cash-out', subject, facts: [base.change].filter(Boolean), details: [] };
+    }
+    const title = (entry.record_type === 'sale' && SALE_STATUS_TITLES[d.action]) || STATUS_TITLES[d.action] || base.title;
+    return { kind, title, subject, facts: [tracking, base.change].filter(Boolean), details: [] };
   }
 
   if (d.action === 'create') {

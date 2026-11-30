@@ -97,6 +97,9 @@ const DELIVERED_STATUS = 'Delivered';
  * transaction: a partial failure must not leave one row holding a carrier
  * result the others never got.
  *
+ * A purchase shipped straight to a cash-out (droppedAtCashout) is never put
+ * On Hand by a delivery; its cash-out sale still moves to Delivered to Provider.
+ *
  * Rows the carrier reports delivered also take their mark_delivered transition
  * in the same transaction. That is gated by statusTransitions.SYSTEM_ACTION_FROM,
  * so a repeated or late check is idempotent and can never move a row backward,
@@ -109,6 +112,28 @@ const DELIVERED_STATUS = 'Delivered';
  *
  * `clients` is passed straight through to refreshTracking for tests.
  */
+// Purchases whose package went straight to a cash-out, not to the user, so
+// "delivered" must not put them On Hand (their cash-out sale is what was
+// delivered). Same rule as the email automation: a cash-out sale on the
+// purchase carries this tracking number, or the store's order email for
+// this tracking number ships to another state than the user's home state.
+const stateOf = (shipTo) => (String(shipTo || '').match(/,\s*([A-Z]{2})$/) || [])[1] || null;
+async function droppedAtCashout(prisma, userId, trackingNumber, inventoryRows, saleRows) {
+  const ids = new Set(saleRows.filter((s) => s.workflow_type === 'CASHOUT').map((s) => s.inventory_id));
+  if (ids.size === inventoryRows.length || !prisma.emailOrder) return ids;
+  const { getSettings } = require('./email/settings');
+  const { homeState } = await getSettings(prisma, userId);
+  if (!homeState) return ids;
+  const orders = await prisma.emailOrder.findMany({
+    where: { user_id: userId, tracking_numbers: { has: trackingNumber }, ship_to: { not: null } },
+    select: { ship_to: true },
+  });
+  if (orders.some((o) => stateOf(o.ship_to) && stateOf(o.ship_to) !== homeState)) {
+    for (const row of inventoryRows) ids.add(row.id);
+  }
+  return ids;
+}
+
 async function refreshSharedTracking({ prisma, userId, trackingNumber, clients }) {
   // Every row of either kind that this one carrier request answers for.
   const [inventoryRows, saleRows] = await Promise.all([
@@ -122,6 +147,9 @@ async function refreshSharedTracking({ prisma, userId, trackingNumber, clients }
 
   const delivered = Boolean(tracking_info.trackable) && tracking_info.status === DELIVERED_STATUS;
   const deliveredAt = delivered ? (tracking_info.deliveredAt || tracking_info.checkedAt) : null;
+  const toCashout = delivered && inventoryRows.length
+    ? await droppedAtCashout(prisma, userId, trackingNumber, inventoryRows, saleRows)
+    : new Set();
 
   return prisma.$transaction(async (tx) => {
     const updated = { tracking_info, inventory: [], sales: [], advanced: [] };
@@ -134,7 +162,8 @@ async function refreshSharedTracking({ prisma, userId, trackingNumber, clients }
       for (const row of rows) {
         await model.update({ where: { id: row.id }, data: { tracking_info } });
         let record = { ...row, tracking_info };
-        const eligible = statusTransitions.SYSTEM_ACTION_FROM[kind].mark_delivered.includes(row[statusField]);
+        const eligible = statusTransitions.SYSTEM_ACTION_FROM[kind].mark_delivered.includes(row[statusField])
+          && !(kind === 'inventory' && toCashout.has(row.id));
         if (delivered && eligible) {
           const result = await statusTransitions.applyTransition(
             tx, kind, row, 'mark_delivered', { delivered_at: deliveredAt, user_id: userId },
