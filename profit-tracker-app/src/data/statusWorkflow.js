@@ -86,6 +86,7 @@ const RECORD_STATUS_LABELS = {
   ON_HAND: 'On Hand',
   PURCHASED: 'Purchased',
   SHIPPED_IN: 'Shipped In',
+  INBOUND: 'Inbound',
   DELIVERED: 'Delivered',
   SCANNED_IN: 'Scanned In',
   LISTED: 'Listed',
@@ -195,6 +196,10 @@ export const SALE_STATUS_ORDER = [...SALE_FORWARD_ORDER, ...SALE_EXCEPTION_STATU
 export const STATUS_ORDER = [...INVENTORY_RECEIVING_STATUSES, ...SALE_STATUS_ORDER];
 
 // Every status a sale on `workflowType` may legitimately be corrected to.
+// One label for any stored status, new step names first ("Waiting for
+// Payment"), then the old column's ("Shipped Out").
+export const anyStatusLabel = (status) => DISPLAY_LABELS[status] || recordStatusLabel(status);
+
 export const correctableSaleStatuses = (workflowType) => {
   const path = SALE_STATUSES_BY_WORKFLOW[workflowType] || SALE_STATUSES_BY_WORKFLOW[DEFAULT_SALE_WORKFLOW];
   return [...path, ...SALE_EXCEPTION_STATUSES];

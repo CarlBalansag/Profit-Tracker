@@ -21,7 +21,8 @@ import ProductNoteButton from '../components/ProductNoteButton';
 import { detectCarrier } from '../utils/carrier';
 import { orderTransactionRows } from '../utils/transactionRowOrder';
 import { isValidRange, rangeLabel } from '../utils/dateRange';
-import { recordStatusLabel } from '../data/statusWorkflow';
+import { anyStatusLabel, correctableSaleStatuses, INVENTORY_RECEIVING_STATUSES, SALE_STATUS_ORDER } from '../data/statusWorkflow';
+import { purchaseDisplayStatus, partlySoldText, purchaseArrivalStatus, purchaseEditStatus, statusKey, saleShownStatus } from '../utils/purchaseSold';
 import { formatMoney, formatDollars, formatSignedDollars } from '../utils/money';
 import { csvText, downloadFile } from '../utils/downloads';
 import LoadError from '../components/UI/LoadError';
@@ -42,7 +43,22 @@ function EditInput({ value, onChange, type = 'text', className = '', label }) {
 // ─── Status badge ─────────────────────────────────────────────────────────────
 export const STATUS_COLORS = {
   'PRE ORDER':     'bg-indigo-500/10 text-indigo-400 border-indigo-500/20',
+  PRE_ORDER:       'bg-indigo-500/10 text-indigo-400 border-indigo-500/20',
   'ON HAND':       'bg-teal-500/10 text-teal-400 border-teal-500/20',
+  ON_HAND:         'bg-teal-500/10 text-teal-400 border-teal-500/20',
+  INBOUND:         'bg-purple-500/10 text-purple-400 border-purple-500/20',
+  // Sale steps as Statuses names them. Classes, not inline colours, so the
+  // light theme recolours them like every other badge.
+  AWAITING_SHIPMENT:          'bg-green-500/10 text-green-400 border-green-500/20',
+  AWAITING_HANDOFF:           'bg-green-500/10 text-green-400 border-green-500/20',
+  OUTBOUND:                   'bg-sky-500/10 text-sky-400 border-sky-500/20',
+  DELIVERED_TO_PROVIDER:      'bg-orange-500/10 text-orange-400 border-orange-500/20',
+  DELIVERED_TO_AUTHENTICATOR: 'bg-orange-500/10 text-orange-400 border-orange-500/20',
+  HANDED_OVER:                'bg-orange-500/10 text-orange-400 border-orange-500/20',
+  AUTHENTICATING:             'bg-violet-500/10 text-violet-400 border-violet-500/20',
+  WAITING_FOR_PAYMENT:        'bg-amber-500/10 text-amber-400 border-amber-500/20',
+  RETURN_IN_PROGRESS:         'bg-red-500/10 text-red-400 border-red-500/20',
+  AUTHENTICATION_FAILED:      'bg-rose-500/10 text-rose-400 border-rose-500/20',
   PURCHASED:       'bg-blue-500/10 text-blue-400 border-blue-500/20',
   SHIPPED_IN:      'bg-purple-500/10 text-purple-400 border-purple-500/20',
   SHIPPED_OUT:     'bg-sky-500/10 text-sky-400 border-sky-500/20',
@@ -62,8 +78,19 @@ function StatusBadge({ status }) {
   const cls = STATUS_COLORS[status?.toUpperCase()] || STATUS_COLORS.PURCHASED;
   return (
     <span className={`px-2 py-0.5 rounded text-[11px] font-bold tracking-wider border uppercase ${cls}`}>
-      {recordStatusLabel(status)}
+      {anyStatusLabel(status)}
     </span>
+  );
+}
+
+// A row's status as shown: a purchase with none left reads Sold, and a partly
+// sold one adds "2 of 6 sold" (see utils/purchaseSold.js).
+function RowStatus({ row }) {
+  return (
+    <>
+      <StatusBadge status={row.displayStatus || row.status} />
+      {row.soldText && <span className="text-[11px] text-gray-500 whitespace-nowrap">{row.soldText}</span>}
+    </>
   );
 }
 
@@ -93,6 +120,9 @@ const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED'
 // marking a purchase COMPLETED or CANCELLED with no sale), so only sale rows
 // need the narrower list.
 const SALE_STATUSES = ['SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
+// The status filter lists what rows show: a purchase's arrival status or Sold,
+// and a sale's step on Statuses.
+const FILTER_STATUSES = [...new Set([...INVENTORY_RECEIVING_STATUSES, 'SOLD', ...SALE_STATUS_ORDER])];
 
 const ALL_COLUMNS = [
   { key: 'date',     label: 'Date' },
@@ -374,7 +404,8 @@ const Transactions = () => {
       qty: row.qty,
       cost: row.rawCost,
       sale: row.rawSale,
-      status: row.status,
+      status: row.editStatus ?? row.status,
+      editStatus: row.editStatus,
       isSale: row.isSale,
       rawId: row.rawId,
       saleId: row.saleId,
@@ -424,7 +455,8 @@ const Transactions = () => {
         body.sales.push({
           id: editData.saleId,
           quantity,
-          status: editData.status,
+          // A sale with a Statuses step edits that step; an older one its old status.
+          ...(editData.editStatus ? { workflow_status: editData.status } : { status: editData.status }),
           platform_id: editData.platformId || null,
           unit_price: !isNaN(parsedSale) ? parsedSale : undefined,
           commission_fee: parseFloat(editData.commission_fee) || 0,
@@ -531,6 +563,10 @@ const Transactions = () => {
         payment: inv.payment_method?.name || '',
         paymentMethodId: inv.payment_method_id || '',
         status: inv.status || 'PURCHASED',
+        // Shown: the arrival status Statuses uses, or Sold once none are left.
+        displayStatus: purchaseDisplayStatus(inv, purchaseArrivalStatus(inv)),
+        editStatus: purchaseEditStatus(inv),
+        soldText: partlySoldText(inv),
         tax: Number(inv.sales_tax) || 0,
         shipping: Number(inv.shipping_cost_inbound) || 0,
         category: inv.category || null,
@@ -580,6 +616,10 @@ const Transactions = () => {
           payment: inv.payment_method?.name || '',
           paymentMethodId: inv.payment_method_id || '',
           status: sale.status || 'SOLD',
+          // Shown and edited: the sale's step on Statuses.
+          displayStatus: saleShownStatus(sale),
+          editStatus: sale.workflow_status || undefined,
+          workflowType: sale.workflow_type || null,
           tax: allocatedTax,
           shipping: allocatedShipping,
           category: inv.category || null,
@@ -662,7 +702,7 @@ const Transactions = () => {
       if (!row.product.toLowerCase().includes(q) && !row.vendor.toLowerCase().includes(q) && !row.platform.toLowerCase().includes(q))
         return false;
     }
-    if (filterStatus && row.status?.toUpperCase() !== filterStatus.toUpperCase()) return false;
+    if (filterStatus && statusKey(row.displayStatus || row.status) !== statusKey(filterStatus)) return false;
     if (filterVendorId && row.vendorId !== filterVendorId) return false;
     if (filterPlatformId && row.platformId !== filterPlatformId) return false;
     if (filterPaymentId && row.paymentMethodId !== filterPaymentId) return false;
@@ -721,7 +761,7 @@ const Transactions = () => {
       Cashback: amount(row.cashback),
       Profit: amount(row.profit),
       'Payment Method': row.payment || '',
-      Status: recordStatusLabel(row.status),
+      Status: anyStatusLabel(row.displayStatus || row.status),
       // A sale's own number, never the one its purchase arrived under.
       'Tracking Number': (row.isSale ? row.saleTracking : row.tracking_number) || '',
     }));
@@ -983,7 +1023,7 @@ const Transactions = () => {
               className="bg-[#16181d] border border-white/5 rounded-lg px-3 py-2 text-sm text-gray-300 focus:outline-none focus:border-white/20 appearance-none"
             >
               <option value="">All Statuses</option>
-              {STATUSES.map(s => <option key={s} value={s}>{recordStatusLabel(s)}</option>)}
+              {FILTER_STATUSES.map(s => <option key={s} value={s}>{s === 'SOLD' ? 'Sold (none left)' : anyStatusLabel(s)}</option>)}
             </select>
             <select
               aria-label="Filter by store"
@@ -1136,7 +1176,7 @@ const Transactions = () => {
               {row.date && <span>{row.date}</span>}
               {row.vendor && <span>{row.vendor}</span>}
               {row.platform && <span className="text-gray-400">{row.platform}</span>}
-              <StatusBadge status={row.status} />
+              <RowStatus row={row} />
               <ReceiptTag receipt={row.receipt} onPick={pickReceipt} />
             </div>
 
@@ -1459,10 +1499,10 @@ const Transactions = () => {
                               label="Status"
                               value={editData.status}
                               onChange={v => setEditData(d => ({ ...d, status: v }))}
-                              options={(row.isSale ? SALE_STATUSES : STATUSES).map(s => ({ id: s, name: recordStatusLabel(s) }))}
+                              options={(row.isSale ? (row.editStatus ? correctableSaleStatuses(row.workflowType) : SALE_STATUSES) : STATUSES).map(s => ({ id: s, name: anyStatusLabel(s) }))}
                               placeholder=""
                             />
-                          ) : <StatusBadge status={row.status} />}
+                          ) : <span className="flex flex-wrap items-center gap-x-2 gap-y-1"><RowStatus row={row} /></span>}
                         </td>
                       );
                       case 'retail': return (

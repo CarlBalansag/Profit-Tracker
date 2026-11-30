@@ -12,11 +12,12 @@ import { addDays, daysBetween } from '../utils/returnWindow';
 import { accountsForStore, accountLabel, validAccountId } from '../utils/storeAccounts';
 import TransactionNotesPanel from './TransactionNotesPanel';
 import RefundsPanel from './RefundsPanel';
-import { recordStatusLabel } from '../data/statusWorkflow';
+import { recordStatusLabel, anyStatusLabel, correctableSaleStatuses } from '../data/statusWorkflow';
+import { purchaseEditStatus } from '../utils/purchaseSold';
 import { RECEIPT_ACCEPT, MAX_RECEIPT_BYTES, attachInventoryReceipt, readReceiptFile, validateReceiptFile } from '../hooks/receiptUpload';
 import { isExpiringReceiptLink, openReceiptInNewTab } from '../utils/receiptLink';
 
-const STATUSES = ['Pre Order', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
+const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
 // Same list as Add Transaction.
 const CATEGORIES = ['Electronics', 'Apparel', 'Home', 'Grocery', 'Auto', 'Sports', 'Other'];
 const SALE_STATUSES = ['SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
@@ -203,7 +204,8 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
             product_name:            d.product_name ?? '',
             // Saved name, for note lookups (not live-edited; not sent on save)
             _savedProductName:       d.product_name ?? '',
-            status:                  d.status ?? 'PURCHASED',
+            // The arrival status Statuses shows, in this list's vocabulary.
+            status:                  purchaseEditStatus(d),
             vendor_id:               d.vendor_id ?? '',
             account_id:              d.account_id ?? '',
             purchase_date:           d.purchase_date ? d.purchase_date.split('T')[0] : '',
@@ -242,11 +244,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
               platform_id:     s.platform_id ?? '',
               buyer_id:        s.buyer_id ?? '',
               status:          s.status ?? 'SOLD',
-              // Read-only here (the save projection below deliberately omits
-              // it): isRealizedSale reads both status columns, so without it
-              // this editor's realized summary would disagree with the
-              // Transactions row for the same sale.
+              // The sale's step on Statuses: what Sale Status shows and edits
+              // (isRealizedSale also reads it, so the realized summary here
+              // agrees with the Transactions row).
               workflow_status: s.workflow_status ?? null,
+              workflow_type:   s.workflow_type ?? null,
               sale_date:       toDateInput(s.sale_date),
               payout_date:     toDateInput(s.payout_date),
               taxable:         s.taxable ?? true,
@@ -398,6 +400,8 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
             // existing writable() semantics to keep the stored status
             // untouched when it isn't actually being changed.
             status:             SALE_STATUSES.includes(s.status) ? s.status : undefined,
+            // Unchanged it's a no-op on the server; changed, it moves the step.
+            workflow_status:    s.workflow_status || undefined,
             sale_date:          s.sale_date || undefined,
             payout_date:        s.payout_date || null,
             taxable:            s.taxable,
@@ -753,10 +757,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                                 />
                               </Field>
                               <Field label="Sale Status">
+                                {/* The step Statuses shows; a sale from before steps existed edits its old status. */}
                                 <Sel
-                                  value={sale.status}
-                                  onChange={v => setSale(i, 'status', v)}
-                                  options={SALE_STATUSES.map(s => ({ id: s, name: recordStatusLabel(s) }))}
+                                  value={sale.workflow_status || sale.status}
+                                  onChange={v => setSale(i, sale.workflow_status ? 'workflow_status' : 'status', v)}
+                                  options={(sale.workflow_status ? correctableSaleStatuses(sale.workflow_type) : SALE_STATUSES).map(s => ({ id: s, name: anyStatusLabel(s) }))}
                                 />
                               </Field>
                             </div>

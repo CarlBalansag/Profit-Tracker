@@ -44,24 +44,26 @@ describe('status labels on Transactions', () => {
     expect(within(card).getByText('10')).toBeTruthy();
   });
 
+  // The filter lists the statuses Statuses uses; Inbound also finds purchases
+  // that only have the old "Shipped In".
   it('shows friendly names in the filter while keeping the stored value', () => {
     mountTransactions();
-    const option = screen.getByRole('option', { name: 'Shipped In' });
-    expect(option.value).toBe('SHIPPED_IN');
-    expect(screen.queryByRole('option', { name: 'SHIPPED_IN' })).toBeNull();
+    const option = screen.getByRole('option', { name: 'Inbound' });
+    expect(option.value).toBe('INBOUND');
+    expect(screen.queryByRole('option', { name: 'INBOUND' })).toBeNull();
   });
 
-  it('still filters by the stored status after the rename', () => {
+  it('still filters old Shipped In rows after the rename', () => {
     mountTransactions();
-    const select = screen.getByRole('option', { name: 'Shipped In' }).closest('select');
-    fireEvent.change(select, { target: { value: 'SHIPPED_IN' } });
+    const select = screen.getByRole('option', { name: 'Inbound' }).closest('select');
+    fireEvent.change(select, { target: { value: 'INBOUND' } });
     const card = screen.getByText('Unsold Units').parentElement;
     expect(within(card).getByText('3')).toBeTruthy();
   });
 
   it.each([
-    ['Pre-order', 'Pre Order', '4'],
-    ['On Hand', 'On Hand', '1'],
+    ['Pre-order', 'PRE_ORDER', '4'],
+    ['On Hand', 'ON_HAND', '1'],
   ])('filters %s rows, whose stored status is mixed case', (label, value, units) => {
     mountTransactions();
     const select = screen.getByRole('option', { name: label }).closest('select');

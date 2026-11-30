@@ -9,6 +9,23 @@ const dateValue = value => value ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? 
 // from a wider object (e.g. a sale row that also carries an `id`) can't leak
 // extra columns into the write. Money/int fields already arrive coerced by
 // zod; dates and the boolish fields still need converting for Prisma.
+// A sale's status picked in an edit form. workflow_status is the step Statuses
+// shows and must be one of this sale's own workflow (same list as Statuses'
+// correct step); an old-vocabulary `status` change (e.g. SHIPPED_OUT) moves it
+// too. The old column follows for the statuses both share, as on Statuses.
+function saleStatusEdit(existing, sale) {
+  let target = sale.workflow_status;
+  if (target === undefined && sale.status !== undefined && sale.status !== existing.status) {
+    target = statusTransitions.legacyWorkflowStatus(sale.status, existing.workflow_type) || undefined;
+  }
+  if (target === undefined || target === existing.workflow_status) return {};
+  const workflow = statusTransitions.resolveSaleWorkflow(existing.workflow_type);
+  const valid = [...statusTransitions.SALE_STATUSES_BY_WORKFLOW[workflow], ...statusTransitions.SALE_EXCEPTION_STATUSES];
+  if (!valid.includes(target)) throw fail(400, `That status isn't a step for this sale. Pick one of: ${valid.join(', ')}`);
+  if (statusTransitions.reopensRestoredSale(existing, { workflow_status: target })) throw fail(409, statusTransitions.REOPEN_REFUSED_MESSAGE);
+  return { workflow_status: target, workflow_status_changed_at: new Date(), ...statusTransitions.legacySaleStatusPatch(target) };
+}
+
 function writable(data, schema) {
   const result = {};
   for (const key of Object.keys(schema.shape)) {
@@ -94,12 +111,13 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
       if (advanced.data.receiving_status) inventoryData.receiving_status_changed_at = new Date();
     }
     if (existing.status?.toUpperCase().includes('PRE') && inventoryData.status === 'On Hand') inventoryData.received_date = new Date();
+    Object.assign(inventoryData, statusTransitions.legacyStatusEditPatch(existing, payload.inventory.status));
     await tx.inventory.update({ where: { id: inventoryId }, data: inventoryData });
 
     for (const sale of payload.sales) {
       const saleClaim = await tx.sales.updateMany({
         where: { id: sale.id, inventory_id: inventoryId, quantity: byId.get(sale.id).quantity },
-        data: writable(sale, updateSale),
+        data: { ...writable(sale, updateSale), ...saleStatusEdit(byId.get(sale.id), sale) },
       });
       if (saleClaim.count !== 1) throw fail(409, 'Sale changed while saving. Reload and retry.');
     }
