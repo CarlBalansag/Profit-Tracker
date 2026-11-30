@@ -497,9 +497,12 @@
     background-color: var(--dp-accent-solid) !important;
   }
 
-  .carbon-workspace button:is([class^="bg-green"],[class*=" bg-green"]) {
-    background-color: var(--dp-green-text) !important;
-    border-color: var(--dp-green-text) !important;
+  /* Solid green buttons only. A tint such as bg-green-500/10 keeps its light
+     green fill; painting it solid hid its green text (1:1). White on the
+     darker green below reads at 5.4:1 in both themes. */
+  .carbon-workspace button:is([class~="bg-green-500"],[class~="bg-green-600"],[class~="bg-green-700"],[class~="bg-emerald-500"],[class~="bg-emerald-600"]) {
+    background-color: var(--dp-green-solid, #137a3a) !important;
+    border-color: var(--dp-green-solid, #137a3a) !important;
     color: #fff !important;
     box-shadow: none !important;
   }
@@ -1859,4 +1862,200 @@ nav[aria-label="Main"] :is(a, button):focus-visible {
 @media (max-width: 359px) {
   .schedule-c-page [role="tablist"] { gap: 2px; }
   .schedule-c-page [role="tablist"] > [role="tab"] { padding-left: 5px; padding-right: 5px; font-size: 12px; letter-spacing: normal; }
+}
+
+/* ---------------------------------------------------------------------------
+ * Add Transaction and Record Sale (components/UI/FormBits.jsx).
+ * One look for both forms: themed labels, inline errors, a stepper, sliding
+ * tabs, the sold switch and the saved screen. Motion is one ease (fast out,
+ * soft landing) and stays off anything the reader is typing into.
+ * ------------------------------------------------------------------------- */
+:root { --dp-green-solid: #137a3a; --pt-ease-out: cubic-bezier(0.16, 1, 0.3, 1); }
+
+.pt-label { display: block; font-size: 12px; font-weight: 500; line-height: 1.35; }
+@layer components {
+  .carbon-workspace .pt-form label.pt-label,
+  .glass-workspace .pt-form label.pt-label { letter-spacing: normal !important; }
+}
+/* The app's text-xs is 11.4px; on these forms small print stays readable. */
+.pt-form .text-xs { font-size: 12.5px; line-height: 1.45; }
+.pt-field-hint { margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--dp-text-muted); }
+.pt-field-error {
+  margin-top: 6px; font-size: 12.5px; line-height: 1.4; font-weight: 500;
+  color: var(--dp-red-text);
+  animation: pt-rise 220ms var(--pt-ease-out) backwards;
+}
+.carbon-workspace :is(input, select, textarea)[aria-invalid="true"],
+.glass-workspace :is(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--dp-red-text) !important;
+}
+.pt-form :is(input, select, textarea) { scroll-margin-top: 96px; scroll-margin-bottom: 96px; }
+.pt-form :is(input, select, textarea):disabled { opacity: 0.45; cursor: not-allowed; }
+
+.dp-form-section-title {
+  margin: 0; font-size: 12px; font-weight: 600; line-height: 1.2;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--dp-text-label);
+}
+.pt-section-icon { flex-shrink: 0; color: var(--dp-accent-text); }
+
+/* Quantity: − [ n ] + */
+.pt-stepper {
+  display: flex; align-items: stretch; overflow: hidden;
+  border: 1px solid var(--dp-border); border-radius: 8px; background: var(--dp-card-bg);
+  transition: border-color 0.15s;
+}
+.pt-stepper:focus-within { border-color: var(--dp-accent); }
+.pt-stepper > button {
+  flex-shrink: 0; width: 38px; display: grid; place-items: center;
+  color: var(--dp-text-secondary); transition: background-color 0.15s, color 0.15s, opacity 0.15s;
+}
+.pt-stepper > button:hover:not(:disabled) { background: var(--dp-hover-bg); color: var(--dp-text-primary); }
+.pt-stepper > button:active:not(:disabled) { background: var(--dp-hover-bg); }
+.pt-stepper > button:disabled { opacity: 0.35; cursor: default; }
+.pt-stepper > button:focus-visible { outline: 2px solid var(--dp-accent-text); outline-offset: -2px; }
+.carbon-workspace .pt-stepper input,
+.glass-workspace .pt-stepper input { border: 0 !important; background: transparent !important; border-radius: 0 !important; }
+@media (pointer: coarse) { .pt-stepper > button { width: 44px; min-height: 44px; } }
+
+/* Tabs whose underline slides to the chosen one. */
+.pt-tabs {
+  position: relative; display: grid;
+  /* Equal tabs, at most 9rem each, so the marker is exactly one tab wide. */
+  grid-template-columns: repeat(var(--tab-count), minmax(0, 1fr));
+  max-width: calc(var(--tab-count) * 9rem);
+  border-bottom: 1px solid var(--dp-border);
+}
+.pt-tabs > [role="tab"] {
+  padding: 10px 8px; font-size: 13px; font-weight: 600; color: var(--dp-text-muted);
+  transition: color 0.2s;
+}
+.pt-tabs > [role="tab"]:hover { color: var(--dp-text-primary); }
+.pt-tabs > [role="tab"][aria-selected="true"] { color: var(--dp-accent-text); }
+.pt-tabs > [role="tab"]:focus-visible { outline: 2px solid var(--dp-accent-text); outline-offset: -2px; border-radius: 6px; }
+.pt-tabs-ink {
+  position: absolute; left: 0; bottom: -1px; height: 2px; border-radius: 2px;
+  width: calc(100% / var(--tab-count)); background: var(--dp-accent);
+  transform: translateX(calc(var(--tab-index) * 100%));
+  transition: transform 360ms var(--pt-ease-out);
+}
+@media (pointer: coarse) { .pt-form .pt-tabs > button[role="tab"] { min-height: 44px; } }
+
+/* "Has this item been sold?" switch row. */
+.pt-switch-row {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 14px 18px; border-radius: 12px; text-align: left;
+  border: 1px solid var(--dp-border); background: var(--dp-card-bg);
+  transition: border-color 0.2s, background-color 0.2s;
+}
+.pt-switch-row:hover { border-color: var(--dp-border-hover); }
+.pt-switch-row:focus-visible { outline: 2px solid var(--dp-accent-text); outline-offset: 2px; }
+.pt-switch-row .pt-switch-title { font-size: 14px; font-weight: 600; color: var(--dp-text-primary); transition: color 0.2s; }
+.pt-switch-row .pt-switch-sub { margin-top: 2px; font-size: 12px; color: var(--dp-text-muted); }
+.pt-switch-row .pt-switch-icon { color: var(--dp-text-muted); transition: color 0.2s; }
+.pt-switch-row[aria-checked="true"] {
+  border-color: color-mix(in srgb, var(--dp-green-text) 40%, transparent);
+  background: var(--dp-green-bg);
+}
+.pt-switch-row[aria-checked="true"] :is(.pt-switch-title, .pt-switch-icon) { color: var(--dp-green-text); }
+.pt-switch-track {
+  position: relative; flex-shrink: 0; width: 40px; height: 22px; border-radius: 999px;
+  background: color-mix(in srgb, var(--dp-text-muted) 35%, transparent);
+  transition: background-color 0.25s;
+}
+.pt-switch-track::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transition: transform 280ms var(--pt-ease-out);
+}
+.pt-switch-row[aria-checked="true"] .pt-switch-track { background: var(--dp-green-solid); }
+.pt-switch-row[aria-checked="true"] .pt-switch-track::after { transform: translateX(18px); }
+
+/* Summary card figures */
+.pt-summary { font-size: 14px; }
+.pt-summary-total { font-size: 26px; font-weight: 650; line-height: 1.1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.pt-gain { color: var(--dp-green-text); }
+.pt-loss { color: var(--dp-red-text); }
+
+/* Something new on the form (a section, a row, a found match) rises in. */
+.pt-reveal { animation: pt-rise 340ms var(--pt-ease-out) backwards; }
+.pt-form-in > * { animation: pt-rise 440ms var(--pt-ease-out) backwards; }
+.pt-form-in > :nth-child(2) { animation-delay: 50ms; }
+.pt-form-in > :nth-child(3) { animation-delay: 100ms; }
+.pt-form-in > :nth-child(4) { animation-delay: 150ms; }
+.pt-form-in > :nth-child(5) { animation-delay: 200ms; }
+.pt-form-in > :nth-child(n+6) { animation-delay: 250ms; }
+@media (max-width: 767px) {
+  form[data-show-extra="true"] .phone-extra { animation: pt-rise 320ms var(--pt-ease-out) backwards; }
+}
+.pt-press { transition: transform 120ms var(--pt-ease-out), background-color 0.15s, border-color 0.15s, filter 0.15s; }
+.pt-press:active:not(:disabled) { transform: scale(0.97); }
+
+/* The saved screen: the check draws itself, then the card settles. */
+.pt-result {
+  max-width: 28rem; margin: 8px auto 0; padding: 28px 24px 24px; text-align: center;
+  animation: pt-pop-in 280ms var(--pt-ease-out);
+}
+.pt-result-check { display: block; width: 56px; height: 56px; margin: 0 auto 14px; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.pt-result-check circle { fill: var(--dp-green-bg); stroke: var(--dp-green-text); stroke-width: 2.5; stroke-dasharray: 132; stroke-dashoffset: 132; animation: pt-draw 560ms var(--pt-ease-out) forwards; }
+.pt-result-check path { stroke: var(--dp-green-text); stroke-width: 3.5; stroke-dasharray: 32; stroke-dashoffset: 32; animation: pt-draw 360ms var(--pt-ease-out) 260ms forwards; }
+@keyframes pt-draw { to { stroke-dashoffset: 0; } }
+.pt-result-rows {
+  margin-top: 18px; padding: 14px 0; display: grid; gap: 8px; text-align: left; font-size: 14px;
+  border-top: 1px solid var(--dp-border); border-bottom: 1px solid var(--dp-border);
+}
+.pt-result-actions { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 10px; }
+.pt-result-actions > .page-btn { flex: 1 1 10rem; }
+@media (pointer: coarse) { .pt-result-actions > .page-btn { min-height: 44px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .pt-reveal, .pt-form-in > *, .pt-field-error, form[data-show-extra="true"] .phone-extra { animation-name: fadeIn !important; animation-delay: 0s !important; }
+  .pt-result { animation-name: fadeIn; }
+  .pt-tabs-ink, .pt-switch-track::after { transition-duration: 0s; }
+  .pt-press:active:not(:disabled) { transform: none; }
+}
+
+/* ── Record Sale picker: filter chips, product groups, batches ── */
+.pt-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  height: 34px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--dp-border); background: transparent;
+  font-size: 13px; font-weight: 500; color: var(--dp-text-secondary, #c9ccd3);
+}
+.pt-chip:hover { border-color: color-mix(in srgb, var(--dp-accent) 40%, var(--dp-border)); }
+.pt-chip-count { font-weight: 600; opacity: .65; font-variant-numeric: tabular-nums; }
+.pt-chip.is-warn { color: var(--dp-warning-text); }
+.pt-chip[aria-pressed="true"] {
+  background: var(--dp-accent-bg); color: var(--dp-accent-text);
+  border-color: color-mix(in srgb, var(--dp-accent) 60%, transparent);
+}
+.pt-chip[aria-pressed="true"] .pt-chip-count { opacity: 1; }
+@media (pointer: coarse) { .pt-chip { height: 44px; } }
+
+.pt-age-badge {
+  display: inline-flex; align-items: center; white-space: nowrap;
+  border-radius: 999px; padding: 2px 6px; font-size: 11px; font-weight: 600;
+  background: rgba(255,255,255,.05); color: var(--dp-text-secondary, #b4b8c0);
+  border: 1px solid var(--dp-border);
+}
+.pt-age-badge.is-old {
+  color: var(--dp-red-text);
+  background: color-mix(in srgb, var(--dp-red-text) 10%, transparent);
+  border-color: color-mix(in srgb, var(--dp-red-text) 30%, transparent);
+}
+.pt-sale-group { padding: 0; overflow: hidden; transition: border-color .2s; }
+.pt-sale-group.is-open { border-color: color-mix(in srgb, var(--dp-accent) 50%, transparent); }
+.pt-sale-chev { transition: transform 260ms var(--pt-ease-out); }
+.pt-sale-group.is-open .pt-sale-chev { transform: rotate(180deg); }
+.pt-sale-batch {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px;
+  padding: 9px 12px; border-radius: 12px; text-align: left; font-size: 13px;
+  border: 1px solid var(--dp-border); background: rgba(255,255,255,.02);
+  animation: pt-rise 300ms var(--pt-ease-out) backwards;
+}
+.pt-sale-batch:hover, .pt-sale-batch:focus-visible {
+  border-color: var(--dp-accent); background: var(--dp-accent-bg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pt-sale-batch { animation-name: fadeIn; animation-delay: 0s !important; }
+  .pt-sale-chev { transition: none; }
 }

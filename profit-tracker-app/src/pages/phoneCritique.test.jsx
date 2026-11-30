@@ -50,13 +50,32 @@ describe('Record Sale', () => {
   );
 
   it('swaps the list for the form once an item is picked, and back again', () => {
-    const { container } = mount();
-    const list = container.querySelector('.grid > div');
-    expect(list.className).not.toContain('max-lg:hidden');
+    mount();
+    expect(screen.getByTestId('sale-picker')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Widget/ }));
-    expect(list.className).toContain('max-lg:hidden');
+    expect(screen.queryByTestId('sale-picker')).toBeNull();
+    expect(screen.getByRole('button', { name: /Confirm Sale/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Change item' }));
-    expect(list.className).not.toContain('max-lg:hidden');
+    expect(screen.getByTestId('sale-picker')).toBeTruthy();
+  });
+
+  it('shows the profit with cashback and names the stepper buttons', () => {
+    inventory = [item({ cashback_rate: 2, cashback_earned: 2, qty_purchased: 1, qty_on_hand: 1, unit_purchase_cost: 100 })];
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: /Widget/ }));
+    expect(screen.getByText('Enter the sale price to see the profit.')).toBeTruthy();
+    fireEvent.change(document.querySelector('input[name="unit_price"]'), { target: { name: 'unit_price', value: '150' } });
+    // $150 - $100 cost + $2 cashback (2% of $100)
+    expect(screen.getAllByText('+$52.00').length).toBeGreaterThan(0);
+    expect(screen.getByText(/Includes \$2.00 card cashback · \+\$50.00 before cashback/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'More (units sold)' }).disabled).toBe(true);
+  });
+
+  it('says where to add a cashout service when there is none', () => {
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: /Widget/ }));
+    expect(screen.getByRole('link', { name: 'Add one in Data Setup' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Cashout' }).getAttribute('aria-selected')).toBe('true');
   });
 
   it('opens with the batch chosen when Inventory sends one', async () => {
