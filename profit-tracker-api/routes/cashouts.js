@@ -20,6 +20,7 @@ const {
 const commitsService = require('../services/cashouts/commits');
 const { logPurchase } = require('../services/cashouts/logPurchase');
 const pendingCommit = require('../services/cashouts/pendingCommit');
+const prisma = require('../prisma');
 const { logCashout } = require('../services/cashouts/activityEvents');
 const importSold = require('../services/cashouts/importSold');
 const importHistory = require('../services/cashouts/importHistory');
@@ -302,6 +303,32 @@ router.post('/commitments/:id/commit', isAuthenticated, async (req, res) => {
     const result = await pendingCommit.commitPending(req.user.id, req.params.id, { insuredValue: req.body?.insured_value });
     await logCashout(req.user.id, 'commit', result?.commitment || result?.record || result);
     res.json(result);
+  } catch (err) {
+    sendCashoutError(res, err);
+  }
+});
+
+// PATCH /api/cashouts/commitments/:id/switches -- Commitments' "Commit to
+// <cashout>" and "Send tracking" checkboxes on a purchase not committed yet:
+// { auto_commit?, send_tracking? }. Changes nothing at the cashout.
+router.patch('/commitments/:id/switches', isAuthenticated, async (req, res) => {
+  try {
+    res.json(await pendingCommit.setSwitches(req.user.id, req.params.id, req.body || {}));
+  } catch (err) {
+    sendCashoutError(res, err);
+  }
+});
+
+// POST /api/cashouts/commitments/:id/mark-committed -- with "Commit to
+// <cashout>" off: the user committed on the cashout's site, so this only marks
+// it committed here. Nothing is sent. The response says whether to offer
+// sending the tracking number (tracking_send), like a sale save does.
+router.post('/commitments/:id/mark-committed', isAuthenticated, async (req, res) => {
+  try {
+    const record = await pendingCommit.markCommitted(req.user.id, req.params.id);
+    const sale = record.sale_id ? await prisma.sales.findFirst({ where: { id: record.sale_id } }) : null;
+    const offer = sale?.tracking_number ? await commitsService.trackingChangedForSale(sale.id, sale.tracking_number) : null;
+    res.json({ commitment: record, tracking_send: offer });
   } catch (err) {
     sendCashoutError(res, err);
   }
