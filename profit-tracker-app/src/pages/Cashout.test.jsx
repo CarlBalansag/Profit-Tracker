@@ -201,6 +201,27 @@ describe('Cashout Page', () => {
     expect(rows.map((row) => row.cells[0].textContent.replace(/History$/, ''))).toEqual(['Newest Posted', 'Seen Yesterday', 'Oldest', 'No Date']);
   });
 
+  it('sorts by lowest and highest price (retail), with no-price deals last', () => {
+    currentDeals = {
+      results: [{
+        connection: mockConnections[0],
+        deals: [
+          { id: '1', name: 'Mid', retail: 200, payout: 210 },
+          { id: '2', name: 'No Price', retail: 0, payout: 50 },
+          { id: '3', name: 'Cheap', retail: 49, payout: 52 },
+          { id: '4', name: 'Pricey', retail: 899.99, payout: 950 },
+        ],
+      }],
+    };
+    render(<MemoryRouter><Cashout /></MemoryRouter>);
+    const names = () => screen.getAllByRole('row').slice(1).map((row) => row.cells[0].textContent.replace(/History$/, ''));
+
+    fireEvent.change(screen.getByLabelText('Sort deals'), { target: { value: 'price_asc' } });
+    expect(names()).toEqual(['Cheap', 'Mid', 'Pricey', 'No Price']);
+    fireEvent.change(screen.getByLabelText('Sort deals'), { target: { value: 'price_desc' } });
+    expect(names()).toEqual(['Pricey', 'Mid', 'Cheap', 'No Price']);
+  });
+
   it('sorts by highest profit when chosen', () => {
     currentDeals = {
       results: [{

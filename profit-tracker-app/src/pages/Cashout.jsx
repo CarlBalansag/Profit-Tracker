@@ -107,7 +107,7 @@ export default function Cashout() {
   const [showExpired, setShowExpired] = useState(false);
   const [minRoi, setMinRoi] = useState('any'); // 'any' or a percent: '0', '2', '5', '10', '15'
   // Newest deals first every time the page opens.
-  const [sortBy, setSortBy] = useState('updated_desc'); // 'profit_desc' | 'payout_desc' | 'ending_soon' | 'updated_desc'
+  const [sortBy, setSortBy] = useState('updated_desc'); // 'profit_desc' | 'roi_desc' | 'payout_desc' | 'price_asc' | 'price_desc' | 'ending_soon' | 'updated_desc'
   const [viewMode, setViewMode] = useState(() => (localStorage.getItem(VIEW_MODE_KEY) === 'card' ? 'card' : 'table'));
   const setView = (mode) => {
     setViewMode(mode);
@@ -259,6 +259,15 @@ export default function Cashout() {
       const expiredOrder = isDealExpired(a) - isDealExpired(b);
       if (expiredOrder !== 0) return expiredOrder;
 
+      if (sortBy === 'price_asc' || sortBy === 'price_desc') {
+        // Price is retail, what the item costs to buy. Deals with no retail
+        // price go last either way.
+        const price = (deal) => (Number(deal.retail) > 0 ? Number(deal.retail) : null);
+        const pa = price(a);
+        const pb = price(b);
+        if (pa === null || pb === null) return (pa === null) - (pb === null);
+        return sortBy === 'price_asc' ? pa - pb : pb - pa;
+      }
       if (sortBy === 'payout_desc') {
         return (b.payout || 0) - (a.payout || 0);
       }
@@ -686,6 +695,8 @@ export default function Cashout() {
                 <option value="profit_desc">Highest Profit</option>
                 <option value="roi_desc">Highest ROI</option>
                 <option value="payout_desc">Highest Payout</option>
+                <option value="price_asc">Lowest Price</option>
+                <option value="price_desc">Highest Price</option>
                 <option value="ending_soon">Ending Soon</option>
                 <option value="updated_desc">Recently Added</option>
               </select>
