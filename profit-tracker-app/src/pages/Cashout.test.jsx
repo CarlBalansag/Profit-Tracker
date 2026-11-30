@@ -1883,6 +1883,64 @@ describe('Cashout Page', () => {
       expect(within(bestCardCell('Amazon Deal')).getByRole('link', { name: 'Add a card' })).toHaveAttribute('href', '/settings');
     });
 
+    describe('Cards picker (Other Cards)', () => {
+      const cards = [
+        { id: 'flat', name: 'Flat 2%', default_cashback_rate: 2, category_rates: [] },
+        { id: 'prime', name: 'Prime Visa', default_cashback_rate: 1, category_rates: [{ store: 'Amazon', rate: 5 }] },
+        { id: 'gold', name: 'Amex Gold', last4: '1001', default_cashback_rate: 1, category_rates: [] },
+      ];
+      const pick = (name) => {
+        fireEvent.click(screen.getByRole('button', { name: /^Cards/ }));
+        fireEvent.click(screen.getByRole('checkbox', { name: name }));
+      };
+
+      it('shows each picked card under Best Card in the table, skipping the best card, and remembers the pick', () => {
+        currentPaymentMethods = cards;
+        showDeals([amazonDeal]);
+        expect(screen.queryByText('Other Cards')).not.toBeInTheDocument();
+
+        pick('Amex Gold (1001)');
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Prime Visa' }));
+        expect(screen.getByRole('button', { name: /^Cards \(2\)/ })).toBeInTheDocument();
+
+        const cell = bestCardCell('Amazon Deal');
+        expect(within(cell).getByText('Other Cards')).toBeInTheDocument();
+        expect(within(cell).getByText('Amex Gold')).toBeInTheDocument();
+        expect(within(cell).getByText('1% at Amazon')).toBeInTheDocument();
+        // $10 deal profit + 1% of $200 retail
+        expect(within(cell).getByText('+$12.00')).toBeInTheDocument();
+        // Prime Visa is the best card: shown once, not again under Other Cards
+        expect(within(cell).getAllByText('Prime Visa')).toHaveLength(1);
+        expect(JSON.parse(localStorage.getItem('cashoutCompareCards'))).toEqual(['gold', 'prime']);
+      });
+
+      it('shows Other Cards under Best Card in the card view, from the saved pick', () => {
+        localStorage.setItem('cashoutViewMode', 'card');
+        localStorage.setItem('cashoutCompareCards', JSON.stringify(['flat', 'gone']));
+        currentPaymentMethods = cards;
+        showDeals([amazonDeal]);
+
+        const card = screen.getByText('Amazon Deal').closest('article');
+        expect(within(card).getByText('Other Cards')).toBeInTheDocument();
+        expect(within(card).getByText('Flat 2%')).toBeInTheDocument();
+        expect(within(card).getByText('+$14.00')).toBeInTheDocument();
+        // the id of a deleted card isn't counted
+        expect(screen.getByRole('button', { name: /^Cards \(1\)/ })).toBeInTheDocument();
+      });
+
+      it('unticks and clears', () => {
+        currentPaymentMethods = cards;
+        showDeals([amazonDeal]);
+        pick('Amex Gold (1001)');
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Amex Gold (1001)' }));
+        expect(screen.queryByText('Other Cards')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Flat 2%' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+        expect(screen.queryByText('Other Cards')).not.toBeInTheDocument();
+        expect(localStorage.getItem('cashoutCompareCards')).toBe('[]');
+      });
+    });
+
     it('shows a dash when no saved card earns anything', () => {
       currentPaymentMethods = [{ id: 'debit', name: 'Checking', default_cashback_rate: 0 }];
       showDeals([amazonDeal]);

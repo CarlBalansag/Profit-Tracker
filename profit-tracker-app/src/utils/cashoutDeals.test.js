@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bestCardForDeal, dealBoughtCount, dealBoughtLabel, dealRoi, estimateDealProfit, formatDealRoi, groupDealsByProduct } from './cashoutDeals';
+import { bestCardForDeal, chosenCardsForDeal, dealBoughtCount, dealBoughtLabel, dealRoi, estimateDealProfit, formatDealRoi, groupDealsByProduct } from './cashoutDeals';
 
 const link = (name) => ({ name, url: `https://${name.toLowerCase().replace(/\s/g, '')}.com/item` });
 const deal = (stores, { payout = 210, retail = 200 } = {}) => ({
@@ -10,6 +10,32 @@ const deal = (stores, { payout = 210, retail = 200 } = {}) => ({
 const flat = { id: 'flat', name: 'Flat 2%', default_cashback_rate: 2, category_rates: [] };
 const prime = { id: 'prime', name: 'Prime Visa', default_cashback_rate: 1, category_rates: [{ store: 'Amazon', rate: 5 }] };
 const target = { id: 'redcard', name: 'Target Card', default_cashback_rate: 0, category_rates: [{ store: 'Target', rate: 6 }] };
+
+describe('chosenCardsForDeal', () => {
+  it('gives each chosen card its own best store and profit, in the order chosen', () => {
+    const results = chosenCardsForDeal(deal(['Amazon', 'Target']), [flat, prime, target], ['flat', 'prime']);
+    expect(results.map((r) => r.card.id)).toEqual(['flat', 'prime']);
+    expect(results[0]).toMatchObject({ store: 'Amazon', rate: 2, cashback: 4, profit: { amount: 14, pct: 7 } });
+    expect(results[1]).toMatchObject({ store: 'Amazon', rate: 5, cashback: 10, profit: { amount: 20, pct: 10 } });
+  });
+
+  it('leaves out the best card, since Best Card already shows it', () => {
+    const results = chosenCardsForDeal(deal(['Amazon']), [flat, prime], ['prime', 'flat']);
+    expect(results.map((r) => r.card.id)).toEqual(['flat']);
+  });
+
+  it('keeps a card that earns nothing, with the plain profit', () => {
+    const debit = { id: 'debit', name: 'Checking', default_cashback_rate: 0 };
+    const [result] = chosenCardsForDeal(deal(['Amazon']), [prime, debit], ['debit']);
+    expect(result).toMatchObject({ rate: 0, cashback: 0, profit: { amount: 10, pct: 5 } });
+  });
+
+  it('skips ids that are no longer saved cards, and returns nothing with none chosen', () => {
+    expect(chosenCardsForDeal(deal(['Amazon']), [flat, prime], ['gone'])).toEqual([]);
+    expect(chosenCardsForDeal(deal(['Amazon']), [flat, prime], [])).toEqual([]);
+    expect(chosenCardsForDeal(deal(['Amazon']), [], ['flat'])).toEqual([]);
+  });
+});
 
 describe('bestCardForDeal', () => {
   it('adds the best card\'s cashback on retail to the deal profit', () => {

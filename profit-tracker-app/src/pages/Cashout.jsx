@@ -46,6 +46,7 @@ import { useModalKeyboard } from '../hooks/useModalKeyboard';
 import { offerPendingCommit, offerTrackingSend } from '../utils/pendingCashoutCommit';
 import {
   bestCardForDeal,
+  chosenCardsForDeal,
   formatDealRoi,
   dealRoi,
   dealConditionLabels,
@@ -67,6 +68,7 @@ import {
 import LoadError from '../components/UI/LoadError';
 import NewDeals from '../components/Cashout/NewDeals';
 import DealHistoryButton from '../components/Cashout/DealHistory';
+import CardPicker from '../components/Cashout/CardPicker';
 
 // API keys are managed only in Data Setup.
 const DATA_SETUP_STATE = { tab: 'datasetup', view: 'Cashouts' };
@@ -79,6 +81,17 @@ const DEAL_CARDS_QUERY = '(max-width: 1279px)';
 const DEAL_CARDS_PER_PAGE = 24;
 
 const VIEW_MODE_KEY = 'cashoutViewMode';
+// The saved cards picked under "Cards", shown under Best Card on each deal.
+const COMPARE_CARDS_KEY = 'cashoutCompareCards';
+
+function loadCompareCards() {
+  try {
+    const ids = JSON.parse(localStorage.getItem(COMPARE_CARDS_KEY) || '[]');
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
 // About what fits on one line of a table row. Longer notes get a More button.
 const NOTE_PREVIEW_LENGTH = 40;
@@ -99,6 +112,11 @@ export default function Cashout() {
   const setView = (mode) => {
     setViewMode(mode);
     localStorage.setItem(VIEW_MODE_KEY, mode);
+  };
+  const [compareCardIds, setCompareCardIdsState] = useState(loadCompareCards);
+  const setCompareCardIds = (ids) => {
+    setCompareCardIdsState(ids);
+    localStorage.setItem(COMPARE_CARDS_KEY, JSON.stringify(ids));
   };
   const screenForcesCards = useMatchMedia(DEAL_CARDS_QUERY);
   // Under 360px the Live Deals tab says just "Live", so all three tabs fit one
@@ -594,6 +612,14 @@ export default function Cashout() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {/* Cards to compare */}
+              <CardPicker
+                cards={paymentMethods}
+                selectedIds={compareCardIds}
+                onChange={setCompareCardIds}
+                className={SELECT_CLASS}
+              />
+
               {/* Provider Filter */}
               <select
                 aria-label="Filter by cashout"
@@ -679,7 +705,7 @@ export default function Cashout() {
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3">
                 {dealCards.map((deal) => (
-                  <DealCard key={`${deal.connectionId}-${deal.id}`} deal={deal} paymentMethods={paymentMethods} commitments={commitments} />
+                  <DealCard key={`${deal.connectionId}-${deal.id}`} deal={deal} paymentMethods={paymentMethods} compareCardIds={compareCardIds} commitments={commitments} />
                 ))}
               </div>
               {dealCardsLeft > 0 && (
@@ -762,6 +788,7 @@ export default function Cashout() {
                           {/* Best Card */}
                           <td className="py-3 px-3">
                             <BestCard best={bestCardForDeal(deal, paymentMethods)} expired={expired} />
+                            <OtherCards results={chosenCardsForDeal(deal, paymentMethods, compareCardIds)} expired={expired} />
                           </td>
 
                           {/* Expires */}
@@ -950,7 +977,7 @@ function BestCard({ best, expired = false, inline = false }) {
   }
 
   const rate = `${Math.round(best.rate * 100) / 100}%`;
-  const earns = best.store ? `${rate} at ${best.store}` : rate;
+  const earns = !(best.rate > 0) ? 'No rewards here' : best.store ? `${rate} at ${best.store}` : rate;
   const profit = best.profit ? formatDealProfit(best.profit) : null;
   const roi = best.profit ? formatDealRoi(best.profit) : null;
   const cardLabel = best.card.last4 ? `${best.card.name} (${best.card.last4})` : best.card.name;
@@ -963,6 +990,34 @@ function BestCard({ best, expired = false, inline = false }) {
         <div className={`tabular-nums text-sm font-bold ${PROFIT_TONES[expired ? 'neutral' : profit.tone]}`}>{profit.amount}</div>
       )}
       {roi && <div className="tabular-nums text-[12px] text-[var(--dp-text-label)]">{roi}</div>}
+    </div>
+  );
+}
+
+// The cards picked under "Cards", each with what the deal makes with it. In
+// the table they sit under Best Card in the same cell.
+function OtherCards({ results, expired = false, inline = false }) {
+  if (!results.length) return null;
+  if (inline) {
+    return (
+      <div>
+        <div className="text-[12px] text-[var(--dp-text-label)] uppercase tracking-wider">Other Cards</div>
+        <ul className="mt-0.5 space-y-1.5">
+          {results.map((result) => (
+            <li key={result.card.id}><BestCard best={result} expired={expired} inline /></li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-2.5 pt-2 border-t border-[color:var(--dp-border)]">
+      <div className="text-center text-[12px] text-[var(--dp-text-label)] uppercase tracking-wider">Other Cards</div>
+      <ul className="mt-1 space-y-2">
+        {results.map((result) => (
+          <li key={result.card.id}><BestCard best={result} expired={expired} /></li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -2303,7 +2358,7 @@ function LogPurchaseModal({ product, onClose }) {
   );
 }
 
-function DealCard({ deal, paymentMethods, commitments }) {
+function DealCard({ deal, paymentMethods, compareCardIds = [], commitments }) {
   const expired = isDealExpired(deal);
 
   return (
@@ -2332,6 +2387,8 @@ function DealCard({ deal, paymentMethods, commitments }) {
         <div className="text-[12px] text-[var(--dp-text-label)] uppercase tracking-wider">Best Card</div>
         <div className="mt-0.5"><BestCard best={bestCardForDeal(deal, paymentMethods)} expired={expired} inline /></div>
       </div>
+
+      <OtherCards results={chosenCardsForDeal(deal, paymentMethods, compareCardIds)} expired={expired} inline />
 
       <div className="mt-auto space-y-3 pt-3 border-t border-[color:var(--dp-border)]">
         {!expired && <StoreLinks deal={deal} large />}
