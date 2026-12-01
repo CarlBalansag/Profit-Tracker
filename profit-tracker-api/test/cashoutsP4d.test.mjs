@@ -304,10 +304,10 @@ describe('Points4Days end dates and capacity', () => {
     }
   });
 
-  it('keeps a locked deal as not available', async () => {
+  it('keeps a locked deal available to log, marked locked, as before', async () => {
     site.rows = [dealRow(1, { t_f_order_locked: 1 })];
     const [deal] = await p4dAdapter.fetchDeals(LOGIN);
-    expect(deal.available).toBe(false);
+    expect(deal.available).toBe(true);
     expect(deal.capacity.locked).toBe(true);
     expect(deal.notes).toContain('Commitments are locked for this deal.');
   });

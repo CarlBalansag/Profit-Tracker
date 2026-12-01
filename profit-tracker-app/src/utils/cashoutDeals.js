@@ -186,21 +186,29 @@ export function timeLeftLabel(expiresAt, now = Date.now()) {
 
 const units = (n) => Number(n).toLocaleString('en-US');
 
-// The lines of a group's fill-ring popover.
+// The lines of a group's fill-ring popover. Empty when nothing is known about
+// how full the group is (then there's no ring).
 export function capacityLines(capacity) {
   if (!capacity) return [];
   const { pct, committed, total, full, locked, userLimit } = capacity;
-  let first = full ? 'Full' : pct !== null && pct !== undefined ? `${Math.floor(pct)}% taken` : 'No cap';
-  if (locked && !full) first = `Locked · ${first}`;
-  const lines = [first];
-  if (committed !== null && committed !== undefined && total !== null && total !== undefined) {
-    lines.push(full ? `${units(committed)} of ${units(total)} units` : `${units(committed)} of ${units(total)} units · ${units(total - committed)} left`);
-  } else if (committed !== null && committed !== undefined) {
-    lines.push(`${units(committed)} units taken`);
-  } else if (total !== null && total !== undefined && !full) {
-    lines.push(`${units(total)} units wanted`);
+  const known = (n) => n !== null && n !== undefined;
+  const lock = locked && !full ? 'Locked · ' : '';
+  const lines = [];
+  if (full) {
+    lines.push('Full');
+    if (known(committed) && known(total)) lines.push(`${units(committed)} of ${units(total)} units`);
+  } else if (known(pct)) {
+    lines.push(`${lock}${Math.floor(pct)}% taken`);
+    if (known(committed) && known(total)) lines.push(`${units(committed)} of ${units(total)} units · ${units(total - committed)} left`);
+    else if (known(committed)) lines.push(`${units(committed)} units taken`);
+  } else if (known(total)) {
+    lines.push(`${lock}${units(total)} units wanted`);
+  } else if (known(committed)) {
+    lines.push(`${lock}${units(committed)} units taken`);
+  } else {
+    return [];
   }
-  if (userLimit !== null && userLimit !== undefined) lines.push(`Up to ${units(userLimit)} per person`);
+  if (known(userLimit)) lines.push(`Up to ${units(userLimit)} per person`);
   return lines;
 }
 

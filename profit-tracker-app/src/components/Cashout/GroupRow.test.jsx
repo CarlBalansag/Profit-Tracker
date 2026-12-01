@@ -47,9 +47,14 @@ describe('GroupRow', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
+  it('has no ring, not an empty one, when only a per-person limit is known', () => {
+    render(<GroupRow offer={offer({ capacity: { pct: null, committed: null, total: null, full: false, locked: false, userLimit: 52 } })} retail={599} />);
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
   it('shows units wanted for a group with only a total', () => {
     render(<GroupRow offer={offer({ capacity: { pct: null, committed: null, total: 3000, full: false, locked: false, userLimit: null } })} retail={599} />);
-    fireEvent.click(screen.getByRole('button', { name: 'No cap' }));
+    fireEvent.click(screen.getByRole('button', { name: '3,000 units wanted' }));
     expect(screen.getByRole('tooltip')).toHaveTextContent('3,000 units wanted');
   });
 

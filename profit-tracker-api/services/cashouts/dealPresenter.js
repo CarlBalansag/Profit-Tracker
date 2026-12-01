@@ -195,6 +195,17 @@ function presentDeal(deal, connection) {
     is_expired: expiresAt ? expiresAt.getTime() <= now : false,
     days_left: expiresAt ? Math.ceil((expiresAt.getTime() - now) / DAY_MS) : null,
     avg_remaining_percentage: roundTo1(deal.avgRemainingPercentage),
+    // false when the cashout isn't taking units (full or closed): still listed
+    // so it can be seen, but not a buying suggestion.
+    available: deal.available !== false,
+    capacity: deal.capacity ? {
+      pct: deal.capacity.pct ?? null,
+      committed: deal.capacity.committed ?? null,
+      total: deal.capacity.total ?? null,
+      full: Boolean(deal.capacity.full),
+      locked: Boolean(deal.capacity.locked),
+      user_limit: deal.capacity.userLimit ?? null,
+    } : null,
     coupon_code: coupon,
     delivery_restriction: deliveryRestriction,
     ship_to_address: shipToAddress,

@@ -239,9 +239,12 @@ describe('capacityLines and capacityFill', () => {
   it('describes how full a group is', () => {
     expect(capacityLines(cap({ pct: 45.6, committed: 1824, total: 4000, userLimit: 52 })))
       .toEqual(['45% taken', '1,824 of 4,000 units · 2,176 left', 'Up to 52 per person']);
-    expect(capacityLines(cap({ total: 3000 }))).toEqual(['No cap', '3,000 units wanted']);
+    expect(capacityLines(cap({ total: 3000 }))).toEqual(['3,000 units wanted']);
+    expect(capacityLines(cap({ total: 3000, userLimit: 5 }))).toEqual(['3,000 units wanted', 'Up to 5 per person']);
+    expect(capacityLines(cap({ userLimit: 52 }))).toEqual([]);
     expect(capacityLines(cap({ pct: 100, full: true, locked: true }))).toEqual(['Full']);
     expect(capacityLines(cap({ pct: 20, locked: true }))).toEqual(['Locked · 20% taken']);
+    expect(capacityLines(cap({ total: 200, locked: true }))).toEqual(['Locked · 200 units wanted']);
     expect(capacityLines(cap({ pct: 30 }))).toEqual(['30% taken']);
     expect(capacityLines(null)).toEqual([]);
   });

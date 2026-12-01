@@ -257,7 +257,9 @@ function parseDealRow(row, baseUrl, resourcePath) {
         .filter(Boolean))],
     })),
   };
-  deal.available = deal.open && !deal.full && !deal.locked && !deal.disabled;
+  // Locked deals stay available, as before: the user may still be sending
+  // units committed earlier. The ring's popover says Locked.
+  deal.available = deal.open && !deal.full && !deal.disabled;
   return deal;
 }
 

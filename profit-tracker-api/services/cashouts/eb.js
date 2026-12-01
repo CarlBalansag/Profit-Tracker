@@ -97,7 +97,9 @@ function withAvailability(deal) {
   const remaining = deal.items.map((item) => item.remainingPercentage).filter((n) => typeof n === 'number' && Number.isFinite(n));
   const limits = deal.items.map((item) => item.vendorLimit).filter((n) => typeof n === 'number' && Number.isFinite(n));
   const pct = remaining.length ? Math.round((100 - Math.min(...remaining)) * 10) / 10 : null;
-  const full = pct !== null && pct >= 100;
+  // Full only when every item is: on a pick-a-colour deal one sold-out colour
+  // leaves the others open (the commit check refuses the full item itself).
+  const full = remaining.length > 0 && remaining.every((n) => n <= 0);
   const ended = deal.expiresAt && new Date(deal.expiresAt).getTime() <= Date.now();
   return {
     ...deal,

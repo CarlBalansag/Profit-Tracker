@@ -201,7 +201,7 @@ describe('two items in one box', () => {
       connectionId: conn.id, dealId: '2000', itemId, dealName: 'PS5 Pro', itemName: 'PS5 Pro',
       quantity: 1, trackingCodes: codes,
       vendorId: harness.ids.vendor, paymentMethodId: harness.ids.card,
-      unitCost: 400, taxExempt: false, salesTax: 0, unitPayout: 480, purchaseDate: '2026-11-08',
+      unitCost: 400, taxExempt: false, salesTax: 0, unitPayout: 495, purchaseDate: '2026-11-08',
     });
 
     const a = await withTracking('101', [TRACKING]);

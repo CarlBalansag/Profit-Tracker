@@ -29,8 +29,8 @@ export function CapacityRing({ capacity }) {
     };
   }, [open]);
 
-  // A ring with no fill and nothing to say beyond "No cap" isn't shown.
-  if (fill === null && lines.length <= 1) return null;
+  // Nothing known about how full the group is: no ring (an empty one would read as 0%).
+  if (lines.length === 0) return null;
 
   // Opens toward the side and direction with room, so it stays on screen.
   const place = () => {

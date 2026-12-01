@@ -188,7 +188,16 @@ async function logPurchase(userId, {
       topUp = true;
     }
     // The item has to be part of this deal, and the deal still open.
-    if (!attachTo) dealEnd = dealEndOf((await commitsService.requireLiveItem(userId, conn.id, dealId, itemId)).deal);
+    if (!attachTo) {
+      const live = await commitsService.requireLiveItem(userId, conn.id, dealId, itemId);
+      dealEnd = dealEndOf(live.deal);
+      // Committing now sells at today's payout: the page's may be up to 30
+      // minutes old, so a different one is refused before anything is sent.
+      const current = Number(live.deal.payout);
+      if (!deferCommit && Number.isFinite(current) && Math.abs(current - Number(payout)) >= 0.005) {
+        throw Object.assign(new Error(`${conn.display_name || 'The cashout'} now pays $${current.toFixed(2)} each, not $${Number(payout).toFixed(2)}. Check the payout and log again. Nothing was sent.`), { status: 409 });
+      }
+    }
   }
 
   let commitment = attachTo;

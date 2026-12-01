@@ -52,6 +52,17 @@ describe('ElectronicsBuyer capacity and availability', () => {
     expect(deal.capacity).toMatchObject({ pct: 70, userLimit: 4 });
   });
 
+  it('stays available while any item of a several-item deal has units left', async () => {
+    const [some, none] = await fetchWith([
+      ebDeal({ id: 1 }, [{ remaining_percentage: 0 }, { remaining_percentage: 80 }]),
+      ebDeal({ id: 2 }, [{ remaining_percentage: 0 }, { remaining_percentage: 0 }]),
+    ]);
+    expect(some.available).toBe(true);
+    expect(some.capacity.full).toBe(false);
+    expect(none.available).toBe(false);
+    expect(none.capacity).toMatchObject({ full: true, pct: 100 });
+  });
+
   it('leaves the fill unknown, not empty or full, when EB sends no percentage', async () => {
     const [deal] = await fetchWith([ebDeal({}, [{ remaining_percentage: null }])]);
     expect(deal.capacity).toMatchObject({ pct: null, full: false, userLimit: null });

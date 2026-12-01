@@ -159,7 +159,7 @@ describe('LA (EarnFromBuying) cashout adapter', () => {
     });
   });
 
-  it('maps the end date and units wanted, and keeps full or locked deals as not available', async () => {
+  it('maps the end date and units wanted, keeps full deals as not available and locked ones as before', async () => {
     const item = { ...dealRow(1).t_f_items[0], f_expires: '12/18/2026', f_limit_total: 200 };
     site.rows = [dealRow(1, { t_f_items: [item] }), dealRow(2, { t_f_full: 1 }), dealRow(3, { t_f_order_locked: 1 }), dealRow(4, { t_f_not_expired: 0 })];
     const deals = await laAdapter.fetchDeals(LOGIN);
@@ -167,7 +167,7 @@ describe('LA (EarnFromBuying) cashout adapter', () => {
     expect(deals[0]).toMatchObject({ expiresAt: '2026-12-19T04:59:59.000Z', available: true });
     expect(deals[0].capacity).toEqual({ pct: null, committed: null, total: 200, full: false, locked: false, userLimit: null });
     expect(deals[1]).toMatchObject({ available: false, capacity: { full: true, pct: 100 } });
-    expect(deals[2]).toMatchObject({ available: false, capacity: { locked: true } });
+    expect(deals[2]).toMatchObject({ available: true, capacity: { locked: true } });
   });
 
   it('links to the site itself when a deal has no usable link of its own', async () => {
