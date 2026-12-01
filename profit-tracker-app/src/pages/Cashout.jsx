@@ -65,11 +65,10 @@ import {
   isDealExpired,
   matchesRetailCategory,
   parseDealNotes,
-  storeLogoUrl,
 } from '../utils/cashoutDeals';
 import LoadError from '../components/UI/LoadError';
 import NewDeals from '../components/Cashout/NewDeals';
-import DealHistoryButton from '../components/Cashout/DealHistory';
+import GroupRow, { StorePill } from '../components/Cashout/GroupRow';
 import CardPicker from '../components/Cashout/CardPicker';
 
 // API keys are managed only in Data Setup.
@@ -893,7 +892,6 @@ function DealSummary({ deal, commitments }) {
         )}
         {coupon && <CopyButton value={coupon} label={`Code ${coupon}`} name={`Copy code ${coupon}`} />}
         {address && <CopyButton value={address} label="Address" name="Copy Address" title={address} />}
-        <DealHistoryButton deal={deal} />
       </div>
     </div>
   );
@@ -1051,71 +1049,25 @@ function summaryDeal(deal) {
   return offers.length > 1 ? offers.find((offer) => offer.connectionSupportsCommits) || deal : deal;
 }
 
-// Which cashouts pay for this product. With several, each shows its own payout,
-// best first.
+// Which cashouts pay for this product: one row per group (time left, how
+// full, payout), groups still taking units first.
 function CashoutOffers({ deal }) {
   const offers = deal.offers || [deal];
-  if (offers.length === 1) {
-    return (
-      <div className="flex items-center gap-1.5 whitespace-nowrap">
-        <CashoutName name={deal.connectionName} />
-        <OpenOnCashout offer={deal} />
-      </div>
-    );
-  }
   return (
-    <div className="flex flex-col items-start gap-1.5">
-      {offers.map((offer, index) => (
-        <div key={`${offer.connectionId}-${offer.id}`} className="flex items-center gap-1.5 whitespace-nowrap">
-          <CashoutName name={offer.connectionName} />
-          <span className={`tabular-nums text-[12px] ${index === 0 ? 'font-semibold text-emerald-400' : 'text-[var(--dp-text-secondary)]'}`}>
-            ${formatMoney(offer.payout)}
-          </span>
-          <OfferEnds expiresAt={offer.expiresAt} />
-          <OpenOnCashout offer={offer} />
-        </div>
+    <div className="flex flex-col gap-0.5 min-w-[15rem]">
+      {offers.map((offer) => (
+        <GroupRow key={`${offer.connectionId}-${offer.id}`} offer={offer} retail={deal.retail} />
       ))}
     </div>
   );
 }
 
-// Links to the deal on the cashout's website: the deal itself for Points4Days
-// and EarnFromBuying, where the commitment and tracking are done, and the deals
-// list for ElectronicsBuyer, whose API has no per-deal address.
-function OpenOnCashout({ offer }) {
-  if (!offer.dealUrl) return null;
-  return (
-    <a
-      href={offer.dealUrl}
-      target="_blank"
-      rel="noopener noreferrer"
-      aria-label={`Open on ${offer.connectionName}`}
-      title={offer.connectionSupportsCommits ? `Open on ${offer.connectionName}` : `Open on ${offer.connectionName} to commit`}
-      className="inline-flex items-center justify-center p-1 max-md:min-h-11 max-md:min-w-11 rounded-md text-[var(--dp-text-label)] hover:text-[var(--dp-text-primary)] hover:bg-[var(--dp-hover-bg)] transition-colors"
-    >
-      <ExternalLink size={13} className="max-md:h-4 max-md:w-4" />
-    </a>
-  );
-}
 
-// Each cashout's deal can end on a different day, so a shared row says when
-// each one ends next to its payout.
-function OfferEnds({ expiresAt }) {
-  const expiry = formatDealExpiry(expiresAt);
-  if (!expiry) return null;
+function StoreLinks({ deal }) {
   return (
-    <span className={`text-[12px] ${expiry.urgent || expiry.expired ? 'text-amber-400' : 'text-[var(--dp-text-label)]'}`}>
-      · {expiry.expired ? 'ended' : 'ends'} {expiry.date}
-    </span>
-  );
-}
-
-
-function StoreLinks({ deal, large = false }) {
-  return (
-    <div className={`flex flex-wrap items-center gap-2 ${large ? '' : 'min-w-[120px]'}`}>
+    <div className="flex flex-wrap items-center gap-1.5 min-w-[120px]">
       {groupStoreLinks(deal).map((link) => (
-        <StoreLink key={link.url} link={link} large={large} />
+        <StorePill key={link.url} link={link} />
       ))}
     </div>
   );
@@ -2403,36 +2355,27 @@ function DealCard({ deal, paymentMethods, compareCardIds = [], commitments }) {
 
       <OtherCards results={chosenCardsForDeal(deal, paymentMethods, compareCardIds)} expired={expired} inline />
 
-      <div className="mt-auto space-y-3 pt-3 border-t border-[color:var(--dp-border)]">
-        {!expired && <StoreLinks deal={deal} large />}
-        <CardOffers deal={deal} expired={expired} />
+      <div className="mt-auto space-y-3 pt-2 border-t border-[color:var(--dp-border)]">
+        <CardOffers deal={deal} />
+        {!expired && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-[color:var(--dp-border)]">
+            {groupStoreLinks(deal).map((link) => <StorePill key={link.url} link={link} />)}
+            <span className="ml-auto flex-shrink-0"><LogPurchaseButton deal={deal} /></span>
+          </div>
+        )}
       </div>
     </article>
   );
 }
 
-// The card's footer: one line per cashout with its payout (when there are
-// several) and when it ends, and one Log Purchase button for the product.
-function CardOffers({ deal, expired }) {
+// The card's group rows: one per cashout, groups still taking units first.
+function CardOffers({ deal }) {
   const offers = deal.offers || [deal];
-  const several = offers.length > 1;
   return (
-    <div className="flex items-end justify-between gap-3">
-      <div className="min-w-0 space-y-1.5">
-        {offers.map((offer, index) => (
-          <div key={`${offer.connectionId}-${offer.id}`} className="flex flex-wrap items-center gap-x-2 gap-y-1 min-h-[26px]">
-            <CashoutName name={offer.connectionName} />
-            {several && (
-              <span className={`tabular-nums ${index === 0 ? 'font-semibold text-emerald-400' : 'text-[var(--dp-text-secondary)]'}`}>
-                ${formatMoney(offer.payout)}
-              </span>
-            )}
-            <DealExpiry expiresAt={offer.expiresAt} inline />
-            {!expired && <OpenOnCashout offer={offer} />}
-          </div>
-        ))}
-      </div>
-      {!expired && <span className="flex-shrink-0"><LogPurchaseButton deal={deal} /></span>}
+    <div className="space-y-0.5">
+      {offers.map((offer) => (
+        <GroupRow key={`${offer.connectionId}-${offer.id}`} offer={offer} retail={deal.retail} />
+      ))}
     </div>
   );
 }
@@ -2456,32 +2399,5 @@ function DealExpiry({ expiresAt, inline = false }) {
       <div className="font-semibold text-[var(--dp-text-primary)]">{expiry.date}</div>
       <div className={`text-[12px] ${noteTone}`}>{expiry.note}</div>
     </div>
-  );
-}
-
-// A round store logo linking straight to the purchase page. Shows the store's
-// first letter when there's no known logo or the image doesn't load.
-function StoreLink({ link, large }) {
-  const [logoFailed, setLogoFailed] = useState(false);
-  const logo = logoFailed ? null : storeLogoUrl(link.name);
-
-  return (
-    <a
-      href={link.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={link.label}
-      aria-label={link.label}
-      className={`${large ? 'w-10 h-10' : 'w-8 h-8'} rounded-full bg-white border border-[color:var(--dp-border)] flex items-center justify-center overflow-hidden flex-shrink-0 hover:ring-2 hover:ring-[var(--dp-accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dp-accent)] transition-shadow`}
-    >
-      {logo ? (
-        <img src={logo} alt="" className={`${large ? 'w-6 h-6' : 'w-5 h-5'} object-contain`} onError={() => setLogoFailed(true)} />
-      ) : (
-        // Fixed dark text, not a --dp- token: this circle is always bg-white
-        // like a real store logo, in both themes, so the letter must stay
-        // dark too -- a theme token would turn invisible under dark mode.
-        <span className="text-[12px] font-bold text-gray-800">{(link.name || '?').charAt(0).toUpperCase()}</span>
-      )}
-    </a>
   );
 }
