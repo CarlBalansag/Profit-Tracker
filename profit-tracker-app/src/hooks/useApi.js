@@ -239,11 +239,23 @@ export const useDashboard = (mode, date, range) =>
 // Cash Flow page. Keyed under 'dashboard' so every mutation that refreshes
 // the Dashboard numbers refreshes these too.
 export const cashFlowQuery = () => ({
-  queryKey: ['dashboard', 'cashflow'],
+  // 'v2': the response gained onTheWay (owed = taken in only). A new key
+  // keeps a saved response from before that from showing after an update.
+  queryKey: ['dashboard', 'cashflow', 'v2'],
   queryFn: () => fetcher('/api/analytics/cashflow'),
   staleTime: 1000 * 60 * 10,
 });
 export const useCashFlow = () => useQuery(cashFlowQuery());
+// The Cash Flow tiles for a date range (same date/from/to as the Dashboard).
+export const useCashFlowPeriod = (date, range) => {
+  const custom = date === 'Custom' && range;
+  return useQuery({
+    queryKey: custom ? ['dashboard', 'cashflow-period', date, range.from, range.to] : ['dashboard', 'cashflow-period', date],
+    queryFn: () => fetcher(`/api/analytics/cashflow/period?date=${encodeURIComponent(date)}${custom ? `&from=${range.from}&to=${range.to}` : ''}`),
+    staleTime: 1000 * 60 * 10,
+    placeholderData: keepPreviousData,
+  });
+};
 
 // ─── Expenses ─────────────────────────────────────────────────────────────────
 export const useExpenses = () =>

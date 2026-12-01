@@ -9,7 +9,7 @@ import TaxExempt from './TaxExempt';
 import Calendar from './Calendar';
 import Shell from '../components/Layout/Shell';
 import { useModalKeyboard } from '../hooks/useModalKeyboard';
-import { cashFlowFixture } from '../test/cashFlowFixture';
+import { cashFlowFixture, cashFlowPeriodFixture } from '../test/cashFlowFixture';
 
 globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
 globalThis.IntersectionObserver ??= class { observe() {} unobserve() {} disconnect() {} };
@@ -42,6 +42,7 @@ vi.mock('../hooks/useApi', () => ({
   useBuyers: () => ({ data: [] }),
   useDashboard: () => ({ data: dashboard, isLoading: false, refetch: vi.fn() }),
   useCashFlow: () => ({ data: cashFlowFixture(), isLoading: false, isFetching: false, refetch: vi.fn() }),
+  useCashFlowPeriod: () => ({ data: cashFlowPeriodFixture(), isFetching: false, refetch: vi.fn() }),
   useCalendarEvents: () => ({ data: [] }),
   useCalendarAutoEvents: () => ({ data: [] }),
   useCalendarToken: () => ({ data: null, isLoading: false }),
@@ -92,7 +93,7 @@ describe('rows that open with a click', () => {
 
   it('opens a Cash Flow buyer from a real button, so Enter and Space work', () => {
     mount(CashFlow);
-    const row = screen.getAllByRole('button').find(el => el.hasAttribute('aria-expanded'));
+    const row = screen.getAllByRole('button').find(el => el.hasAttribute('aria-expanded') && !el.hasAttribute('aria-haspopup'));
     expect(row.tagName).toBe('BUTTON');
     expect(row.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(row);

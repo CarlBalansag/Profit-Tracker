@@ -8,7 +8,7 @@ const { pipelineBucketOf } = require('../services/statusTransitions');
 const { buildWorkflowPipelines } = require('../services/workflowPipeline');
 const { payoutStatus } = require('../services/payoutStatus');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
-const { computeCashFlow } = require('../services/cashFlow');
+const { computeCashFlow, computeCashFlowPeriod } = require('../services/cashFlow');
 const { ACCOUNT_SELECT, ownAccount, splitToCents } = require('../services/storeAccounts');
 
 const isAuthenticated = (req, res, next) => {
@@ -838,6 +838,17 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       cashFlowTransactions,
     });
 
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /cashflow/period -- the Cash Flow tiles (sold, paid, spent) for a date
+// range, with the period before it. Same date/from/to as /dashboard.
+router.get('/cashflow/period', isAuthenticated, validateQuery(analyticsDashboardQuery), async (req, res, next) => {
+  try {
+    const { date, from, to } = req.query;
+    res.json(await computeCashFlowPeriod(prisma, req.user.id, { date: date || '30 Days', from, to }));
   } catch (err) {
     next(err);
   }
