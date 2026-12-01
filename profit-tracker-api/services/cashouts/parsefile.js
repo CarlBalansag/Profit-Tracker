@@ -173,21 +173,72 @@ function imageUrl(v, baseUrl, resourcePath) {
   }
 }
 
+// A whole number of units, or null when the site sends none.
+function rowCount(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
+
+// The site's dates ("12/18/2026") have no time. The groups mean the end of
+// that day where they are (US Eastern), so this is 23:59:59 New York time.
+function easternEndOfDay(text) {
+  const m = typeof text === 'string' && text.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!m) return null;
+  const [month, day, year] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const asUtc = Date.UTC(year, month - 1, day, 23, 59, 59);
+  const check = new Date(asUtc);
+  if (check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+  // New York's offset on that day, e.g. "GMT-5".
+  const zone = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', timeZoneName: 'shortOffset' })
+    .formatToParts(new Date(Date.UTC(year, month - 1, day, 12)))
+    .find((part) => part.type === 'timeZoneName')?.value || 'GMT-5';
+  const offset = zone.match(/GMT([+-]\d+)(?::(\d+))?/);
+  const minutes = offset ? Number(offset[1]) * 60 + Math.sign(Number(offset[1])) * Number(offset[2] || 0) : -300;
+  return new Date(asUtc - minutes * 60 * 1000).toISOString();
+}
+
+// When the deal ends, how full it is and whether it still takes units, in the
+// same shape every cashout adapter returns. The deals table has no count of
+// units already committed (the site only shows that one item at a time, from
+// a command we don't call), so pct is only known when the deal is full.
+function dealAvailability(deal) {
+  const items = deal.items.filter((item) => item.active);
+  const ends = items.map((item) => easternEndOfDay(item.expires)).filter(Boolean).sort();
+  const totals = items.map((item) => item.limitTotal);
+  const userLimits = items.map((item) => item.limitUser).filter((n) => n !== null);
+  return {
+    expiresAt: ends.length ? ends[ends.length - 1] : null,
+    available: deal.available,
+    capacity: {
+      pct: deal.full ? 100 : null,
+      committed: null,
+      total: totals.length && totals.every((n) => n !== null) ? totals.reduce((a, b) => a + b, 0) : null,
+      full: deal.full,
+      locked: deal.locked,
+      userLimit: deal.limitUser ?? (userLimits.length ? Math.min(...userLimits) : null),
+    },
+  };
+}
+
 // One parsed deal row. Throws on anything malformed, which fails the whole sync.
 function parseDealRow(row, baseUrl, resourcePath) {
   if (!Array.isArray(row.t_f_items) || !row.t_f_items.every(isObject)) throw new Error('invalid item list');
   const title = rowText(row.t_f_title);
   if (!title) throw new Error('deal without a title');
-  return {
+  const deal = {
     id: rowId(row.t_f_id),
     title,
     payout: rowPrice(row.t_f_total),
     retail: rowPrice(row.t_f_retail, true),
     insurance: rowPrice(row.t_f_insurance, true) ?? 0,
-    available: isTrue(row.t_f_enabled) && isTrue(row.t_f_active) && isTrue(row.t_f_not_expired) && !isTrue(row.t_f_full),
+    // Still listed and in date: shown, even when full or locked.
+    open: isTrue(row.t_f_enabled) && isTrue(row.t_f_active) && isTrue(row.t_f_not_expired),
+    full: isTrue(row.t_f_full) || isTrue(row.t_f_order_full),
     commitRequired: isTrue(row.t_f_order_required),
     disabled: isTrue(row.t_f_order_disabled),
     locked: isTrue(row.t_f_order_locked),
+    limitUser: rowCount(row.t_f_order_limit_user),
     url: httpsUrl(row.t_f_deal_link, baseUrl),
     items: row.t_f_items.map((item) => ({
       id: rowId(item.f_id),
@@ -195,6 +246,10 @@ function parseDealRow(row, baseUrl, resourcePath) {
       sku: rowText(item.f_model, 120),
       upc: rowText(item.f_upc, 80),
       active: isTrue(item.f_enabled) && isTrue(item.f_not_expired),
+      // Optional: an odd value only loses the end date, it doesn't fail the sync.
+      expires: typeof item.f_expires === 'string' ? item.f_expires.trim().slice(0, 20) : null,
+      limitTotal: rowCount(item.f_limit_total),
+      limitUser: rowCount(item.f_limit_user),
       imageUrl: imageUrl(item.f_image, baseUrl, resourcePath) || imageUrl(row.t_f_image, baseUrl, resourcePath),
       // Each link is an array; the store URL is its 4th entry.
       links: [...new Set((Array.isArray(item.f_links) ? item.f_links : [])
@@ -202,6 +257,8 @@ function parseDealRow(row, baseUrl, resourcePath) {
         .filter(Boolean))],
     })),
   };
+  deal.available = deal.open && !deal.full && !deal.locked && !deal.disabled;
+  return deal;
 }
 
 // ─── Client ──────────────────────────────────────────────────────────────────
@@ -511,4 +568,6 @@ module.exports = {
   decryptBody,
   parsePageConfig,
   parseDealRow,
+  easternEndOfDay,
+  dealAvailability,
 };
