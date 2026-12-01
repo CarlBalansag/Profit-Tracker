@@ -5,10 +5,11 @@ Use this workflow for every change in this repository.
 1. Work on **one clearly defined task at a time**. Do not combine unrelated fixes, refactors, or feature work in the same change. If another agent or developer may be working in this repo at the same time, read "Working with other agents in parallel" below before starting.
 2. Before editing, identify the affected user flow, API routes, database models, and calculations. Read existing QA findings in `qa/QA_REPORT.md` when the work touches transactions, inventory, sales, financial totals, permissions, or recurring records.
 3. Make the smallest change that fully resolves the task. Preserve unrelated user changes in the working tree.
-4. After implementation, perform focused QA before declaring the task complete. Test the normal flow, empty and invalid input, edits that omit optional fields, cancel/retry behavior, failure responses, permissions/ownership, and any relevant create/update/delete scenarios. Any change to UI the user sees must also pass "Mobile and responsive checks" below before it is called done or pushed to `main`.
+4. After implementation, perform focused QA before declaring the task complete. Test the normal flow, empty and invalid input, edits that omit optional fields, cancel/retry behavior, failure responses, permissions/ownership, and any relevant create/update/delete scenarios. Any change to UI the user sees must also pass "Mobile and responsive checks" below before it is pushed to `main`. That check runs once per batch, at push time, for every screen the batch changed, not after each feature.
 5. For changes that affect quantities, money, inventory, sales, or related records, also test multi-item data, partial updates, repeated actions, concurrent requests where applicable, and consistency across every screen that displays the affected totals.
 6. Verify the database contract: validate request data, confirm ownership of every related ID, preserve data on failed operations, and use atomic database operations where multiple records must remain consistent.
-7. Run the relevant automated tests, lint/build checks, and browser/API checks. Add meaningful regression coverage for a bug when practical.
+7. Run the relevant automated tests, lint/build checks, and browser/API checks. Add meaningful regression coverage for a bug when practical. While building, run only the tests for what the change touches (its test files, and lint on the changed files). Run the full API and app suites once when the feature is finished, and again at push time.
+   - A final review by a fresh reviewer (a subagent reading the branch's changes) is only for bigger or risky changes: money, quantities or stock, cashout commits, MCP tools, database changes, or a change spread across many files. Small UI changes, wording, docs and isolated fixes don't get one.
 8. The "What's New" log (`profit-tracker-app/src/data/changelog.js`, shown in the app sidebar) gets **at most one new entry per push to `main`**, not one per change. Several branches or features going out in the same push share a single entry, summed up in one or two short, non-technical sentences. Add an entry only when the push contains something a user would care about, such as a new feature or a noticeable behavior change. Small changes do not get a version of their own: wording tweaks, minor fixes, internal refactors, QA-only changes, tests and docs are left out, or folded into a bigger entry going out in the same push. Add the entry as the last step before pushing, incrementing the version by `0.01` from `main`'s current top entry at that moment (not whatever it was when the branch started), so branches can't collide on a version number.
 9. Report what changed, the use cases tested, results, and any remaining limitations. Do not claim QA is complete if a relevant scenario was not exercised.
 
@@ -25,7 +26,7 @@ One entry per push, like What's New; pushes with no MCP-facing change get none. 
 
 ## Mobile and responsive checks
 
-The app is used on a phone in a store as much as at a desk. Every change that adds or edits something the user sees (a page, component, dialog, menu, table, form, or a new field in one) is designed for the phone first and checked on a phone before it goes to `main`. Not checked on mobile means not done.
+The app is used on a phone in a store as much as at a desk. Every change that adds or edits something the user sees (a page, component, dialog, menu, table, form, or a new field in one) is designed for the phone first and checked on a phone before it goes to `main`. Not checked on mobile means not ready to push.
 
 **While building**
 
@@ -39,7 +40,9 @@ The app is used on a phone in a store as much as at a desk. Every change that ad
 - Swipeable groups (pagers, section tabs) use `SectionPager` / `SwipeArea` from `src/components/Analytics/SectionPager.jsx` or the dashboard `PageNav`, with dots and a visible sign that there is more.
 - Colours come from the theme tokens. Accent-coloured text uses `--dp-accent-text` so it stays readable in dark mode.
 
-**Before calling it done or pushing to `main`**
+**At push time (once per batch, before pushing to `main`)**
+
+The build rules above apply while building. The checks below run once per batch when the user asks to push, for every screen the batch changed (`node qa/changed-areas.mjs` lists them), not after each feature.
 
 Start with the automated check: `npm run e2e` in `profit-tracker-app` opens every page on the QA fixture site (in-memory data, never a real database) at 375px and 320px in dark and light, 768px and 1280px. It fails on sideways scrolling, page errors and a More menu that doesn't fit, and saves screenshots to the report (`npm run e2e:report`). Add a page to `e2e/responsive.e2e.js` when you add a route. It doesn't open your dialogs or forms, so the steps below still apply to what you changed.
 
