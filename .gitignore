@@ -22,3 +22,9 @@ profit-tracker-app/.env.local
 # Scratch audit screenshots / Playwright MCP output (mobile-responsive pass)
 /audit/
 /.playwright-mcp/
+
+# Playwright Test output (npm run e2e)
+profit-tracker-app/test-results/
+profit-tracker-app/playwright-report/
+profit-tracker-app/blob-report/
+profit-tracker-app/playwright-report-real/
