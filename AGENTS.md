@@ -41,6 +41,8 @@ The app is used on a phone in a store as much as at a desk. Every change that ad
 
 **Before calling it done or pushing to `main`**
 
+Start with the automated check: `npm run e2e` in `profit-tracker-app` opens every page on the QA fixture site (in-memory data, never a real database) at 375px and 320px in dark and light, 768px and 1280px. It fails on sideways scrolling, page errors and a More menu that doesn't fit, and saves screenshots to the report (`npm run e2e:report`). Add a page to `e2e/responsive.e2e.js` when you add a route. It doesn't open your dialogs or forms, so the steps below still apply to what you changed.
+
 1. Open every changed screen in a browser at **375px** (phone) and **320px** (small phone), with touch/mobile emulation on (Playwright `isMobile`/`hasTouch`, or Chrome DevTools device mode). Then check **768px** (tablet) and **1280px** (laptop) to make sure desktop didn't regress.
 2. Check both **dark and light** themes on the phone size.
 3. Look for, and fix before pushing:
