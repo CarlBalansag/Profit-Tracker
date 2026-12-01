@@ -63,6 +63,7 @@ import {
   groupDealsByProduct,
   groupStoreLinks,
   isDealExpired,
+  isOfferOpen,
   matchesRetailCategory,
   parseDealNotes,
 } from '../utils/cashoutDeals';
@@ -1853,8 +1854,11 @@ function ItemFacts({ item }) {
 
 function LogPurchaseModal({ product, onClose }) {
   const offers = product.offers || [product];
-  const [offerIndex, setOfferIndex] = useState(0);
-  const deal = offers[offerIndex];
+  // Starts on the best group still taking units (listed first). When none is,
+  // nothing is picked: the user says which one they bought for.
+  const [offerIndex, setOfferIndex] = useState(product.closed ? -1 : 0);
+  const groupPicked = offerIndex >= 0;
+  const deal = offers[Math.max(offerIndex, 0)];
   const { data: platforms = [] } = usePlatforms();
   const { data: paymentMethods = [] } = usePaymentMethods();
   const { logPurchase } = useCashoutMutations();
@@ -1968,6 +1972,7 @@ function LogPurchaseModal({ product, onClose }) {
   const totalPayout = Math.round(Number(deal.payout) * quantity * 100) / 100;
 
   const validate = () => {
+    if (!groupPicked) return 'Choose which cashout this purchase is for.';
     if (!itemId) return 'Pick the exact item you bought (color, size or model).';
     if (!vendorId) return 'Pick the store you bought it from.';
     if (!paymentMethodId) return 'Pick the card or account you paid with.';
@@ -2172,14 +2177,15 @@ function LogPurchaseModal({ product, onClose }) {
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           <LpSection icon={DollarSign} title="Cashout" tone="text-green-400">
-            {(offers.length > 1 || needsSaleTo || items.length > 1) && (
+            {(offers.length > 1 || product.closed || needsSaleTo || items.length > 1) && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {offers.length > 1 && (
+                {(offers.length > 1 || product.closed) && (
                   <LpField id="lp-cashout" label="Cashout">
                     <select id="lp-cashout" value={offerIndex} onChange={(e) => pickCashout(Number(e.target.value))} className={LP_INPUT}>
+                      {!groupPicked && <option value={-1} disabled>Choose a group</option>}
                       {offers.map((offer, index) => (
                         <option key={`${offer.connectionId}-${offer.id}`} value={index}>
-                          {offer.connectionName} -- ${formatMoney(offer.payout)}
+                          {offer.connectionName} -- ${formatMoney(offer.payout)}{isOfferOpen(offer) ? '' : ' -- Not taking units'}
                         </option>
                       ))}
                     </select>

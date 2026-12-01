@@ -2033,6 +2033,41 @@ describe('Cashout Page', () => {
       expect(pill.parentElement).toContainElement(card.getByRole('button', { name: 'Log Purchase' }));
     });
 
+    it('starts Log Purchase on the best group still taking units, and marks a full one', () => {
+      currentProviders = [...mockProviders, p4dProvider];
+      currentDeals = {
+        results: [
+          { connection: mockConnections[0], deals: [ebDeal] },
+          { connection: p4dConnection, deals: [{ ...p4dDeal, available: false, capacity: { pct: 100, committed: null, total: null, full: true, locked: false, userLimit: null } }] },
+        ],
+      };
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('button', { name: 'Log Purchase' }));
+
+      const cashout = screen.getByLabelText('Cashout');
+      expect(cashout).toHaveDisplayValue('EB Primary -- $1,140.00');
+      expect(within(cashout).getByRole('option', { name: 'Points4Days -- $1,222.00 -- Not taking units' })).toBeInTheDocument();
+    });
+
+    it('asks which group first when no group on the product is taking units', () => {
+      window.matchMedia = (query) => ({ matches: query.includes('max-width'), addEventListener: vi.fn(), removeEventListener: vi.fn() });
+      currentProviders = [...mockProviders, p4dProvider];
+      currentDeals = {
+        results: [
+          { connection: p4dConnection, deals: [{ ...p4dDeal, available: false, capacity: { pct: 100, committed: null, total: null, full: true, locked: false, userLimit: null } }] },
+        ],
+      };
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+      const showClosed = screen.queryByLabelText(/Show expired/);
+      if (showClosed) fireEvent.click(showClosed);
+      fireEvent.click(screen.getByRole('button', { name: 'Log Purchase' }));
+
+      const cashout = screen.getByLabelText('Cashout');
+      expect(cashout).toHaveDisplayValue('Choose a group');
+      fireEvent.click(within(cashout.closest('form')).getByRole('button', { name: 'Log Purchase' }));
+      expect(screen.getByRole('alert')).toHaveTextContent('Choose which cashout this purchase is for.');
+    });
+
     it('has one Log Purchase that picks the cashout, with the Points4Days instructions only for Points4Days', async () => {
       currentProviders = [...mockProviders, p4dProvider];
       currentDeals = { results: [{ connection: mockConnections[0], deals: [ebDeal] }, { connection: p4dConnection, deals: [p4dDeal] }] };
