@@ -2049,23 +2049,40 @@ describe('Cashout Page', () => {
       expect(within(cashout).getByRole('option', { name: 'Points4Days -- $1,222.00 -- Not taking units' })).toBeInTheDocument();
     });
 
-    it('asks which group first when no group on the product is taking units', () => {
-      window.matchMedia = (query) => ({ matches: query.includes('max-width'), addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    it('hides a product no group is taking until Show expired is on, and counts it there', () => {
+      currentProviders = [...mockProviders, p4dProvider];
+      const full = { available: false, capacity: { pct: 100, committed: null, total: null, full: true, locked: false, userLimit: null } };
+      currentDeals = {
+        results: [
+          { connection: mockConnections[0], deals: [{ ...ebDeal, ...full }, { id: 'eb-2', name: 'Open Deal', payout: 50, items: [] }] },
+          { connection: p4dConnection, deals: [{ ...p4dDeal, ...full }] },
+        ],
+      };
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+
+      expect(screen.getAllByRole('row').slice(1)).toHaveLength(1);
+      expect(screen.queryByText('PS5 Pro')).not.toBeInTheDocument();
+      expect(screen.getByText('Live Deals').parentElement).toHaveTextContent('1');
+      fireEvent.click(screen.getByLabelText('Show expired (1)'));
+      const rows = screen.getAllByRole('row').slice(1);
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toHaveTextContent('PS5 Pro'); // closed sorts after open
+      expect(rows[1]).toHaveClass('opacity-60');
+    });
+
+    it('keeps a product with one open group and one full group, showing both', () => {
       currentProviders = [...mockProviders, p4dProvider];
       currentDeals = {
         results: [
+          { connection: mockConnections[0], deals: [ebDeal] },
           { connection: p4dConnection, deals: [{ ...p4dDeal, available: false, capacity: { pct: 100, committed: null, total: null, full: true, locked: false, userLimit: null } }] },
         ],
       };
       render(<MemoryRouter><Cashout /></MemoryRouter>);
-      const showClosed = screen.queryByLabelText(/Show expired/);
-      if (showClosed) fireEvent.click(showClosed);
-      fireEvent.click(screen.getByRole('button', { name: 'Log Purchase' }));
-
-      const cashout = screen.getByLabelText('Cashout');
-      expect(cashout).toHaveDisplayValue('Choose a group');
-      fireEvent.click(within(cashout.closest('form')).getByRole('button', { name: 'Log Purchase' }));
-      expect(screen.getByRole('alert')).toHaveTextContent('Choose which cashout this purchase is for.');
+      const row = within(screen.getAllByRole('row')[1]);
+      expect(row.getByText('EB Primary')).toBeInTheDocument();
+      expect(row.getByText('Points4Days')).toBeInTheDocument();
+      expect(screen.queryByLabelText(/Show expired/)).not.toBeInTheDocument();
     });
 
     it('has one Log Purchase that picks the cashout, with the Points4Days instructions only for Points4Days', async () => {
