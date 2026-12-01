@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.65',
+    date: '2026-12-01',
+    notes: "Email automation now works with Amazon, and only Amazon for now: turn it on in Settings > Email and new orders show on your To-Do ready to log (cash-out orders let you search that cash-out's items), shipped orders move to Inbound and ask for the tracking number, and every Amazon purchase needs its order number. Cash Flow also has new Sold, Paid, Owed and Spent totals for any date range, and sales to a Tax Exempt group are saved as tax exempt.",
+  },
+  {
     version: '1.64',
     date: '2026-11-30',
     notes: "Transactions now shows the same statuses as Statuses, marks purchases with none left as Sold (or \"2 of 6 sold\"), and a sale of several items reads as one sale on Statuses, Shipping, To-Do and Cash Flow. Also new: a Custom date range on the Dashboard, a Report an issue page, a Cards picker and price sorting on Cashout deals, and the store account on Statuses' Outbound cards.",

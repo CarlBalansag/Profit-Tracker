@@ -18,6 +18,18 @@
 
 export const AI_GUIDE_UPDATES = [
   {
+    version: '1.65',
+    date: '2026-12-01',
+    notes: [
+      'Email automation reads only Amazon for now, and only after the user turns Amazon on in Settings > Email (it starts off). Other stores and Points4Days payout emails are not read.',
+      'Once Amazon is on, add_purchase and log_cashout_purchase refuse an Amazon purchase without order_number (3-7-7 digits, e.g. 111-1234567-1234567, from Your Orders > order details). Ask the user for it first. Other stores don’t need one, and edits are never blocked.',
+      'A logged Amazon purchase with its order number links to that order’s email. Amazon’s shipped email moves it to Inbound with no tracking number; add the first one with update_shipment if the user gives it.',
+      'get_todos has new email items: "New Amazon Purchase" (an Amazon order not logged yet), "Amazon Shipped · Add Tracking Number", and an Amazon order delivered to another state with no cash-out sale logged (log the sale, or mark the purchase received if it’s the user’s). Point the user to the To-Do page, or do it with the usual tools after they confirm.',
+      'add_sale to a cash-out or marketplace marked Tax Exempt now saves the sale as tax exempt on its own.',
+      'LA deals no longer come from Discord posts: LA and Points4Days deals are checked once a day.',
+    ],
+  },
+  {
     version: '1.64',
     date: '2026-11-30',
     notes: [
@@ -185,7 +197,7 @@ TOOLS -- READ ONLY
 - list_refunds: refunds on one purchase or sale.
 - list_notes, list_attachments: notes and attached links on purchases and sales.
 - list_cashout_connections, list_cashout_deals, get_cashout_deal, get_cashout_opportunity_summary, list_cashout_commitments, list_cashout_tracking_submissions: cashout services, live deals (look one up with get_cashout_deal right before buying), commitments and submitted tracking.
-- Deal freshness: EB deals refresh about once a minute on their own. LA and Points4Days are checked once a day (they asked to be checked less), but when the user has set up LA's Discord deal posts, new LA deals show up within about a minute; until the next daily check those have no store links, and price changes or ended deals still wait for it. Points4Days has no deals channel, so its new deals still wait for the daily check. No tool forces a refresh: only the user can, with Sync now on the Cashout page. Check last_synced_at, say how old the deals are, and ask the user to press Sync now if they need fresher ones.
+- Deal freshness: EB deals refresh about once a minute on their own. LA and Points4Days are checked once a day (they asked to be checked less), so their new deals, price changes and ended deals can be up to a day old. No tool forces a refresh: only the user can, with Sync now on the Cashout page. Check last_synced_at, say how old the deals are, and ask the user to press Sync now if they need fresher ones.
 
 TOOLS -- CHANGE DATA (confirm with the user first)
 - add_purchase, update_purchase: log or edit a purchase. The store is created if new; the card must already exist.
