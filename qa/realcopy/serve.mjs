@@ -16,7 +16,7 @@ import crypto from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import {
   apiDir, appDir, requireApi, pgDir, cleanDir, emptyCwd, localUrl,
-  DB_PORT, API_PORT, APP_PORT, SECRET_ENV_KEYS, newPostgres, portInUse, copyExists,
+  DB_PORT, API_PORT, APP_PORT, SECRET_ENV_KEYS, newPostgres, portInUse, copyExists, clearOrphanedPostgres,
 } from './common.mjs'
 
 if (!copyExists()) {
@@ -27,6 +27,7 @@ for (const port of [API_PORT, APP_PORT]) {
   if (await portInUse(port)) { console.error(`Port ${port} is busy. Is the QA copy already running?`); process.exit(1) }
 }
 
+if (await clearOrphanedPostgres()) console.log('Cleared a leftover copy database from a run that was stopped hard.')
 const dbRunning = await portInUse(DB_PORT)
 if (process.argv.includes('--reset')) {
   if (dbRunning) { console.error(`Stop the running QA copy (port ${DB_PORT}) before --reset.`); process.exit(1) }

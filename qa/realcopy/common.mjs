@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs'
 import net from 'node:net'
+import { execFileSync } from 'node:child_process'
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const apiDir = path.join(repoRoot, 'profit-tracker-api')
@@ -45,6 +46,32 @@ export function portInUse(port) {
     socket.once('connect', () => { socket.destroy(); resolve(true) })
     socket.once('error', () => resolve(false))
   })
+}
+
+/**
+ * When the runner is killed hard (Playwright stopping its web server, a closed
+ * terminal), Windows can leave one Postgres child holding the port after the
+ * main Postgres process is gone. This ends only children of that dead process
+ * (read from the copy's own postmaster.pid) so the copy can start again.
+ * A Postgres that is still alive is left alone.
+ */
+export async function clearOrphanedPostgres() {
+  const pidFile = path.join(pgDir, 'postmaster.pid')
+  if (!fs.existsSync(pidFile)) return false
+  const pid = Number(fs.readFileSync(pidFile, 'utf8').split(/\r?\n/)[0])
+  if (!pid) return false
+  try { process.kill(pid, 0); return false } catch { /* gone: clean up below */ }
+  if (process.platform === 'win32') {
+    const out = execFileSync('powershell', ['-NoProfile', '-Command',
+      `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid} AND Name='postgres.exe'" | ForEach-Object { $_.ProcessId }`,
+    ], { encoding: 'utf8' })
+    for (const child of out.split(/\s+/).filter(Boolean)) {
+      try { process.kill(Number(child)) } catch { /* already gone */ }
+    }
+  }
+  fs.rmSync(pidFile, { force: true })
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  return true
 }
 
 export function copyExists() {

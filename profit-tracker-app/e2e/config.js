@@ -56,7 +56,9 @@ export function makeConfig({ realCopy = false } = {}) {
     webServer: realCopy
       ? {
           command: 'node ../qa/realcopy/serve.mjs',
-          url: REALCOPY_APP,
+          // The API is the last to come up (the app is ready first); /auth/me
+          // answers 401 before sign-in, which Playwright counts as ready.
+          url: `${REALCOPY_API}/auth/me`,
           reuseExistingServer: true,
           timeout: 180_000,
           stdout: 'ignore',
