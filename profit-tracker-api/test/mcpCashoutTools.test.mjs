@@ -224,8 +224,8 @@ describe('MCP cashout tools', () => {
   });
 
   it('get_cashout_deal reports stale_reason: fetch_failed with the error message when the normal refresh fails', async () => {
-    const conn = addConnection({ last_synced_at: new Date(Date.now() - 120000) });
-    dealsCache.set(conn.id, { deals: [{ id: '7', provider: 'eb', name: 'Cached Deal', payout: 10, retail: 8, items: [] }], fetchedAt: Date.now() - 120000, error: null });
+    const conn = addConnection({ last_synced_at: new Date(Date.now() - 31 * 60 * 1000) });
+    dealsCache.set(conn.id, { deals: [{ id: '7', provider: 'eb', name: 'Cached Deal', payout: 10, retail: 8, items: [] }], fetchedAt: Date.now() - 31 * 60 * 1000, error: null });
     vi.spyOn(ebAdapter, 'fetchDeals').mockRejectedValue(new Error('ElectronicsBuyer rate limit exceeded.'));
 
     const { data } = await callTool('get_cashout_deal', { id: '7' });

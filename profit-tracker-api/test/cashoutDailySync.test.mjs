@@ -1,5 +1,5 @@
-// LA and Points4Days are checked once a day (they asked us to slow down; we
-// sign in to read their deals). EB keeps its one-minute rhythm.
+// LA and Points4Days are checked every 3 hours (they asked us to slow down;
+// we sign in to read their deals). EB is checked every 30 minutes.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
@@ -34,16 +34,17 @@ beforeEach(() => {
   process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
 });
 
-describe('once-a-day cashouts (LA, Points4Days)', () => {
-  it('are set to a day between checks and an hour between Sync nows; EB is not', () => {
+describe('cashout sync timing (EB 30 min, LA and Points4Days 3 h)', () => {
+  it('LA and Points4Days wait 3 hours between checks and an hour between Sync nows; EB 30 minutes and its usual Sync now', () => {
     for (const adapter of [laAdapter, p4dAdapter]) {
-      expect(adapter.syncIntervalMs).toBe(24 * HOUR);
+      expect(adapter.syncIntervalMs).toBe(3 * HOUR);
       expect(adapter.manualSyncCooldownMs).toBe(HOUR);
     }
-    expect(ebAdapter.syncIntervalMs).toBeUndefined();
+    expect(ebAdapter.syncIntervalMs).toBe(30 * 60 * 1000);
+    expect(ebAdapter.manualSyncCooldownMs).toBeUndefined();
   });
 
-  it('serves the same deals for a day, then checks again, and saves them on the connection', async () => {
+  it('serves the same deals for 3 hours, then checks again, and saves them on the connection', async () => {
     const spy = vi.spyOn(laAdapter, 'fetchDeals').mockResolvedValue(DEALS);
     addConnection('conn-la', 'la');
 
@@ -51,12 +52,12 @@ describe('once-a-day cashouts (LA, Points4Days)', () => {
     expect(spy).toHaveBeenCalledTimes(1);
     expect(harness.db.cashoutConnection.find((c) => c.id === 'conn-la').cached_deals).toEqual(DEALS);
 
-    dealsCache.get('conn-la').fetchedAt = Date.now() - 23 * HOUR;
+    dealsCache.get('conn-la').fetchedAt = Date.now() - 2.9 * HOUR;
     const sameDay = await fetchConnectionDeals(harness.ids.user, 'conn-la');
     expect(sameDay.deals).toEqual(DEALS);
     expect(spy).toHaveBeenCalledTimes(1);
 
-    dealsCache.get('conn-la').fetchedAt = Date.now() - 25 * HOUR;
+    dealsCache.get('conn-la').fetchedAt = Date.now() - 3.1 * HOUR;
     await fetchConnectionDeals(harness.ids.user, 'conn-la');
     expect(spy).toHaveBeenCalledTimes(2);
   });
@@ -72,14 +73,48 @@ describe('once-a-day cashouts (LA, Points4Days)', () => {
     expect(result.lastUpdated).toBe(harness.db.cashoutConnection[0].last_synced_at.toISOString());
   });
 
-  it('EB still refreshes after a minute and saves no deal list', async () => {
+  it('EB serves the same deals for 30 minutes, then checks again, and saves them on the connection', async () => {
+    const spy = vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue(DEALS);
+    addConnection('conn-eb', 'eb');
+    await fetchConnectionDeals(harness.ids.user, 'conn-eb');
+    dealsCache.get('conn-eb').fetchedAt = Date.now() - 29 * 60 * 1000;
+    await fetchConnectionDeals(harness.ids.user, 'conn-eb');
+    expect(spy).toHaveBeenCalledTimes(1);
+    dealsCache.get('conn-eb').fetchedAt = Date.now() - 31 * 60 * 1000;
+    await fetchConnectionDeals(harness.ids.user, 'conn-eb');
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(harness.db.cashoutConnection[0].cached_deals).toEqual(DEALS);
+  });
+
+  it('a commit check re-reads EB deals older than a minute, inside the 30 minutes', async () => {
+    const spy = vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue(DEALS);
+    addConnection('conn-eb', 'eb');
+    await fetchConnectionDeals(harness.ids.user, 'conn-eb');
+    dealsCache.get('conn-eb').fetchedAt = Date.now() - 30 * 1000;
+    await fetchConnectionDeals(harness.ids.user, 'conn-eb', { maxAgeMs: 60 * 1000 });
+    expect(spy).toHaveBeenCalledTimes(1);
+    dealsCache.get('conn-eb').fetchedAt = Date.now() - 5 * 60 * 1000;
+    await fetchConnectionDeals(harness.ids.user, 'conn-eb', { maxAgeMs: 60 * 1000 });
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('a commit check never signs in to LA or Points4Days early', async () => {
+    const spy = vi.spyOn(p4dAdapter, 'fetchDeals').mockResolvedValue(DEALS);
+    addConnection('conn-p4d', 'p4d');
+    await fetchConnectionDeals(harness.ids.user, 'conn-p4d');
+    dealsCache.get('conn-p4d').fetchedAt = Date.now() - HOUR;
+    await fetchConnectionDeals(harness.ids.user, 'conn-p4d', { maxAgeMs: 60 * 1000 });
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('EB Sync now still refreshes two minutes after the last check', async () => {
     const spy = vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue(DEALS);
     addConnection('conn-eb', 'eb');
     await fetchConnectionDeals(harness.ids.user, 'conn-eb');
     dealsCache.get('conn-eb').fetchedAt = Date.now() - 2 * 60 * 1000;
-    await fetchConnectionDeals(harness.ids.user, 'conn-eb');
+    harness.db.cashoutConnection[0].last_synced_at = ago(2 * 60 * 1000);
+    await expect(syncUserConnection(harness.ids.user, 'conn-eb')).resolves.toBeTruthy();
     expect(spy).toHaveBeenCalledTimes(2);
-    expect(harness.db.cashoutConnection[0].cached_deals).toBeNull();
   });
 
   it('Sync now waits an hour after the last check, and says how long in minutes', async () => {
@@ -110,19 +145,20 @@ describe('once-a-day cashouts (LA, Points4Days)', () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
-  it('the background sync checks them once a day and skips one waiting out a failure', async () => {
+  it('the background sync checks each when due and skips one waiting out a failure', async () => {
     const la = vi.spyOn(laAdapter, 'fetchDeals').mockResolvedValue(DEALS);
     const p4d = vi.spyOn(p4dAdapter, 'fetchDeals').mockResolvedValue(DEALS);
     const eb = vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue(DEALS);
-    addConnection('la-recent', 'la', { last_synced_at: ago(3 * HOUR) });
-    addConnection('la-due', 'la', { last_synced_at: ago(24 * HOUR) });
+    addConnection('la-recent', 'la', { last_synced_at: ago(2.95 * HOUR) });
+    addConnection('la-due', 'la', { last_synced_at: ago(2.995 * HOUR) });
     addConnection('p4d-blocked', 'p4d', { last_synced_at: ago(48 * HOUR) });
-    addConnection('eb-due', 'eb', { last_synced_at: ago(5 * 60 * 1000) });
+    addConnection('eb-recent', 'eb', { last_synced_at: ago(25 * 60 * 1000) });
+    addConnection('eb-due', 'eb', { last_synced_at: ago(29.5 * 60 * 1000) });
     syncBlockedUntil.set('p4d-blocked', Date.now() + HOUR);
 
     const summary = await runScheduledSync();
 
-    expect(summary).toMatchObject({ total: 4, synced: 2, skipped: 2, failed: 0 });
+    expect(summary).toMatchObject({ total: 5, synced: 2, skipped: 3, failed: 0 });
     expect(la).toHaveBeenCalledTimes(1);
     expect(p4d).not.toHaveBeenCalled();
     expect(eb).toHaveBeenCalledTimes(1);

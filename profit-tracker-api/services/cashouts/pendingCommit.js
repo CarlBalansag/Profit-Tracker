@@ -29,7 +29,7 @@ const {
   cleanTrackingCode, cleanInsuredValue, cleanQuantity,
   activeGroupFor, withItemLock, setProviderQuantity, refusedNote, isRefusal,
 } = require('./commits');
-const { fetchConnectionDeals } = require('./service');
+const { fetchConnectionDeals, COMMIT_CHECK_MAX_AGE_MS } = require('./service');
 const { dealClosedReason } = require('./dealEnds');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -48,7 +48,7 @@ async function loadPending(userId, commitmentId) {
 async function currentOffer(userId, record) {
   let deals;
   try {
-    ({ deals } = await fetchConnectionDeals(userId, record.connection_id));
+    ({ deals } = await fetchConnectionDeals(userId, record.connection_id, { maxAgeMs: COMMIT_CHECK_MAX_AGE_MS }));
   } catch (err) {
     return { available: false, reason: `Couldn't load today's deals: ${err.message}` };
   }

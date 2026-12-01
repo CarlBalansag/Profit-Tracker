@@ -107,6 +107,9 @@ function withAvailability(deal) {
 }
 
 const ebAdapter = {
+  // Deals are checked every 30 minutes (page loads and the background sync
+  // reuse the last check until then). Sync now keeps the usual 60 s wait.
+  syncIntervalMs: 30 * 60 * 1000,
   id: 'eb',
   name: 'ElectronicsBuyer',
   baseUrl: BASE_URL,

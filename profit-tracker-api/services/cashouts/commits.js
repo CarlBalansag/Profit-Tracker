@@ -13,7 +13,7 @@ const { dealEndOf, dealClosedReason } = require('./dealEnds');
 const prisma = require('../../prisma');
 const { decryptKey } = require('./crypto');
 const { getAdapter } = require('./registry');
-const { getConnection, fetchConnectionDeals } = require('./service');
+const { getConnection, fetchConnectionDeals, COMMIT_CHECK_MAX_AGE_MS } = require('./service');
 
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const notFound = (label) => fail(404, `${label} not found or access denied`);
@@ -168,7 +168,7 @@ async function connectionAndAdapter(userId, connectionId, { write = true } = {})
 async function requireLiveItem(userId, connectionId, dealId, itemId) {
   let deals;
   try {
-    ({ deals } = await fetchConnectionDeals(userId, connectionId));
+    ({ deals } = await fetchConnectionDeals(userId, connectionId, { maxAgeMs: COMMIT_CHECK_MAX_AGE_MS }));
   } catch (err) {
     throw fail(503, `Couldn't check this deal with the cashout right now (${err.message}). Nothing was sent.`);
   }

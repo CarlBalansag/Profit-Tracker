@@ -44,7 +44,11 @@ const logWithoutTracking = async (conn) => logPurchase(harness.ids.user, {
   vendorId: harness.ids.vendor, paymentMethodId: harness.ids.card,
   unitCost: 400, taxExempt: false, salesTax: 10,
   unitPayout: 480, purchaseDate: '2026-11-08',
-}).finally(() => dealsCache.clear());
+}).finally(() => {
+  // As if a while has passed: nothing cached in memory or saved on the connection.
+  dealsCache.clear();
+  for (const c of harness.db.cashoutConnection) c.cached_deals = null;
+});
 
 let server;
 let baseUrl;
