@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bestCardForDeal, chosenCardsForDeal, dealSoldAt, dealStoreOptions, dealBoughtCount, dealBoughtLabel, dealRoi, estimateDealProfit, formatDealRoi, groupDealsByProduct } from './cashoutDeals';
+import { bestCardForDeal, chosenCardsForDeal, dealSoldAt, dealStoreOptions, dealBoughtCount, dealBoughtLabel, dealRoi, estimateDealProfit, formatDealRoi, groupDealsByProduct, isOfferOpen, timeLeftLabel, capacityLines, capacityFill } from './cashoutDeals';
 
 const link = (name) => ({ name, url: `https://${name.toLowerCase().replace(/\s/g, '')}.com/item` });
 const deal = (stores, { payout = 210, retail = 200 } = {}) => ({
@@ -175,5 +175,80 @@ describe('store filter', () => {
     expect(dealSoldAt(deal(['BestBuy']), 'Best Buy')).toBe(true);
     expect(dealSoldAt(deal(['best buy']), 'Best Buy')).toBe(true);
     expect(dealSoldAt(deal(['Walmart']), 'Best Buy')).toBe(false);
+  });
+});
+
+describe('group rows: open groups first', () => {
+  const offer = (connectionId, payout, extra = {}) => ({
+    id: `${connectionId}-1`, connectionId, name: 'iPad', payout, retail: 599,
+    items: [{ id: 'i', name: 'iPad', upcs: ['195950823578'] }], ...extra,
+  });
+
+  it('puts an open group before a higher-paying full one, and prices the product from the open one', () => {
+    const [product] = groupDealsByProduct([offer('p4d', 605, { available: false, capacity: { full: true } }), offer('eb', 590)]);
+    expect(product.offers.map((o) => o.connectionId)).toEqual(['eb', 'p4d']);
+    expect(product.payout).toBe(590);
+    expect(product.closed).toBeFalsy();
+  });
+
+  it('marks a product closed when no group is taking units', () => {
+    const [product] = groupDealsByProduct([offer('eb', 590, { status: 'closed' }), offer('p4d', 605, { available: false })]);
+    expect(product.closed).toBe(true);
+    expect(product.payout).toBe(605);
+  });
+
+  it('marks a single closed deal closed too', () => {
+    const [product] = groupDealsByProduct([offer('eb', 590, { expiresAt: '2000-01-01T00:00:00Z' })]);
+    expect(product.closed).toBe(true);
+  });
+
+  it('keeps a deal with no UPC and a two-item deal as their own products', () => {
+    const noUpc = offer('eb', 500, { id: 'x', items: [{ id: 'i', name: 'Thing', upcs: [] }] });
+    const twoItems = offer('p4d', 500, { id: 'y', items: [{ id: 'a', upcs: ['195950823578'] }, { id: 'b', upcs: ['195950824032'] }] });
+    const products = groupDealsByProduct([noUpc, twoItems, offer('la', 590)]);
+    expect(products.map((p) => p.offers.length)).toEqual([1, 1, 1]);
+  });
+});
+
+describe('isOfferOpen', () => {
+  it('is open unless unavailable, closed or past its end', () => {
+    expect(isOfferOpen({ status: 'active' })).toBe(true);
+    expect(isOfferOpen({ status: 'active', available: false })).toBe(false);
+    expect(isOfferOpen({ status: 'closed' })).toBe(false);
+    expect(isOfferOpen({ status: 'active', expiresAt: '2000-01-01T00:00:00Z' })).toBe(false);
+  });
+});
+
+describe('timeLeftLabel', () => {
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const HOUR = 60 * 60 * 1000;
+  it('shows hours under a day and days after', () => {
+    expect(timeLeftLabel(new Date(now + 5 * HOUR).toISOString(), now)).toEqual({ text: '5h', urgent: true });
+    expect(timeLeftLabel(new Date(now + 10 * 60 * 1000).toISOString(), now)).toEqual({ text: '1h', urgent: true });
+    expect(timeLeftLabel(new Date(now + 19 * 24 * HOUR).toISOString(), now)).toEqual({ text: '19d', urgent: false });
+    expect(timeLeftLabel(new Date(now + 3 * 24 * HOUR).toISOString(), now)).toEqual({ text: '3d', urgent: true });
+  });
+  it('is null when there is no end or it has passed', () => {
+    expect(timeLeftLabel(null, now)).toBeNull();
+    expect(timeLeftLabel(new Date(now - HOUR).toISOString(), now)).toBeNull();
+  });
+});
+
+describe('capacityLines and capacityFill', () => {
+  const cap = (extra) => ({ pct: null, committed: null, total: null, full: false, locked: false, userLimit: null, ...extra });
+  it('describes how full a group is', () => {
+    expect(capacityLines(cap({ pct: 45.6, committed: 1824, total: 4000, userLimit: 52 })))
+      .toEqual(['45% taken', '1,824 of 4,000 units · 2,176 left', 'Up to 52 per person']);
+    expect(capacityLines(cap({ total: 3000 }))).toEqual(['No cap', '3,000 units wanted']);
+    expect(capacityLines(cap({ pct: 100, full: true, locked: true }))).toEqual(['Full']);
+    expect(capacityLines(cap({ pct: 20, locked: true }))).toEqual(['Locked · 20% taken']);
+    expect(capacityLines(cap({ pct: 30 }))).toEqual(['30% taken']);
+    expect(capacityLines(null)).toEqual([]);
+  });
+  it('fills the ring from pct, full at 100, unknown as null', () => {
+    expect(capacityFill(cap({ pct: 45.6 }))).toBe(45.6);
+    expect(capacityFill(cap({ full: true }))).toBe(100);
+    expect(capacityFill(cap({}))).toBeNull();
+    expect(capacityFill(null)).toBeNull();
   });
 });

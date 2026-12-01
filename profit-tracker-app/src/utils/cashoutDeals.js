@@ -166,6 +166,51 @@ function singleProductUpcs(deal) {
   return [...new Set((items[0].upcs || []).map((upc) => String(upc).trim()).filter(Boolean))];
 }
 
+// Whether this cashout still takes units for the deal: listed as active, not
+// full or locked (available: false) and not past its end date.
+export function isOfferOpen(deal, now = Date.now()) {
+  return (deal.status || 'active') === 'active' && deal.available !== false && !isDealExpired(deal, now);
+}
+
+// The time-left badge on a group row: hours under a day ("5h"), days after
+// ("19d"). Urgent in the last three days. Null with no end date or once past.
+export function timeLeftLabel(expiresAt, now = Date.now()) {
+  const end = expiresAt ? new Date(expiresAt).getTime() : NaN;
+  if (!Number.isFinite(end) || end <= now) return null;
+  const left = end - now;
+  const urgent = left <= 3 * DAY_MS;
+  const hours = left / (60 * 60 * 1000);
+  if (hours < 24) return { text: `${Math.max(1, Math.round(hours))}h`, urgent };
+  return { text: `${Math.max(1, Math.round(left / DAY_MS))}d`, urgent };
+}
+
+const units = (n) => Number(n).toLocaleString('en-US');
+
+// The lines of a group's fill-ring popover.
+export function capacityLines(capacity) {
+  if (!capacity) return [];
+  const { pct, committed, total, full, locked, userLimit } = capacity;
+  let first = full ? 'Full' : pct !== null && pct !== undefined ? `${Math.floor(pct)}% taken` : 'No cap';
+  if (locked && !full) first = `Locked · ${first}`;
+  const lines = [first];
+  if (committed !== null && committed !== undefined && total !== null && total !== undefined) {
+    lines.push(full ? `${units(committed)} of ${units(total)} units` : `${units(committed)} of ${units(total)} units · ${units(total - committed)} left`);
+  } else if (committed !== null && committed !== undefined) {
+    lines.push(`${units(committed)} units taken`);
+  } else if (total !== null && total !== undefined && !full) {
+    lines.push(`${units(total)} units wanted`);
+  }
+  if (userLimit !== null && userLimit !== undefined) lines.push(`Up to ${units(userLimit)} per person`);
+  return lines;
+}
+
+// How far the ring is filled (0-100), or null when unknown.
+export function capacityFill(capacity) {
+  if (!capacity) return null;
+  if (capacity.full) return 100;
+  return typeof capacity.pct === 'number' ? capacity.pct : null;
+}
+
 // One entry per product. When different cashouts list the same product (a
 // shared UPC), they become one entry with every cashout's deal in `offers`,
 // highest payout first. The entry itself is the best-paying deal, so payout,
@@ -190,11 +235,13 @@ export function groupDealsByProduct(deals) {
   }
 
   return groups.map((offers) => {
-    if (offers.length === 1) return { ...offers[0], offers };
-    const sorted = [...offers].sort((a, b) => (Number(b.payout) || 0) - (Number(a.payout) || 0));
+    const closed = !offers.some((offer) => isOfferOpen(offer));
+    if (offers.length === 1) return { ...offers[0], offers, ...(closed ? { closed } : {}) };
+    // Groups still taking units first, each part best payout first.
+    const sorted = [...offers].sort((a, b) => (isOfferOpen(b) - isOfferOpen(a)) || (Number(b.payout) || 0) - (Number(a.payout) || 0));
     const best = sorted[0];
     const retail = Number(best.retail) > 0 ? best.retail : sorted.find((offer) => Number(offer.retail) > 0)?.retail ?? best.retail;
-    const merged = { ...best, retail, offers: sorted };
+    const merged = { ...best, retail, offers: sorted, ...(closed ? { closed } : {}) };
     return { ...merged, estimatedProfit: estimateDealProfit(merged) };
   });
 }
