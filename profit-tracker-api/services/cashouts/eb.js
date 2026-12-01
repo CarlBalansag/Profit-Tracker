@@ -90,6 +90,22 @@ async function request(apiKey, method, path, body, permissionHint) {
 /**
  * ElectronicsBuyer (EB) Cashout Adapter
  */
+// How full the deal is and whether it still takes units, in the shape every
+// cashout adapter returns. EB gives a remaining percentage per item: the
+// fullest item decides. No count of units, so committed/total stay unknown.
+function withAvailability(deal) {
+  const remaining = deal.items.map((item) => item.remainingPercentage).filter((n) => typeof n === 'number' && Number.isFinite(n));
+  const limits = deal.items.map((item) => item.vendorLimit).filter((n) => typeof n === 'number' && Number.isFinite(n));
+  const pct = remaining.length ? Math.round((100 - Math.min(...remaining)) * 10) / 10 : null;
+  const full = pct !== null && pct >= 100;
+  const ended = deal.expiresAt && new Date(deal.expiresAt).getTime() <= Date.now();
+  return {
+    ...deal,
+    available: deal.status === 'active' && !ended && !full,
+    capacity: { pct, committed: null, total: null, full, locked: false, userLimit: limits.length ? Math.min(...limits) : null },
+  };
+}
+
 const ebAdapter = {
   id: 'eb',
   name: 'ElectronicsBuyer',
@@ -191,7 +207,7 @@ const ebAdapter = {
 
       return rawDeals.map((deal) => {
         const items = Array.isArray(deal.items) ? deal.items : [];
-        return {
+        return withAvailability({
           id: String(deal.id),
           provider: 'eb',
           name: deal.name || 'Untitled Deal',
@@ -219,7 +235,7 @@ const ebAdapter = {
             vendorLimit: item.vendor_limit ?? null,
             remainingPercentage: item.remaining_percentage ?? null,
           })),
-        };
+        });
       });
     } catch (err) {
       if (err.name === 'AbortError') {
