@@ -294,6 +294,44 @@ describe('Amazon shipped without tracking', () => {
     }
   });
 
+  it('delivered to another state with an open cash-out sale: the sale is Delivered to Provider, the purchase and its quantities stay, and no away To-Do or attention is left', async () => {
+    await saveSettings(prisma, user.id, { homeState: 'CA' });
+    try {
+      const a = await row({ qty_on_hand: 0 });
+      const p4d = await prisma.platform.create({ data: { user_id: user.id, name: 'Points4Days', type: 'Cashout' } });
+      const sale = await prisma.sales.create({ data: {
+        inventory_id: a.id, platform_id: p4d.id, quantity: 2, unit_price: 25, unit_price_decimal: 25, sale_date: new Date('2026-11-28T12:00:00Z'),
+        workflow_type: 'CASHOUT', workflow_status: 'AWAITING_SHIPMENT',
+      } });
+      const o = await linkedOrder([a], { status: 'delivered', tracking_numbers: ['1ZEXAMPLE0000001'] });
+      await run();
+      expect((await prisma.sales.findUnique({ where: { id: sale.id } })).workflow_status).toBe('DELIVERED_TO_PROVIDER');
+      expect(await rowOf(a)).toMatchObject({ receiving_status: 'INBOUND', qty_on_hand: 0, qty_purchased: 2 });
+      expect((await prisma.emailOrder.findUnique({ where: { id: o.id } })).attention).toBeNull();
+      expect((await listTodos(prisma, user.id, '2026-11-30')).items.find((t) => t.key === `email-delivered_away:${o.id}`)).toBeUndefined();
+    } finally {
+      await saveSettings(prisma, user.id, { homeState: null });
+    }
+  });
+
+  it('delivered-away To-Do clears once the purchase has any sale, with the purchase left as it was', async () => {
+    await saveSettings(prisma, user.id, { homeState: 'CA' });
+    try {
+      const a = await row();
+      const o = await linkedOrder([a], { status: 'delivered' });
+      await run();
+      const away = async () => (await listTodos(prisma, user.id, '2026-11-30')).items.find((t) => t.key === `email-delivered_away:${o.id}`);
+      expect(await away()).toBeDefined();
+      await prisma.sales.create({ data: {
+        inventory_id: a.id, quantity: 1, unit_price: 30, unit_price_decimal: 30, sale_date: new Date('2026-11-29T12:00:00Z'),
+      } });
+      expect(await away()).toBeUndefined();
+      expect(await rowOf(a)).toMatchObject({ receiving_status: 'PURCHASED', qty_purchased: 2 });
+    } finally {
+      await saveSettings(prisma, user.id, { homeState: null });
+    }
+  });
+
   it('delivered in the home state is marked received as before, with no To-Do', async () => {
     await saveSettings(prisma, user.id, { homeState: 'NV' });
     try {
