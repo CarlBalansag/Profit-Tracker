@@ -37,7 +37,12 @@ const PAGES = [
   ['/cashout', 'Cashout'],
 ]
 
-for (const [path, title] of PAGES) {
+// E2E_PAGES (set by qa/changed-areas.mjs --e2e) limits the run to the pages a
+// push changed, e.g. "/,/cashflow". Unset = every page.
+const only = process.env.E2E_PAGES ? new Set(process.env.E2E_PAGES.split(',')) : null
+const pagesToCheck = only ? PAGES.filter(([path]) => only.has(path)) : PAGES
+
+for (const [path, title] of pagesToCheck) {
   test(`${title} (${path}) fits the screen`, async ({ page }, testInfo) => {
     const { errors } = await openPage(page, path)
 

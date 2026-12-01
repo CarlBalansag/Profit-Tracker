@@ -4,4 +4,4 @@ Shared ledger for agents/developers working on different branches at the same ti
 
 | Branch | Task | Files / folders owned | Status | Started |
 |---|---|---|---|---|
-| feat-playwright-e2e | Playwright Test + mobile checks; QA copy of the real DB (qa/realcopy); release-check rule | profit-tracker-app/package.json, profit-tracker-app/package-lock.json, profit-tracker-app/playwright*.config.js, profit-tracker-app/e2e/, profit-tracker-app/eslint.config.js, qa/realcopy/, .gitignore, AGENTS.md (mobile check + release check), CLAUDE.md (pushing section) | In progress | 2026-11-30 |
+| feat-playwright-e2e | Playwright Test + mobile checks; QA copy of the real DB (qa/realcopy); release-check rule | profit-tracker-app/package.json, profit-tracker-app/package-lock.json, profit-tracker-app/playwright*.config.js, profit-tracker-app/e2e/, profit-tracker-app/eslint.config.js, qa/realcopy/, qa/changed-areas.mjs, .gitignore, AGENTS.md (mobile check + release check), CLAUDE.md (pushing section) | In progress | 2026-11-30 |

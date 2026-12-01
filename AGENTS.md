@@ -57,20 +57,40 @@ Start with the automated check: `npm run e2e` in `profit-tracker-app` opens ever
 
 Only push to `main` (with the user's go-ahead, as `CLAUDE.md` requires) once the mobile check passes or the user has accepted the remaining issues.
 
-## Release check (before `readymain` goes to `main`)
+## Release check (every push to `main`)
 
-When a batch in `readymain` is about to be pushed to `main`, run this check first, from the `readymain` checkout, and give the user the results **before** asking for the push go-ahead. It doesn't replace their yes.
+Every time the user asks to push to `main` (a `readymain` batch or a quick fix to the live site), ask first whether to run a QA check. Some pushes are urgent one-line fixes; the user decides.
 
-**The QA copy.** `qa/realcopy/` keeps a local copy of the real database with every saved key, login and phone subscription removed. The API runs on it with no keys for Cloudinary, cash-out sites, email, push, Discord or carriers, so nothing done there can reach a real account. Use only the copy (`localhost:5180` app, `localhost:3100` API), never the live site or database.
+**1. See what changed (seconds, free).** In the checkout being pushed, run `node qa/changed-areas.mjs --head <branch>` (default compares `main...HEAD`). It lists the areas the push changes (`$` marks money and stock areas), any database changes, the pages to check (all of them only when code every page uses changed) and a suggested level.
 
-1. **Refresh the copy** if it is more than a few days old or the user asks: from a checkout on `main`, run `node qa/realcopy/make-copy.mjs --force --source-env <path to the API .env>`. It only reads the live database.
-2. **Start it with the batch's code:** in the `readymain` checkout, run `node qa/realcopy/serve.mjs --reset`. `--reset` puts the copy back to the clean snapshot, then the batch's new migrations are applied to it, which rehearses the real push on real data. If a migration fails here, stop: it would fail on `main` too.
-3. **Automated checks, all must pass:** app tests (`npm test` in `profit-tracker-app`), API tests (`npm test` in `profit-tracker-api`, run on their own), `npm run e2e` (fixture site) and `npm run e2e:real` (QA copy).
-4. **claude-code-qa:** list the batch's features (`git log --oneline main..readymain` and the `TASKS.md` rows). For each change to money, quantities, inventory, sales or payouts, make sure a regression test covers it, and add any that are missing.
-5. **qa-agent-claude:** explore the flows each feature changed on the QA copy (sign in with the dev sign-in). Report what broke, with steps to reproduce. Give it only the QA copy's URLs.
-6. **Results:** fix failures on the feature's branch and merge it into `readymain` again, or list them for the user. New tests from steps 4–5 go in on a short branch merged into `readymain` like any change. Then run `serve.mjs --reset` again so the copy is clean for next time.
+**2. Ask the user, every time, before anything runs.** Use the question tool, one question, three options, your pick first and marked "(Recommended)":
 
-Tell the user what ran, what passed, what was fixed, and anything still failing or not checked. Don't push with a failing check unless the user accepts it.
+- **Full**: the light checks plus both QA skills on the changed areas. About 25–60 min.
+- **Light**: unit tests and the real-data page checks on the changed pages only. About 10–15 min.
+- **Skip**: push now with no QA.
+
+In the question, say in one line each, for **this** push, using the areas the script found:
+
+- **claude-code-qa**: why it's worth running, e.g. "changes how sale totals are saved in Sales and Cash Flow; it makes sure each has a regression test so they can't quietly break again". If nothing it covers changed, say that instead.
+- **qa-agent-claude**: why it's worth running, e.g. "Record Sale and Cash Flow changed; it clicks through them on a copy of your real data the way you would". If nothing it covers changed, say that instead.
+
+Recommend **Full** when the script says full (money or stock areas, database changes, or shared code), **Light** for other app changes, **Skip** only when it found nothing users run (tests, docs, tooling) or the user says it's an urgent hotfix. Never run a check the user didn't pick, and never skip one they picked.
+
+**3. Run the level they picked.** Everything runs on the **QA copy**: `qa/realcopy/` keeps a local copy of the real database with every saved key, login and phone subscription removed, and its API has no keys for Cloudinary, cash-out sites, email, push, Discord or carriers, so nothing done there can reach a real account. Use only `localhost:5180` (app) and `localhost:3100` (API), never the live site or database.
+
+- **Light**
+  1. If the copy is more than a few days old or the user asks, refresh it from a checkout on `main`: `node qa/realcopy/make-copy.mjs --force --source-env <path to the API .env>` (it only reads the live database).
+  2. In the checkout being pushed, start it: `node qa/realcopy/serve.mjs --reset`. That resets the copy and applies the push's new migrations to real data, a rehearsal of the real push. If a migration fails, stop: it would fail on `main` too.
+  3. App tests (`npm test` in `profit-tracker-app`) and API tests (`npm test` in `profit-tracker-api`, on their own). Both must pass.
+  4. Page checks on the changed pages: `node qa/changed-areas.mjs --head <branch> --e2e real`.
+- **Full**: everything in Light, then the two QA skills, each run by a helper agent on the **Sonnet** model (Agent tool, `model: "sonnet"`) in this same session, given the area list and file list from the script:
+  - **claude-code-qa** (helper 1): for each change to money, quantities, inventory, sales or payouts in those areas, make sure a regression test covers it and add any that are missing.
+  - **qa-agent-claude** (helper 2): explore the changed flows on the QA copy (dev sign-in), only the QA copy's URLs. Report what broke with steps to reproduce.
+  The main agent reviews both reports; it doesn't redo their work.
+
+**4. Results.** Fix failures on the feature's branch and merge it into `readymain` again, or list them for the user. New tests go in on a short branch merged into `readymain` like any change. Run `serve.mjs --reset` again afterwards so the copy is clean.
+
+Tell the user what ran, what passed, what was fixed, and anything still failing or not checked, then ask for the push go-ahead (unless the push request was already a clear yes and everything passed). Don't push with a failing check unless the user accepts it. If they chose Skip, push without the check and say that no QA ran.
 
 ## Working with other agents in parallel
 
