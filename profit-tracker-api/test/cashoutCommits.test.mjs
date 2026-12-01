@@ -409,3 +409,30 @@ describe('deal end dates for the To-Do list', () => {
     expect(harness.db.cashoutCommitment.map((c) => c.deal_expires_at?.toISOString() ?? null)).toEqual([ENDS, null, null, ENDS]);
   });
 });
+
+describe('full or locked deals', () => {
+  beforeEach(() => {
+    harness.reset();
+    vi.restoreAllMocks();
+    dealsCache.clear();
+    process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+  });
+
+  const listed = (extra) => vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([{ id: '2000', name: 'PS5 Pro', payout: 480, status: 'active', expiresAt: null, items: [{ id: '101', name: 'PS5 Pro' }], ...extra }]);
+
+  it('refuses to commit to a full deal and sends nothing', async () => {
+    const conn = seed();
+    listed({ available: false, capacity: { full: true } });
+    const commitSpy = vi.spyOn(ebAdapter, 'createCommit');
+    await expect(commits.createCommitment(harness.ids.user, conn.id, { dealId: '2000', itemId: '101', quantity: 1 }))
+      .rejects.toMatchObject({ status: 409, message: 'This deal is full. Nothing was sent.' });
+    expect(commitSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses to commit when commitments are locked', async () => {
+    const conn = seed();
+    listed({ available: false, capacity: { locked: true } });
+    await expect(commits.createCommitment(harness.ids.user, conn.id, { dealId: '2000', itemId: '101', quantity: 1 }))
+      .rejects.toMatchObject({ status: 409, message: 'Commitments are locked for this deal. Nothing was sent.' });
+  });
+});

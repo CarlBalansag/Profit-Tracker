@@ -231,6 +231,16 @@ describe('committing a pending purchase', () => {
     expect(harness.db.cashoutCommitment[0]).toMatchObject({ status: 'active', external_commitment_id: 'commit-uuid-10', tracking_codes: [] });
   });
 
+  it('shows a full deal as not available on the confirm screen', async () => {
+    const conn = seed();
+    const { sale, commitment } = await logWithoutTracking(conn);
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([liveDeal({ available: false, capacity: { full: true } })]);
+    await addTracking(sale.id);
+
+    const preview = await call('GET', `/api/cashouts/commitments/${commitment.id}/pending`);
+    expect(preview.body).toMatchObject({ available: false, reason: 'This deal is full.' });
+  });
+
   it('commits nothing when the deal has closed, and stays pending', async () => {
     const conn = seed();
     const { sale, commitment } = await logWithoutTracking(conn);

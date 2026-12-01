@@ -30,6 +30,7 @@ const {
   activeGroupFor, withItemLock, setProviderQuantity, refusedNote, isRefusal,
 } = require('./commits');
 const { fetchConnectionDeals } = require('./service');
+const { dealClosedReason } = require('./dealEnds');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -54,8 +55,8 @@ async function currentOffer(userId, record) {
   const deal = (deals || []).find((d) => String(d.id) === record.external_deal_id);
   const item = deal?.items?.find((i) => String(i.id) === record.external_item_id);
   if (!deal || !item) return { available: false, reason: 'This deal is no longer listed.' };
-  const expired = deal.expiresAt && new Date(deal.expiresAt).getTime() <= Date.now();
-  if (deal.status !== 'active' || expired) return { available: false, reason: 'This deal has closed.', deal, item };
+  const closed = dealClosedReason(deal);
+  if (closed) return { available: false, reason: closed, deal, item };
   return { available: true, deal, item, payout: Number(deal.payout) || null };
 }
 

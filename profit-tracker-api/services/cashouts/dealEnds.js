@@ -33,4 +33,15 @@ async function syncDealEnds(userId, connectionId, deals) {
   return changed;
 }
 
-module.exports = { dealEndOf, syncDealEnds };
+// Why a listed deal can't take a commitment now, or null when it can. A deal
+// cached before cashouts sent `available` counts as taking units.
+function dealClosedReason(deal, now = Date.now()) {
+  const ended = deal.expiresAt && new Date(deal.expiresAt).getTime() <= now;
+  if (deal.status !== 'active' || ended) return 'This deal has closed.';
+  if (deal.available !== false) return null;
+  if (deal.capacity?.full) return 'This deal is full.';
+  if (deal.capacity?.locked) return 'Commitments are locked for this deal.';
+  return 'This deal has closed.';
+}
+
+module.exports = { dealEndOf, syncDealEnds, dealClosedReason };

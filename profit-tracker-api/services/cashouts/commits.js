@@ -9,7 +9,7 @@
 //   - never retries on its own (a retried commit could pledge twice).
 // Inputs are checked here, before anything is sent, so the web routes, MCP
 // tools and Log Purchase all get the same rules.
-const { dealEndOf } = require('./dealEnds');
+const { dealEndOf, dealClosedReason } = require('./dealEnds');
 const prisma = require('../../prisma');
 const { decryptKey } = require('./crypto');
 const { getAdapter } = require('./registry');
@@ -176,8 +176,8 @@ async function requireLiveItem(userId, connectionId, dealId, itemId) {
   if (!deal) throw fail(409, 'This deal is no longer listed. Nothing was sent.');
   const item = (deal.items || []).find((i) => String(i.id) === String(itemId));
   if (!item) throw fail(400, "That item isn't part of this deal. Nothing was sent.");
-  const expired = deal.expiresAt && new Date(deal.expiresAt).getTime() <= Date.now();
-  if (deal.status !== 'active' || expired) throw fail(409, 'This deal has closed. Nothing was sent.');
+  const closed = dealClosedReason(deal);
+  if (closed) throw fail(409, `${closed} Nothing was sent.`);
   return { deal, item };
 }
 
