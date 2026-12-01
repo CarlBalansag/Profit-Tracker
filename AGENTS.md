@@ -57,6 +57,21 @@ Start with the automated check: `npm run e2e` in `profit-tracker-app` opens ever
 
 Only push to `main` (with the user's go-ahead, as `CLAUDE.md` requires) once the mobile check passes or the user has accepted the remaining issues.
 
+## Release check (before `readymain` goes to `main`)
+
+When a batch in `readymain` is about to be pushed to `main`, run this check first, from the `readymain` checkout, and give the user the results **before** asking for the push go-ahead. It doesn't replace their yes.
+
+**The QA copy.** `qa/realcopy/` keeps a local copy of the real database with every saved key, login and phone subscription removed. The API runs on it with no keys for Cloudinary, cash-out sites, email, push, Discord or carriers, so nothing done there can reach a real account. Use only the copy (`localhost:5180` app, `localhost:3100` API), never the live site or database.
+
+1. **Refresh the copy** if it is more than a few days old or the user asks: from a checkout on `main`, run `node qa/realcopy/make-copy.mjs --force --source-env <path to the API .env>`. It only reads the live database.
+2. **Start it with the batch's code:** in the `readymain` checkout, run `node qa/realcopy/serve.mjs --reset`. `--reset` puts the copy back to the clean snapshot, then the batch's new migrations are applied to it, which rehearses the real push on real data. If a migration fails here, stop: it would fail on `main` too.
+3. **Automated checks, all must pass:** app tests (`npm test` in `profit-tracker-app`), API tests (`npm test` in `profit-tracker-api`, run on their own), `npm run e2e` (fixture site) and `npm run e2e:real` (QA copy).
+4. **claude-code-qa:** list the batch's features (`git log --oneline main..readymain` and the `TASKS.md` rows). For each change to money, quantities, inventory, sales or payouts, make sure a regression test covers it, and add any that are missing.
+5. **qa-agent-claude:** explore the flows each feature changed on the QA copy (sign in with the dev sign-in). Report what broke, with steps to reproduce. Give it only the QA copy's URLs.
+6. **Results:** fix failures on the feature's branch and merge it into `readymain` again, or list them for the user. New tests from steps 4–5 go in on a short branch merged into `readymain` like any change. Then run `serve.mjs --reset` again so the copy is clean for next time.
+
+Tell the user what ran, what passed, what was fixed, and anything still failing or not checked. Don't push with a failing check unless the user accepts it.
+
 ## Working with other agents in parallel
 
 Multiple agents (or an agent and a human) may be working on different tasks in this repo at the same time, each in their own branch/worktree. `TASKS.md` at the repo root is the shared ledger that keeps that from colliding. Before writing any code:

@@ -27,3 +27,4 @@ profit-tracker-app/.env.local
 profit-tracker-app/test-results/
 profit-tracker-app/playwright-report/
 profit-tracker-app/blob-report/
+profit-tracker-app/playwright-report-real/

@@ -13,7 +13,10 @@ export async function openPage(page, path) {
   page.on('pageerror', (err) => errors.push(err.message))
   await page.goto(path)
   await page.locator('#main-content').waitFor()
-  await page.waitForLoadState('networkidle')
+  // With real data some pages keep polling and never go fully quiet, so wait
+  // for a quiet network only up to a limit, then for any loading text to clear.
+  await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
+  await page.getByText(/^Loading…?$/).first().waitFor({ state: 'hidden', timeout: 8_000 }).catch(() => {})
   await page.evaluate(() => document.fonts.ready)
   return { errors }
 }
