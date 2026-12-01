@@ -57,6 +57,75 @@ function amazonShipTo(text) {
   return null;
 }
 
+// The 2026 layout is a stack of blocks, one per shipment or order, each
+// starting at "Arriving …" / "Delivered …" / "Cancelled" / "Shipped …":
+//   Arriving Thursday / 10 Electronics / CSG - BEAR, DE / Order # 111-… / Grand Total: $349.90
+// One email can hold several blocks (several orders, or one order in two
+// shipments). Blocks of the same order number are merged, counts summed per
+// category. The name before the dash is kept as ship_name.
+const AMAZON_BLOCK_START = /^(Arriving|Delivered|Cancelled|Shipped)\b/i;
+const AMAZON_FOOTER = /^©\s?\d{4} Amazon/i;
+const BIDI_MARKS = /[\u200e\u200f\u202a-\u202e]/g;
+
+function amazonListItems(count, rest) {
+  if (/^\d/.test(rest)) {
+    return rest.split(/,\s*(?:and\s+)?|\s+and\s+/i).filter(Boolean).slice(0, 10).map((p) => {
+      const m = p.match(/^(\d+)\s+(.+)$/);
+      if (!m) return { name: p.trim(), quantity: null, category: true };
+      return /^others?$/i.test(m[2].trim()) ? { name: 'Other items', quantity: Number(m[1]), category: true } : { name: m[2].trim(), quantity: Number(m[1]), category: true };
+    });
+  }
+  const parts = rest.split(/,\s*/).filter(Boolean);
+  return parts.slice(0, 10).map((p) => ({ name: p.trim(), quantity: parts.length === 1 ? Number(count) : null, category: true }));
+}
+
+function readAmazonBlock(lines) {
+  const block = { order_number: null, items: [], ship_name: null, ship_to: null, arriving: null, total: null };
+  const arriving = lines[0].match(/^Arriving\s+(.+)$/i);
+  if (arriving) block.arriving = arriving[1].trim().slice(0, 60);
+  let inItems = true;
+  for (const line of lines.slice(1)) {
+    const order = line.match(/^Order\s*#\s*(\d{3}-\d{7}-\d{7})/i);
+    if (order) { block.order_number = order[1]; inItems = false; continue; }
+    const total = line.match(/^(?:Grand\s+)?Total:?\s*\$\s?([\d,]+\.\d{2})/i);
+    if (total) { block.total = block.total || total[1].replace(/,/g, ''); continue; }
+    const ship = line.match(/^(.{1,60}?)\s-\s([A-Z][A-Z .'-]{1,40}),\s([A-Z]{2})$/);
+    if (ship && !block.ship_to) { block.ship_name = ship[1].trim(); block.ship_to = `${ship[2].trim()}, ${ship[3]}`; inItems = false; continue; }
+    if (!inItems || /[$#]/.test(line)) continue;
+    const listed = line.match(/^(\d+)\s+items?:\s+(.+)$/i);
+    if (listed) { block.items.push(...amazonListItems(listed[1], listed[2])); continue; }
+    const counted = line.match(/^(\d+)\s+(.{2,40}?)(?:\s+items?)?$/i);
+    if (counted) block.items.push({ name: counted[2].trim(), quantity: Number(counted[1]), category: true });
+  }
+  return block;
+}
+
+function mergeAmazonBlocks(blocks) {
+  const out = [];
+  for (const b of blocks) {
+    const same = b.order_number ? out.find((o) => o.order_number === b.order_number) : null;
+    if (!same) { out.push({ ...b, items: b.items.map((i) => ({ ...i })) }); continue; }
+    for (const item of b.items) {
+      const had = same.items.find((i) => i.name === item.name);
+      if (!had) same.items.push({ ...item });
+      else if (item.quantity != null) had.quantity = (had.quantity || 0) + item.quantity;
+    }
+    for (const f of ['ship_name', 'ship_to', 'arriving', 'total']) same[f] = same[f] || b[f];
+  }
+  return out;
+}
+
+function amazonBlocks(text) {
+  const lines = String(text || '').split('\n').map((l) => l.replace(BIDI_MARKS, '').trim()).filter(Boolean);
+  const groups = [];
+  for (const line of lines) {
+    if (AMAZON_FOOTER.test(line)) break;
+    if (AMAZON_BLOCK_START.test(line)) groups.push([line]);
+    else if (groups.length) groups[groups.length - 1].push(line);
+  }
+  return mergeAmazonBlocks(groups.map(readAmazonBlock).filter((b) => b.order_number || b.items.length));
+}
+
 const textLines = (text) => String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
 const PRICE = /\$\s?([\d,]+\.\d{2})/;
 const num = (v) => Number(String(v).replace(/,/g, ''));
@@ -127,7 +196,7 @@ const MERCHANTS = {
     },
   },
   amazon: {
-    version: 2,
+    version: 3,
     orderNumber: [/\b(\d{3}-\d{7}-\d{7})\b/],
     kind: subjectKinds([
       ['cancelled', /cancel/i], ['refund', /refund/i], ['return', /return/i],
@@ -138,6 +207,15 @@ const MERCHANTS = {
     items: (subject) => amazonItemFromSubject(subject),
     // Ship-to city/state always; categories only when no item is named.
     read: (subject, text) => {
+      const blocks = amazonBlocks(text);
+      if (blocks.length) {
+        const first = blocks[0];
+        return {
+          ship_to: first.ship_to, ship_name: first.ship_name, arriving: first.arriving, items: first.items,
+          total: first.total, order_number: first.order_number,
+          parts: new Set(blocks.map((b) => b.order_number).filter(Boolean)).size > 1 ? blocks : null,
+        };
+      }
       const categories = amazonCategories(subject, text);
       const shipTo = amazonShipTo(text);
       return shipTo || categories.length ? { ship_to: shipTo, items: categories, itemsIfMissing: true } : null;
@@ -244,4 +322,4 @@ const MERCHANTS = {
   usps: { version: 1, carrier: true },
 };
 
-module.exports = { MERCHANTS, lowesItems, gamestopItems };
+module.exports = { MERCHANTS, lowesItems, gamestopItems, amazonBlocks };

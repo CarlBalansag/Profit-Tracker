@@ -33,6 +33,7 @@ const cashoutService = require('../services/cashouts/service');
 const { presentDeal } = require('../services/cashouts/dealPresenter');
 const cashoutCommits = require('../services/cashouts/commits');
 const { logPurchase } = require('../services/cashouts/logPurchase');
+const { checkAmazonOrderNumber } = require('../services/amazonOrderRule');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const { logCashout } = require('../services/cashouts/activityEvents');
 const { listTodos, GROUPS: TODO_GROUPS } = require('../services/todos');
@@ -818,12 +819,14 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       card_used: z.string().min(1).describe('Existing payment method name, e.g. "Chase College".'),
       purchase_date: z.string().describe('YYYY-MM-DD'),
       tax_exempt: z.boolean().optional(),
-      order_number: z.string().optional(),
+      order_number: z.string().optional().describe('Required for an Amazon purchase when the user has email automation reading Amazon (3-7-7 digits, e.g. 111-1234567-1234567, from Your Orders > order details); the call is refused without it. Optional for other stores.'),
       tracking_number: z.string().optional(),
       carrier: z.string().optional().describe('Set explicitly if known; otherwise auto-detected from the tracking number.'),
     },
   }, async ({ item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier }) => {
     try {
+      // Checked first, by store name, so a refusal never leaves a new store behind.
+      order_number = await checkAmazonOrderNumber(prisma, userId, { vendorName: String(store || '').trim(), orderNumber: order_number });
       const wantsAccount = Boolean(account && account.trim());
       // A named account needs a store that already exists, so nothing is
       // created when the account can't be found.
@@ -851,6 +854,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           carrier: carrier || null,
         },
       })));
+      await require('../services/email/linkLogged').linkLoggedPurchases(prisma, userId, [created.id])
+        .catch((err) => console.error('[email] linking a logged purchase failed:', err?.code || err?.name));
       await logWrite(userId, apiKeyId, 'add_purchase', { item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier });
       return jsonResult({
         id: created.id,
@@ -2947,7 +2952,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       item_name: z.string().optional().describe('Defaults to deal_name if omitted.'),
       quantity: z.number().int().min(1),
       tracking_codes: z.array(z.string()).optional().describe('Tracking numbers, 24 characters or fewer each. Give them only once the item has shipped: they commit to the cashout now. Omit (or pass []) to log it as pending and commit later with commit_cashout_purchase.'),
-      order_number: z.string().max(100).optional().describe('The store\'s order number. Saved on the purchase and used to refuse logging the same order for the same deal item twice.'),
+      order_number: z.string().max(100).optional().describe('The store\'s order number. Saved on the purchase and used to refuse logging the same order for the same deal item twice. Required when the store is Amazon and the user has email automation reading Amazon (3-7-7 digits, e.g. 111-1234567-1234567, from Your Orders > order details); the call is refused without it.'),
       insured_value: z.number().min(200).max(1500).optional().describe('Only used when tracking is sent now.'),
       store: z.string().describe('Where you actually bought it (an existing Vendor by name, case-insensitive).'),
       account: z.string().optional().describe('Optional: which of your saved accounts at that store you bought on -- name, username, email or id from list_store_accounts.'),

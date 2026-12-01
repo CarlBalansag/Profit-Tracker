@@ -25,6 +25,7 @@ vi.mock('../../hooks/useApi', () => ({
   useEmailAutomation: () => ({ data: { linkMatches: true } }),
   useEmailOrderMutations: () => ({ accept: mutation(), reject: mutation(), acceptAll: mutation(), dismiss: mutation(), automation: mutation() }),
   useEmailRules: () => ({ data: { rules: [], suggestions: [], stores: [] } }),
+  useCashoutConnections: () => ({ data: [] }),
   useEmailRuleMutations: () => ({ save: mutation(), remove: mutation(), addExpense: mutation(), addPurchase: mutation(), handled: mutation(), saveInvoice: mutation() }),
   useEmailStores: () => ({ data: { supported: [], candidates: [], scanned_at: null, all_stores: [] } }),
   useEmailStoreMutations: () => ({ scan: mutation(), request: mutation(), hide: mutation() }),

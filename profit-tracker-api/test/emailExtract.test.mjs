@@ -128,7 +128,7 @@ describe('cash-out receipts', () => {
   const { readCashoutReceipt } = require('../services/email/extract/cashoutReceipt.js');
   it('reads each item with its UPC, tracking and serials, and skips the customer block', () => {
     const r = readCashoutReceipt([
-      'CUSTOMER ID: 9146', 'Sample Name', '1 Example St', 'TITLE  UPC  QTY  PRICE  COMMISION  TOTAL',
+      'CUSTOMER ID: 5150', 'Sample Name', '1 Example St', 'TITLE  UPC  QTY  PRICE  COMMISION  TOTAL',
       '1  ACME-WIDGET [W-1]  3  $1,154.99  $6.01  $3,483.00', '887276843711', '2  UPS TRACKING #: 1Z999AA10123456784', '3  SERIALS: AB12; CD34, EF56',
       '4  OTHER ITEM  012345678905  1  $10.00  $0.00  $10.00', 'TOTAL  4  $6.01  $3,493.00', 'Created: 1/5/2026 07:52pm',
     ].join('\n'));
@@ -139,7 +139,7 @@ describe('cash-out receipts', () => {
       ],
       total: '3493.00', tracking_numbers: ['1Z999AA10123456784'], receipt_date: '2026-01-05',
     });
-    expect(JSON.stringify(r)).not.toMatch(/Sample Name|Example St|9146/);
+    expect(JSON.stringify(r)).not.toMatch(/Sample Name|Example St|5150/);
     expect(readCashoutReceipt('Thank you for your business.')).toBe(null);
   });
   it('reads a check notice and finds the sales it pays out', () => {
@@ -178,11 +178,11 @@ describe('store layouts found in real inboxes (synthetic copies)', () => {
     expect(generic.items(['iPhone Duo 256GB Night Sky', 'Carrier: Connect on your own later', '$1,999.00', 'Qty 1'].join(String.fromCharCode(10)))).toEqual([{ name: 'iPhone Duo 256GB Night Sky', quantity: 1, total: '1999.00' }]);
     expect(generic.items(['HiBoy - MAX Pro Electric Scooter', '$0.01', 'Model #: MAX Pro-BLACK', 'Qty: 1'].join(String.fromCharCode(10)))).toEqual([{ name: 'HiBoy - MAX Pro Electric Scooter', quantity: 1, total: '0.01' }]);
   });
-  it('reads Amazon categories and the ship-to city and state, never the name', () => {
+  it('reads Amazon categories and the ship-to name, city and state', () => {
     const r = extractEmail({ merchant: 'amazon', subject: 'Ordered 5 items: Supplements, Skin Care, and more', text: ['Arriving Sunday', '4 items: 1 Supplements, 1 Crafts, and 2 others', 'Sam - SACRAMENTO, CA', 'Order # 113-3449308-9990666', 'Grand Total: $10.82'].join('\n') });
     expect([r.kind, r.order_number, r.total, r.ship_to]).toEqual(['order', '113-3449308-9990666', '10.82', 'SACRAMENTO, CA']);
     expect(r.items).toEqual([{ name: 'Supplements', quantity: 1, category: true }, { name: 'Crafts', quantity: 1, category: true }, { name: 'Other items', quantity: 2, category: true }]);
-    expect(JSON.stringify(r)).not.toContain('Sam');
+    expect(r.ship_name).toBe('Sam');
     const p4d = extractEmail({ merchant: 'amazon', subject: 'Ordered: 1 Jewelry item', text: '1 Jewelry item\nP4D - MIDDLETOWN, DE\nOrder # 113-0633337-3945812\nGrand Total: $30.00' });
     expect([p4d.ship_to, p4d.items]).toEqual(['MIDDLETOWN, DE', [{ name: 'Jewelry', quantity: 1, category: true }]]);
   });
@@ -203,11 +203,9 @@ describe('sorting orders with no matching purchase', () => {
   const order = (over) => ({ merchant: 'amazon', ship_to: null, items: [], ...over });
   const opts = { homeState: 'CA', personalWords: ['purina'], pastNames: ['Apple Watch Series 11 GPS 42mm'] };
   it('sorts by the rules, in order', () => {
-    expect(sortOrder(order({ ship_to: 'MIDDLETOWN, DE', items: [{ name: 'Jewelry', category: true }] }), opts)).toEqual({ leaning: 'resale', reason: 'Ships to MIDDLETOWN, DE' });
     expect(sortOrder(order({ ship_to: 'SACRAMENTO, CA', items: [{ name: 'Apple Watch Series 11 [GPS 42mm]', quantity: 1 }] }), opts)).toEqual({ leaning: 'resale', reason: "You've bought this before" });
     expect(sortOrder(order({ ship_to: 'MIDDLETOWN, DE', items: [{ name: 'Echo Show 8', quantity: 2 }] }), { ...opts, homeState: null })).toEqual({ leaning: 'resale', reason: '2 of the same item' });
-    expect(sortOrder(order({ ship_to: 'SACRAMENTO, CA', items: [{ name: 'Vitamins', quantity: 2 }] }), opts)).toEqual({ leaning: 'ask', reason: '2 of the same item, shipped to SACRAMENTO, CA' });
-    expect(sortOrder(order({ ship_to: 'SACRAMENTO, CA', items: [{ name: 'Pet Supplies', category: true }] }), opts)).toEqual({ leaning: 'personal', reason: 'Ships to SACRAMENTO, CA' });
+    expect(sortOrder(order({ merchant: 'walmart', ship_to: 'SACRAMENTO, CA', items: [{ name: 'Vitamins', quantity: 2 }] }), opts)).toEqual({ leaning: 'resale', reason: '2 of the same item' });
     expect(sortOrder(order({ ship_to: 'MIDDLETOWN, DE', items: [{ name: 'Purina Tidy Cats', quantity: 1 }] }), opts)).toEqual({ leaning: 'personal', reason: 'Has "purina"' });
   });
   it('asks when nothing decides it: other stores, no home state, no ship-to', () => {

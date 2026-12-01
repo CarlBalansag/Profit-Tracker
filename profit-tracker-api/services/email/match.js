@@ -84,11 +84,21 @@ function scorePurchases(order, rows) {
   if (vendor === false) add('store_conflict', 'Different store', -20);
   const overlap = itemOverlap(order.items, rows.map((r) => r.product_name));
   if (overlap >= 0.5) add('items', 'Item names match', 10);
+  // Which store account placed the order: a different one is a different order.
+  const accounts = rows.map((r) => r.account_id).filter(Boolean);
+  if (order.store_account_id && accounts.length) {
+    if (accounts.includes(order.store_account_id)) add('account', 'Same account', 10);
+    else add('account_conflict', 'Different Amazon account', -40);
+  }
   const card = last4(order.payment_hint);
   const cards = rows.map((r) => r.payment_method?.last4).filter(Boolean);
   if (card && cards.includes(card)) add('card', `Same card (${card})`, 10);
   else if (card && cards.length) add('card_conflict', 'Different card', -5);
-  return finish(reasons);
+  const result = finish(reasons);
+  // The same order number is never "not shown": with conflicts (another store
+  // account, a far date) it still goes to review, so the user decides.
+  if (orderNo && rowNos.includes(orderNo) && result.score < MEDIUM) result.score = MEDIUM;
+  return result;
 }
 
 function scoreSale(order, sale) {
@@ -304,6 +314,13 @@ async function candidatesFor(prisma, userId, order) {
 // or an expense from it. Held until the surrounding transaction ends.
 const lockOrder = (tx, orderId) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`email-order:${orderId}`}))`;
 
+// One linker per purchase at a time, across orders: lockOrder only serializes
+// one order, so two orders could otherwise both link the same purchase. Taken
+// in sorted order (after lockOrder) so two linkers can't deadlock.
+async function lockPurchases(tx, ids) {
+  for (const id of [...new Set(ids)].sort()) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`inventory:${id}`}))`;
+}
+
 // A purchase or an expense belongs to one email order. (A cash-out sale can
 // be paid over several receipts, so sales may be linked more than once.)
 const EXCLUSIVE = new Set(['purchase', 'expense']);
@@ -343,6 +360,8 @@ function purchaseFills(row, order) {
   const tracking = order.tracking_numbers?.[0] || null;
   const data = {};
   if (!row.order_number && order.order_number) data.order_number = order.order_number;
+  // The store account, only on a purchase from that same store.
+  if (!row.account_id && order.store_account_id && nameMatches(order.merchant, row.vendor?.name) === true) data.account_id = order.store_account_id;
   if (!row.tracking_number && tracking) { data.tracking_number = tracking; if (!row.carrier && carrierFor(tracking)) data.carrier = carrierFor(tracking); }
   return data;
 }
@@ -362,7 +381,7 @@ async function fillBlanks(prisma, userId, order, match) {
       refs: async () => ({ inventory: match.record_ids }),
     }, async () => {
       for (const id of match.record_ids) {
-        const row = await tx.inventory.findFirst({ where: { id, user_id: userId } });
+        const row = await tx.inventory.findFirst({ where: { id, user_id: userId }, include: { vendor: { select: { name: true } } } });
         if (!row) continue;
         const data = purchaseFills(row, order);
         if (Object.keys(data).length) await tx.inventory.update({ where: { id }, data });
@@ -409,7 +428,8 @@ async function matchOrders(prisma, userId, orderIds, { autoLink = true } = {}) {
       } });
     }
     const best = usable[0];
-    const sure = best && best.score >= HIGH && !(usable[1] && usable[1].score >= HIGH);
+    // A different store account is never sure, whatever else matches.
+    const sure = best && best.score >= HIGH && !(usable[1] && usable[1].score >= HIGH) && !best.reasons.some((r) => r.code === 'account_conflict');
     if (sure && autoLink) {
       const match = await prisma.emailMatch.findFirst({ where: { order_id: order.id, state: 'suggested' }, orderBy: { score: 'desc' } });
       if (await linkMatch(prisma, userId, match.id, { auto: true })) summary.linked += 1;
@@ -442,6 +462,7 @@ async function linkMatch(prisma, userId, matchId, { auto = false } = {}) {
   // under the order's lock, so two requests can't both link it.
   const linked = await prisma.$transaction(async (tx) => {
     await lockOrder(tx, match.order_id);
+    if (match.record_type === 'purchase') await lockPurchases(tx, match.record_ids);
     const order = await tx.emailOrder.findFirst({ where: { id: match.order_id, user_id: userId }, select: { match_state: true } });
     if (!order || ['linked', 'dismissed'].includes(order.match_state)) return false;
     const claimed = await tx.emailMatch.updateMany({ where: { id: match.id, state: 'suggested' }, data: { state: 'linked', auto, decided_at: new Date() } });
@@ -497,4 +518,4 @@ async function rejectMatch(prisma, userId, matchId) {
   return match;
 }
 
-module.exports = { normOrder, lockOrder, linkedElsewhere, purchaseFills, saleFills, matchOrders, linkMatch, rejectMatch, scorePurchases, scoreSale, scoreExpense, scoreCashoutLine, pairCashoutLines, CASHOUTS, nameMatches, itemOverlap, HIGH, MEDIUM, carrierFor };
+module.exports = { logAutoLink, normOrder, lockOrder, lockPurchases, linkedElsewhere, retireSuggestions, fillBlanks, purchaseFills, saleFills, matchOrders, linkMatch, rejectMatch, scorePurchases, scoreSale, scoreExpense, scoreCashoutLine, pairCashoutLines, CASHOUTS, nameMatches, itemOverlap, HIGH, MEDIUM, carrierFor };

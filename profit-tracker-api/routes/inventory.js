@@ -17,6 +17,12 @@ const pendingCommit = require('../services/cashouts/pendingCommit');
 const cashoutCommits = require('../services/cashouts/commits');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { ACCOUNT_SELECT, ownAccount } = require('../services/storeAccounts');
+const { checkAmazonOrderNumber, normalizeAmazonOrder } = require('../services/amazonOrderRule');
+const linkLogged = require('../services/email/linkLogged');
+
+// A logged purchase links its email order. Never fails the create.
+const linkEmailOrder = (userId, ids) => linkLogged.linkLoggedPurchases(prisma, userId, ids)
+  .catch((err) => console.error('[email] linking a logged purchase failed:', err?.code || err?.name));
 
 const isAuthenticated = (req, res, next) => {
   if (req.user) return next();
@@ -177,7 +183,11 @@ router.post('/batch', isAuthenticated, validateBody(createInventoryBatch), async
   try {
     const { items } = req.body;
     const shared = items[0];
-    const sameAsFirst = (key) => items.every((it) => (it[key] || null) === (shared[key] || null));
+    // Order numbers compare in their normalized form ("111 1234567 1234567" is "111-1234567-1234567").
+    const same = (key, it) => (key === 'order_number'
+      ? (normalizeAmazonOrder(it[key]) ?? (String(it[key] ?? '').trim() || null))
+      : (it[key] || null));
+    const sameAsFirst = (key) => items.every((it) => same(key, it) === same(key, shared));
     for (const key of ['vendor_id', 'account_id', 'payment_method_id', 'purchase_date', 'order_number']) {
       if (!sameAsFirst(key)) {
         return res.status(400).json({ error: 'Every item on one receipt must have the same store, account, card, date and order number.' });
@@ -187,7 +197,8 @@ router.post('/batch', isAuthenticated, validateBody(createInventoryBatch), async
     await requireStoreAccount(shared.account_id, shared.vendor_id, req.user.id);
     await requireOwned('paymentMethod', shared.payment_method_id, req.user.id, 'Payment method');
 
-    const rows = items.map((it) => purchaseCreateData(req.user.id, it).data);
+    const orderNumber = await checkAmazonOrderNumber(prisma, req.user.id, { vendorId: shared.vendor_id, orderNumber: shared.order_number });
+    const rows = items.map((it) => purchaseCreateData(req.user.id, { ...it, order_number: orderNumber }).data);
     const names = [...new Set(rows.map((r) => r.product_name))];
     const { result: created, activity } = await prisma.$transaction(async (tx) => activityLog.trackChange(tx, req.user.id, {
       action: 'create',
@@ -202,6 +213,7 @@ router.post('/batch', isAuthenticated, validateBody(createInventoryBatch), async
       return made;
     }));
 
+    await linkEmailOrder(req.user.id, created.map((c) => c.id));
     await publishCalendarFeed(req.user.id);
     res.json({ items: created.map((c) => exactInventory(c)), activity_id: activity?.id ?? null });
   } catch (err) {
@@ -236,10 +248,11 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
       exemption_type,
     } = req.body;
 
-    const { qty, statusChangedAt, data: purchaseData } = purchaseCreateData(req.user.id, req.body);
     await requireOwned('platform', vendor_id, req.user.id, 'Vendor');
     await requireStoreAccount(account_id, vendor_id, req.user.id);
     await requireOwned('paymentMethod', payment_method_id, req.user.id, 'Payment method');
+    const orderNumber = await checkAmazonOrderNumber(prisma, req.user.id, { vendorId: vendor_id, orderNumber: req.body.order_number });
+    const { qty, statusChangedAt, data: purchaseData } = purchaseCreateData(req.user.id, { ...req.body, order_number: orderNumber });
 
     const saleQty = sale_price ? (parseInt(qty_sold, 10) || qty) : 0;
     if (saleQty > qty) {
@@ -294,6 +307,7 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
       return created;
     }));
 
+    await linkEmailOrder(req.user.id, [inventory.id]);
     await publishCalendarFeed(req.user.id);
     res.json({ ...exactInventory(inventory), activity_id: activity?.id ?? null });
   } catch (err) {

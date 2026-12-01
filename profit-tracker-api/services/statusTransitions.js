@@ -139,7 +139,9 @@ function inventoryActions(record = {}) {
       return [addTracking, act('mark_on_hand', 'Mark On Hand'), cancel, correct];
     case 'INBOUND':
       return [
-        act('check_tracking', 'Check Tracking'),
+        // Shipped with no tracking number (an Amazon shipped email): there is
+        // nothing to check yet, so the first number goes on instead.
+        record.tracking_number ? act('check_tracking', 'Check Tracking') : addTracking,
         act('mark_on_hand', 'Mark On Hand'),
         cancel,
         correct,
@@ -305,19 +307,23 @@ function reopensRestoredSale(sale, next = {}) {
 }
 
 const SYSTEM_ACTION_FROM = {
-  inventory: { mark_delivered: ['PRE_ORDER', 'PURCHASED', 'INBOUND'] },
+  inventory: { mark_delivered: ['PRE_ORDER', 'PURCHASED', 'INBOUND'], mark_shipped: ['PRE_ORDER', 'PURCHASED'] },
   sale: { mark_delivered: ['OUTBOUND'], receipt_received: ['OUTBOUND', 'DELIVERED_TO_PROVIDER', 'SCANNED_IN'] },
 };
 
 const INVENTORY_TRANSITIONS = {
   mark_purchased: () => ({ data: { receiving_status: 'PURCHASED' } }),
+  // The store says it shipped but gave no tracking number (Amazon email):
+  // Inbound without one. Carrier-style, so it is gated by SYSTEM_ACTION_FROM.
+  mark_shipped: () => ({ data: { receiving_status: 'INBOUND' } }),
   add_tracking: (record, payload) => {
     const tracking = String(payload.tracking_number || '').trim();
     if (!tracking) throw transitionError(400, 'Tracking number is required');
     // Superset of the retired statusHierarchy.autoShippedStatus('inbound'):
     // both PRE_ORDER and PURCHASED advance, anything later does not (the
     // allowedActions gate above only offers this action in those two states).
-    return { data: { receiving_status: 'INBOUND', tracking_number: tracking } };
+    // Already Inbound (shipped, number not known yet): only the number is new.
+    return { data: { ...(record.receiving_status === 'INBOUND' ? {} : { receiving_status: 'INBOUND' }), tracking_number: tracking } };
   },
   mark_on_hand: (record, payload, now) => ({
     data: { receiving_status: 'ON_HAND', received_at: payload.received_at ? new Date(payload.received_at) : now },
@@ -846,6 +852,8 @@ function trackingAttached(kind, record = {}, trackingNumber) {
     const transitions = kind === 'inventory' ? INVENTORY_TRANSITIONS : SALE_TRANSITIONS;
     // The caller writes tracking_number itself; only the status change is ours.
     const { tracking_number, ...statusChange } = transitions[action](record, { tracking_number: tracking }, new Date()).data;
+    // Already at that status (Inbound with no number yet): nothing to advance.
+    for (const key of Object.keys(statusChange)) if (statusChange[key] === record[key]) delete statusChange[key];
     result.data = statusChange;
   }
   return result;
@@ -858,6 +866,7 @@ module.exports = {
   SALE_EXCEPTION_STATUSES,
   DEFAULT_SALE_WORKFLOW,
   SYSTEM_ACTION_FROM,
+  INVENTORY_TRANSITIONS,
   EXCLUDED_FROM_FINANCIALS,
   DISPLAY_LABELS,
   isExcludedFromFinancials,

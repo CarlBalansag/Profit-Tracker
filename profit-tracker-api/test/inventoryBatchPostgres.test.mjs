@@ -98,6 +98,15 @@ describe('several purchases from one receipt', () => {
     expect(await count()).toBe(0);
   });
 
+  it('treats an order number typed with dashes and with spaces as the same one', async () => {
+    const res = await send('POST', '/api/inventory/batch', { items: [
+      line('Mixed A', 5, '0', { order_number: '111-7777777-8888888' }),
+      line('Mixed B', 5, '0', { order_number: '111 7777777 8888888' }),
+    ] });
+    expect(res.status).toBe(200);
+    expect(res.body.items).toHaveLength(2);
+  });
+
   it('drops sale fields: a receipt of several items records no sale', async () => {
     const res = await send('POST', '/api/inventory/batch', { items: [
       line('A', 10, 0, { sale_price: 20 }), line('B', 10, 0),

@@ -347,6 +347,7 @@ function UntrackedRow({ row, onSave, saving }) {
       <td className={CELL_FIRST}>
         <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60">{row.product}</p>
         <p className="text-xs text-gray-500">{row.counterpart}</p>
+        {row.shipped && <p className="text-xs text-gray-400">Shipped. Add the tracking number when you have it.</p>}
       </td>
       <td className={CELL_MID}>
         <CellLabel>Date</CellLabel>
@@ -489,6 +490,8 @@ export default function Shipping() {
     qty: inv.qty_purchased,
     trackingNumber: inv.tracking_number || null,
     trackingInfo: inv.tracking_info || null,
+    // Shipped (the store said so) but the number isn't known yet.
+    shipped: inv.receiving_status === 'INBOUND',
   }));
 
   const outboundRows = sales.filter(sale => OUTBOUND_WORKFLOW_STATUSES.includes(sale.workflow_status)).map(sale => ({

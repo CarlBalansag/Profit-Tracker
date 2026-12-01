@@ -40,6 +40,9 @@ function summarize(messages) {
     items: sorted.find((m) => Array.isArray(m.items) && m.items.length)?.items || null,
     payment_hint: sorted.find((m) => m.payment_hint)?.payment_hint || null,
     ship_to: sorted.find((m) => m.ship_to)?.ship_to || null,
+    ship_name: sorted.find((m) => m.ship_name)?.ship_name || null,
+    arriving: [...sorted].reverse().find((m) => m.arriving)?.arriving || null,
+    recipient: sorted.find((m) => m.recipient)?.recipient || null,
     tracking_numbers: [...new Set(sorted.flatMap((m) => m.tracking_numbers || []))].slice(0, 10),
   };
 }

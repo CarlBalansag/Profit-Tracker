@@ -1,7 +1,8 @@
 // What later emails do to records already linked to an order (E5), and the
 // purchases made from order emails nobody entered. Every change goes through
 // the same status actions and Activity log as a person's change, with Undo.
-//   shipped   -> purchase gets its tracking number (Add Tracking)
+//   shipped   -> purchase gets its tracking number (Add Tracking); with no
+//                number (Amazon) it goes Inbound without one, and a To-Do asks
 //   delivered -> purchase marked delivered; blank return-by date filled.
 //                Shipped to a cash-out instead (another state than home, or
 //                the cash-out sale's own tracking number): the cash-out sale
@@ -118,7 +119,7 @@ async function applyOrderUpdates(prisma, userId, settings) {
     include: { matches: { where: { state: 'linked', record_type: 'purchase' } } },
     orderBy: { last_seen: 'asc' },
   });
-  const summary = { tracking: 0, delivered: 0, toProvider: 0, attention: 0 };
+  const summary = { tracking: 0, shipped: 0, delivered: 0, toProvider: 0, attention: 0 };
   for (const order of orders) {
     const ids = order.matches.flatMap((m) => m.record_ids);
     const rows = await prisma.inventory.findMany({ where: { id: { in: ids }, user_id: userId }, include: { vendor: { select: { default_return_days: true } } } });
@@ -129,11 +130,23 @@ async function applyOrderUpdates(prisma, userId, settings) {
           if (await runAction(prisma, userId, r, 'add_tracking', { tracking_number: r.tracking_number || tracking }, order.id)) summary.tracking += 1;
         }
       }
+      // Shipped with no tracking number (Amazon's emails have none): Inbound
+      // without one; the To-Do asks for the number. Other stores' shipped
+      // emails carry the number, so one without it is left for the next.
+      if (settings.updateShipping && order.merchant === 'amazon' && order.status === 'shipped' && !tracking) {
+        for (const r of rows.filter((x) => statusTransitions.SYSTEM_ACTION_FROM.inventory.mark_shipped.includes(x.receiving_status))) {
+          if (await runAction(prisma, userId, r, 'mark_shipped', {}, order.id)) summary.shipped += 1;
+        }
+      }
+      // Delivered to another state with no cash-out sale logged: it may be a
+      // cash-out sale the user forgot, or something of theirs. The To-Do asks.
+      let deliveredAway = false;
       if (settings.updateShipping && order.status === 'delivered') {
         const fresh = await prisma.inventory.findMany({ where: { id: { in: ids }, user_id: userId } });
         const sales = await openCashoutSales(prisma, userId, fresh.map((r) => r.id));
         for (const r of fresh.filter((x) => statusTransitions.SYSTEM_ACTION_FROM.inventory.mark_delivered.includes(x.receiving_status))) {
           const toCashout = cashoutDelivery(order, settings.homeState, r, sales);
+          if (toCashout && !toCashout.length) deliveredAway = true;
           if (toCashout) {
             for (const sale of toCashout) {
               if (await deliverToProvider(prisma, userId, sale, tracking, order.last_seen, order.id)) summary.toProvider += 1;
@@ -147,6 +160,7 @@ async function applyOrderUpdates(prisma, userId, settings) {
       let attention = null;
       if (order.status === 'cancelled' && rows.some((r) => !r.cancelled_at)) attention = 'cancelled';
       if (['refund', 'return'].includes(order.status)) attention = 'refund';
+      if (deliveredAway) attention = 'delivered_away';
       if (attention) summary.attention += 1;
       await prisma.emailOrder.update({ where: { id: order.id }, data: { applied_status: order.status, attention } });
     } catch (err) {
@@ -156,6 +170,36 @@ async function applyOrderUpdates(prisma, userId, settings) {
     }
   }
   return summary;
+}
+
+// "Add Tracking Number" on the To-Do: the number goes on every purchase linked
+// to the order that has none. Pre-order / Purchased ones go Inbound (Add
+// Tracking); Inbound ones just get the number. Each is logged with Undo.
+async function setOrderTracking(prisma, userId, order, trackingNumber) {
+  const tracking = String(trackingNumber || '').trim();
+  if (!tracking) throw Object.assign(new Error('Enter a tracking number.'), { status: 400 });
+  if (tracking.length > 100) throw Object.assign(new Error('That tracking number is too long.'), { status: 400 });
+  const matches = await prisma.emailMatch.findMany({ where: { user_id: userId, order_id: order.id, state: 'linked', record_type: 'purchase' } });
+  const ids = matches.flatMap((m) => m.record_ids);
+  if (!ids.length) throw Object.assign(new Error('This order is not linked to a purchase.'), { status: 409 });
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.inventory.findMany({ where: { id: { in: ids }, user_id: userId, cancelled_at: null, OR: [{ tracking_number: null }, { tracking_number: '' }] } });
+    let updated = 0;
+    for (const r of rows) {
+      if (['PRE_ORDER', 'PURCHASED'].includes(r.receiving_status)) {
+        const result = await statusTransitions.applyTransition(tx, 'inventory', r, 'add_tracking', { tracking_number: tracking, user_id: userId });
+        await activityLog.logStatus(tx, userId, 'inventory', r, result, { source: 'email', extra: { email_order_id: order.id } });
+        updated += 1;
+      } else if (r.receiving_status === 'INBOUND') {
+        await trackChange(tx, userId, {
+          action: 'edit', recordType: 'purchase', source: 'email', recordId: r.id, extra: { email_order_id: order.id },
+          refs: async () => ({ inventory: [r.id] }),
+        }, () => tx.inventory.update({ where: { id: r.id }, data: { tracking_number: tracking, carrier: r.carrier || carrierFor(tracking) } }));
+        updated += 1;
+      }
+    }
+    return { updated };
+  }, { timeout: 30000, maxWait: 10000 });
 }
 
 // Delivery emails used to put cash-out drop-ships On Hand. Within Undo's
@@ -567,4 +611,4 @@ async function namePlaceholderPurchases(prisma, userId) {
   return named;
 }
 
-module.exports = { repairCashoutDeliveries, cashoutDelivery, unappliedOrderIds, namePlaceholderPurchases, applyOrderUpdates, applyCashoutReceipt, applyCashoutReceipts, applyCashoutChecks, salesForAmount, createPurchasesFromOrder, payCheck, declineCheck, RETURN_DAYS };
+module.exports = { repairCashoutDeliveries, cashoutDelivery, unappliedOrderIds, namePlaceholderPurchases, applyOrderUpdates, setOrderTracking, applyCashoutReceipt, applyCashoutReceipts, applyCashoutChecks, salesForAmount, createPurchasesFromOrder, payCheck, declineCheck, RETURN_DAYS };

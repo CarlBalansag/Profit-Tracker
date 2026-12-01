@@ -14,11 +14,13 @@ import { money } from './todoMeta';
 const SAID = {
   cancelled: 'The store emailed that this order was cancelled.',
   refund: 'The store emailed that this order was refunded or returned.',
+  delivered_away: 'The store emailed that this order was delivered to another state, and no cash-out sale is logged for it.',
   deposit_check: 'A check is waiting for you. It can only be printed once, so print it when you are ready to deposit it, then mark this done.',
 };
 const STEP = {
   cancelled: 'It is not marked cancelled in your records yet.',
   refund: 'Open your purchase and record the refund so your totals stay right.',
+  delivered_away: 'If it went to a cash-out, open the purchase and log the sale. If it’s yours, mark it received. Or mark this done.',
 };
 const NO_RECORD = 'It is not linked to a purchase in your records, so there is nothing to change. Mark it done when you have seen it.';
 

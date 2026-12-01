@@ -15,6 +15,7 @@ const {
   displayLabel,
   availabilityLabel,
   isExcludedFromFinancials,
+  trackingAttached,
 } = require('../services/statusTransitions.js');
 
 beforeEach(() => harness.reset());
@@ -66,7 +67,9 @@ describe('allowedActions for inventory receiving states', () => {
   it('offers the plan\'s primary actions for each receiving status', () => {
     expect(names(inventory({ receiving_status: 'PRE_ORDER' }), 'inventory')).toEqual(['mark_purchased', 'add_tracking', 'cancel', 'correct_status']);
     expect(names(inventory({ receiving_status: 'PURCHASED' }), 'inventory')).toEqual(['add_tracking', 'mark_on_hand', 'cancel', 'correct_status']);
-    expect(names(inventory({ receiving_status: 'INBOUND' }), 'inventory')).toEqual(['check_tracking', 'mark_on_hand', 'cancel', 'correct_status']);
+    expect(names(inventory({ receiving_status: 'INBOUND', tracking_number: '1Z999AA10123456784' }), 'inventory')).toEqual(['check_tracking', 'mark_on_hand', 'cancel', 'correct_status']);
+    // Shipped with no number yet (an Amazon shipped email): nothing to check, so the number goes on.
+    expect(names(inventory({ receiving_status: 'INBOUND' }), 'inventory')).toEqual(['add_tracking', 'mark_on_hand', 'cancel', 'correct_status']);
     // A purchase that already arrived cannot be cancelled, only corrected.
     expect(names(inventory({ receiving_status: 'ON_HAND' }), 'inventory')).toEqual(['list_item', 'record_sale', 'restore_inventory', 'correct_status']);
   });
@@ -260,9 +263,27 @@ describe('applyTransition — inventory', () => {
       await run('inventory', seedInventory(from), 'add_tracking', { tracking_number: 'T1' });
       expect(harness.db.inventory[0].receiving_status, from).toBe('INBOUND');
     }
+    await expect(run('inventory', seedInventory('ON_HAND'), 'add_tracking', { tracking_number: 'T1' })).rejects.toThrow(/not available/);
+    expect(harness.db.inventory[0].receiving_status).toBe('ON_HAND');
+  });
+
+  it('puts the first number on an Inbound purchase that shipped without one, and nothing else changes', async () => {
+    const result = await run('inventory', seedInventory('INBOUND', { tracking_number: null }), 'add_tracking', { tracking_number: 'T1' });
+    expect([result.from, result.to]).toEqual(['INBOUND', 'INBOUND']);
+    expect(harness.db.inventory[0]).toMatchObject({ receiving_status: 'INBOUND', tracking_number: 'T1' });
+    expect(harness.db.inventory[0].receiving_status_changed_at).toBeFalsy();
+    // Once it has a number, adding another through the action is refused.
+    await expect(run('inventory', { ...seedInventory('INBOUND'), tracking_number: 'T1' }, 'add_tracking', { tracking_number: 'T2' })).rejects.toThrow(/not available/);
+    expect(trackingAttached('inventory', { receiving_status: 'INBOUND', status: 'SHIPPED_IN' }, 'T1').data).toEqual({});
+  });
+
+  it('mark_shipped moves Pre-order and Purchased to Inbound with no number, and nothing later', async () => {
+    for (const from of ['PRE_ORDER', 'PURCHASED']) {
+      const result = await run('inventory', seedInventory(from, { tracking_number: null }), 'mark_shipped', {});
+      expect([result.to, harness.db.inventory[0].tracking_number ?? null]).toEqual(['INBOUND', null]);
+    }
     for (const from of ['INBOUND', 'ON_HAND']) {
-      await expect(run('inventory', seedInventory(from), 'add_tracking', { tracking_number: 'T1' })).rejects.toThrow(/not available/);
-      expect(harness.db.inventory[0].receiving_status, from).toBe(from);
+      await expect(run('inventory', seedInventory(from), 'mark_shipped', {})).rejects.toThrow(/not available/);
     }
   });
 

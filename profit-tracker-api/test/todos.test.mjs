@@ -661,4 +661,22 @@ describe('orders from email to check', () => {
       ['1 more order from email to check', 'Say yes or no to the record each one looks like.', 'purchases', null, undefined],
     ]);
   });
+
+  it('another store’s order folds on its own, with short item names; an Amazon one reads items · account · order, then where it ships', () => {
+    const items = todos.emailItems({ count: 0, orders: [] }, [], { toAdd: [
+      { id: 'bb', merchant: 'bestbuy', order_number: 'BBY01-1', total: '209.94', items: [
+        { name: 'Amazon - Echo Spot (2024 release), Smart alarm clock with vibrant sound and Alexa - Black', quantity: 1 },
+        { name: 'Amazon - Echo Spot (2024 release), Smart alarm clock with vibrant sound and Alexa - Glacier White', quantity: 1 },
+        { name: 'Amazon - Echo Spot (2024 release), Smart alarm clock with vibrant sound and Alexa - Black', quantity: 1 },
+      ] },
+      { id: 'az', merchant: 'amazon', order_number: '111-0000003-0000003', total: '199.96', items: [{ name: 'Electronics', quantity: 8 }],
+        account_name: 'Amz One', ship_name: 'CSG', ship_to: 'BEAR, DE', cashout_name: 'LA' },
+      { id: 'az2', merchant: 'amazon', order_number: '111-0000007-0000007', total: '10', items: [], ship_name: 'Sam', ship_to: 'FRESNO, CA' },
+    ] });
+    expect(items.map((i) => [i.fold_key, i.title, i.headline, i.detail])).toEqual([
+      ['store_add:bestbuy', 'Add this Best Buy order as a purchase?', undefined, '2× Echo Spot (2024 release) - Black, Echo Spot (2024 release) - Glacier White'],
+      ['amazon_add', 'New Amazon Purchase', '8 Electronics · Amz One · Order #111-0000003-0000003', 'Ships to cash-out LA (CSG - BEAR, DE)'],
+      ['amazon_add', 'New Amazon Purchase', 'Order #111-0000007-0000007', 'Ships to Sam - FRESNO, CA'],
+    ]);
+  });
 });

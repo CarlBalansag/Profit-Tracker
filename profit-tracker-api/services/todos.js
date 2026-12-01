@@ -14,6 +14,7 @@ const { LEGACY_TO_RECEIVING_STATUS, legacyWorkflowStatus, allowedActions } = req
 const { computeCardDashboard } = require('./cardNetToPay');
 const { REPEAT_LABEL } = require('./reminders');
 const { attentionDetails } = require('./email/attention');
+const { getSettings: getEmailSettings, storesOff } = require('./email/settings');
 
 // How long something may sit before it becomes a to-do, in days.
 const THRESHOLDS = {
@@ -281,6 +282,32 @@ const REVIEW_ITEMS = 15;
 // Settings > Email with the tab of Orders from email that holds the order.
 const emailOrdersLink = (state) => ({ kind: 'page', to: '/settings', state: { tab: 'email', emailOrders: state } });
 
+// Store titles run long ("Amazon - Echo Spot (2024 release), Smart alarm clock
+// with vibrant sound and Alexa - Black"): the name before the first comma
+// (40 characters at most), without a leading "Amazon - ", plus a closing
+// variant like " - Black" or ", Black" so colors stay apart.
+function shortItemName(name) {
+  let text = String(name || '').trim().replace(/^amazon\s+-\s+/i, '');
+  const variant = ((text.match(/(?:\s-\s|,\s*)([^,-]{1,24})$/) || [])[1] || '').trim();
+  const comma = text.indexOf(',');
+  if (comma > 0) text = text.slice(0, comma).trim();
+  if (variant && text.endsWith(variant)) return text.length > 60 ? `${text.slice(0, 57).trimEnd()}…` : text;
+  if (text.length > 40) text = `${text.slice(0, 39).trimEnd()}…`;
+  return variant ? `${text} - ${variant}` : text;
+}
+// "2× Echo Spot (2024 release) - Black, Echo Spot (2024 release) - Glacier White":
+// repeats added up, in the order they came.
+function shortItems(items) {
+  const counts = new Map();
+  for (const i of items || []) {
+    if (!i || !i.name) continue;
+    const name = shortItemName(i.name);
+    const qty = Number(i.quantity) > 0 && !i.more ? Number(i.quantity) : 1;
+    counts.set(name, (counts.get(name) || 0) + qty);
+  }
+  return [...counts].map(([name, qty]) => (qty > 1 ? `${qty}× ${name}` : name)).join(', ');
+}
+
 function emailItems(review, accounts, extra = {}) {
   const out = [];
   for (const o of extra.attention || []) {
@@ -321,8 +348,21 @@ function emailItems(review, accounts, extra = {}) {
       }));
       continue;
     }
-    const what = o.attention === 'cancelled' ? 'cancelled' : 'refunded or returned';
     const names = records.map((r) => (r.quantity > 1 ? `${r.quantity} × ${r.name}` : r.name)).join(', ');
+    if (o.attention === 'delivered_away') {
+      const to = [o.ship_name, o.ship_to].filter(Boolean).join(' - ');
+      out.push(item({
+        key: `email-delivered_away:${o.id}`, type: 'email_delivered_away', group: 'purchases', urgency: 'soon',
+        title: `${storeLabel(o.merchant)} delivered${to ? ` to ${to}` : ' out of state'}`,
+        detail: [names || null, o.order_number ? `Order #${o.order_number}` : null, 'No cash-out sale is logged. Log the sale if it went to a cash-out, or mark it received if it’s yours.'].filter(Boolean).join(' · '),
+        lot: o.order_number ? `${storeLabel(o.merchant)} order ${o.order_number}` : null,
+        amount: o.total != null ? Number(o.total) : null,
+        link: records.length === 1 ? { kind: 'transaction', inventoryId: records[0].id, saleId: null } : page,
+        ...note(storeLabel(o.merchant)),
+      }));
+      continue;
+    }
+    const what = o.attention === 'cancelled' ? 'cancelled' : 'refunded or returned';
     const many = records.length > 1;
     const step = o.attention === 'cancelled'
       ? `Cancel the purchase${many ? 's' : ''} too, or change ${many ? 'their quantities' : 'its quantity'}.`
@@ -383,15 +423,58 @@ function emailItems(review, accounts, extra = {}) {
   // Store orders with no matching purchase that look like resale or are
   // unclear: Add purchase / Personal right on the To-Do (last 30 days).
   for (const o of extra.toAdd || []) {
-    const items = Array.isArray(o.items) ? o.items.filter((i) => i && i.name) : [];
-    const what = items.map((i) => (Number(i.quantity) > 1 && !i.more ? `${i.quantity} × ${i.name}` : i.name)).join(', ');
+    if (o.merchant === 'amazon') {
+      const counts = (Array.isArray(o.items) ? o.items : []).filter((i) => i && i.name && !i.more)
+        .map((i) => (Number(i.quantity) > 0 ? `${i.quantity} ${i.name}` : i.name)).join(', ');
+      const to = [o.ship_name, o.ship_to].filter(Boolean).join(' - ');
+      // "10 Electronics · Amz One · Order #…" (headline), then where it goes
+      // on its own line. The price shows as the amount.
+      const ref = o.order_number ? `Order #${o.order_number}` : 'Amazon order';
+      out.push(item({
+        key: `email-add:${o.id}`, type: 'email_add_purchase', fold_key: 'amazon_add', group: 'purchases', urgency: 'info',
+        title: 'New Amazon Purchase',
+        ref,
+        headline: [counts || null, o.account_name, ref].filter(Boolean).join(' · '),
+        detail: o.cashout_name ? `Ships to cash-out ${o.cashout_name}${to ? ` (${to})` : ''}` : to ? `Ships to ${to}` : '',
+        amount: o.total != null ? Number(o.total) : null,
+        email_order: { id: o.id, kind: 'purchase', merchant: 'amazon', cashout_connection_id: o.cashout_connection_id || null },
+        link: emailOrdersLink('unmatched'),
+      }));
+      continue;
+    }
+    // Other stores fold with their own store, never under New Amazon Purchase.
+    const what = shortItems(Array.isArray(o.items) ? o.items : []);
     out.push(item({
-      key: `email-add:${o.id}`, type: 'email_add_purchase', group: 'purchases', urgency: 'info',
+      key: `email-add:${o.id}`, type: 'email_add_purchase', fold_key: `store_add:${o.merchant}`, group: 'purchases', urgency: 'info',
       title: `Add this ${storeLabel(o.merchant)} order as a purchase?`,
       detail: [what || (o.order_number ? `Order #${o.order_number}` : 'No items listed'), o.leaning_reason].filter(Boolean).join(' · '),
       amount: o.total != null ? Number(o.total) : null,
       email_order: { id: o.id, kind: 'purchase' },
       link: emailOrdersLink('unmatched'),
+    }));
+  }
+  // Amazon said it shipped but gave no tracking number: ask for it (cash-out
+  // orders, or all Amazon orders with the setting). The email only says
+  // "10 Electronics", so the logged purchases' names are shown instead.
+  for (const o of extra.toTrack || []) {
+    const counts = (Array.isArray(o.items) ? o.items : []).filter((i) => i && i.name && !i.more)
+      .map((i) => (Number(i.quantity) > 0 ? `${i.quantity} ${i.name}` : i.name)).join(', ');
+    const what = o.purchases || counts || null;
+    const to = [o.ship_name, o.ship_to].filter(Boolean).join(' - ');
+    const where = o.cashout_name ? `Ships to cash-out ${o.cashout_name}${to ? ` (${to})` : ''}` : to ? `Ships to ${to}` : null;
+    const ref = o.order_number ? `Order #${o.order_number}` : 'Amazon order';
+    out.push(item({
+      key: `email-tracking:${o.id}`, type: 'email_add_tracking', fold_key: 'amazon_track', group: 'purchases', urgency: 'soon',
+      title: 'Amazon Shipped · Add Tracking Number',
+      ref,
+      headline: [what, o.account_name, ref].filter(Boolean).join(' · '),
+      detail: [where, o.arriving ? `arriving ${o.arriving}` : null].filter(Boolean).join(' · '),
+      amount: null,
+      email_tracking: {
+        order_id: o.id, order_number: o.order_number || null, account: o.account_name || null, items: what,
+        ship_to: to || null, cashout: o.cashout_name || null, arriving: o.arriving || null,
+      },
+      link: emailOrdersLink('linked'),
     }));
   }
   if (review.count > listed.length) {
@@ -595,7 +678,7 @@ function saleItems(sales, today) {
   return mergeSaleGroups(items);
 }
 
-function purchaseItems(inventories, today) {
+function purchaseItems(inventories, today, skipTracking = new Set()) {
   const items = [];
   for (const inv of inventories) {
     if (inv.cancelled_at) continue;
@@ -614,7 +697,7 @@ function purchaseItems(inventories, today) {
         key: `received:${inv.id}`, type: 'mark_received', group: 'purchases', urgency: 'soon',
         title: 'Delivered, mark it received', detail: `${qty}${name}${store}`, link,
       }));
-    } else if (onHand && recent && (status === 'PURCHASED' || status === 'INBOUND') && !inv.tracking_number && age >= THRESHOLDS.purchaseTracking) {
+    } else if (onHand && recent && (status === 'PURCHASED' || status === 'INBOUND') && !inv.tracking_number && !skipTracking.has(inv.id) && age >= THRESHOLDS.purchaseTracking) {
       items.push(item({
         key: `purchase-tracking:${inv.id}`, type: 'purchase_tracking', group: 'purchases', urgency: 'info',
         title: 'Add tracking', detail: `${qty}${name}${store} · bought ${daysAgo(age)}`, link,
@@ -840,7 +923,7 @@ function buildTodos(data, today) {
     ...cashoutCommitmentItems(data.commitments || [], today),
     ...connectionItems(data.connections || []),
     ...saleItems(data.sales || [], today),
-    ...purchaseItems(data.inventories || [], today),
+    ...purchaseItems(data.inventories || [], today, data.skipTracking),
     ...cardSetupItem(data.cards || [], data.inventories || [], today),
     ...cardItems(data.cards || [], today, data.spendByCard || new Map()),
     ...recurringItems(data.recurring || [], today),
@@ -953,9 +1036,77 @@ async function reviewOrders(prisma, userId, orders) {
   }).filter((o) => o.match.names.length);
 }
 
+// Linked Amazon orders that shipped with no tracking number on any of their
+// purchases, and that should ask for one (see trackingTodos).
+async function ordersToTrack(prisma, userId) {
+  if (!prisma.emailOrder) return [];
+  const settings = await getEmailSettings(prisma, userId);
+  // Amazon turned off (it starts off): no tracking To-Dos from its emails either.
+  if (storesOff(settings).includes('amazon')) return [];
+  const { trackingTodos } = settings;
+  // Only orders that still need a number count toward the cap (some live
+  // purchase, none with tracking), so tracked ones can't crowd them out.
+  const cashoutOnly = trackingTodos !== 'all';
+  const wanted = (await prisma.$queryRaw`
+    SELECT o.id FROM "EmailOrder" o
+    WHERE o.user_id = ${userId} AND o.merchant = 'amazon' AND o.type = 'purchase' AND o.status = 'shipped' AND o.match_state = 'linked'
+      AND (${cashoutOnly} = false OR o.cashout_connection_id IS NOT NULL)
+      AND EXISTS (
+        SELECT 1 FROM "EmailMatch" m JOIN "Inventory" i ON i.id = ANY(m.record_ids)
+        WHERE m.order_id = o.id AND m.state = 'linked' AND m.record_type = 'purchase' AND i.user_id = ${userId} AND i.cancelled_at IS NULL)
+      AND NOT EXISTS (
+        SELECT 1 FROM "EmailMatch" m JOIN "Inventory" i ON i.id = ANY(m.record_ids)
+        WHERE m.order_id = o.id AND m.state = 'linked' AND m.record_type = 'purchase' AND i.user_id = ${userId} AND i.cancelled_at IS NULL
+          AND COALESCE(i.tracking_number, '') <> '')
+    ORDER BY o.last_seen DESC, o.id ASC
+    LIMIT 30`).map((r) => r.id);
+  if (!wanted.length) return [];
+  const orders = await prisma.emailOrder.findMany({
+    where: { user_id: userId, id: { in: wanted } },
+    orderBy: [{ last_seen: 'desc' }, { id: 'asc' }],
+    select: {
+      id: true, order_number: true, items: true, ship_name: true, ship_to: true, arriving: true, store_account_id: true, cashout_connection_id: true,
+      matches: { where: { state: 'linked', record_type: 'purchase' }, select: { record_ids: true } },
+    },
+  });
+  if (!orders.length) return [];
+  const ids = [...new Set(orders.flatMap((o) => o.matches.flatMap((m) => m.record_ids)))];
+  const [rows, accounts, cashoutNames] = await Promise.all([
+    ids.length ? prisma.inventory.findMany({ where: { user_id: userId, id: { in: ids } }, select: { id: true, tracking_number: true, cancelled_at: true, product_name: true, qty_purchased: true } }) : [],
+    prisma.account.findMany({ where: { user_id: userId, id: { in: orders.map((o) => o.store_account_id).filter(Boolean) } }, select: { id: true, name: true } }),
+    cashoutNamesFor(prisma, userId, orders.map((o) => o.cashout_connection_id)),
+  ]);
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const names = new Map(accounts.map((a) => [a.id, a.name]));
+  return orders.map(({ matches, ...o }) => ({ ...o, rows: matches.flatMap((m) => m.record_ids).map((id) => byId.get(id)).filter(Boolean) }))
+    .filter((o) => { const live = o.rows.filter((r) => !r.cancelled_at); return live.length > 0 && !live.some((r) => r.tracking_number); })
+    .map(({ rows, store_account_id, cashout_connection_id, ...o }) => ({
+      ...o,
+      trackedIds: rows.map((r) => r.id),
+      account_name: names.get(store_account_id) || null,
+      cashout_name: cashoutNames.get(cashout_connection_id) || null,
+      // What was logged ("10× Echo Spot (2024 Release) - Black"): the email never names it.
+      purchases: shortItems(rows.filter((r) => !r.cancelled_at).map((r) => ({ name: r.product_name, quantity: r.qty_purchased }))) || null,
+    }));
+}
+
+// A cash-out connection's name for the To-Do: the user's own name for it, or
+// the service's short name ("LA", "Points4Days"), never the code "la".
+async function cashoutNamesFor(prisma, userId, ids) {
+  const wanted = [...new Set(ids.filter(Boolean))];
+  if (!wanted.length) return new Map();
+  const { ADAPTERS } = require('./cashouts/registry');
+  const conns = await prisma.cashoutConnection.findMany({ where: { user_id: userId, id: { in: wanted } }, select: { id: true, display_name: true, provider: true } });
+  return new Map(conns.map((c) => [c.id, c.display_name || ADAPTERS?.[c.provider]?.name || String(c.provider || '').toUpperCase()]));
+}
+
 async function loadTodoData(prisma, userId, today) {
   const lookback = new Date(toUtc(addDays(today, -365)));
-  const [commitments, connections, sales, inventories, cards, recurring, reminders, emailReviewCount, emailReviewOrders, emailAccounts, emailAttention, emailTaxForms, emailToAdd] = await Promise.all([
+  // Orders from a store that is off (only Amazon can be on for now) don't ask anything.
+  const offStores = prisma.emailOrder ? storesOff(await getEmailSettings(prisma, userId)) : [];
+  // (An order always has a merchant; the user's own senders are "custom:…" and stay.)
+  const storeOn = offStores.length ? { merchant: { notIn: offStores } } : {};
+  const [commitments, connections, sales, inventories, cards, recurring, reminders, emailReviewCount, emailReviewOrders, emailAccounts, emailAttention, emailTaxForms, emailToAdd, emailToTrack] = await Promise.all([
     prisma.cashoutCommitment.findMany({
       where: { user_id: userId, status: { in: ['pending', 'active', 'expired', 'closed'] } },
       include: {
@@ -978,19 +1129,20 @@ async function loadTodoData(prisma, userId, today) {
       where: { user_id: userId, done_at: null, due_date: { lte: addDays(today, THRESHOLDS.reminderAhead) } },
       include: { payment_method: { select: { name: true, last4: true } } },
     }),
-    prisma.emailOrder ? prisma.emailOrder.count({ where: { user_id: userId, match_state: 'review' } }) : 0,
+    prisma.emailOrder ? prisma.emailOrder.count({ where: { user_id: userId, match_state: 'review', ...storeOn } }) : 0,
     prisma.emailOrder ? prisma.emailOrder.findMany({
-      where: { user_id: userId, match_state: 'review' }, orderBy: { last_seen: 'desc' }, take: REVIEW_ITEMS,
+      where: { user_id: userId, match_state: 'review', ...storeOn }, orderBy: { last_seen: 'desc' }, take: REVIEW_ITEMS,
       select: { id: true, merchant: true, order_number: true, type: true, total: true, matches: { where: { state: 'suggested' }, orderBy: { score: 'desc' }, take: 1 } },
     }) : [],
     prisma.emailAccount ? prisma.emailAccount.findMany({ where: { user_id: userId }, select: { id: true, email_address: true, status: true, last_error: true } }) : [],
-    prisma.emailOrder ? prisma.emailOrder.findMany({ where: { user_id: userId, attention: { not: null } }, select: { id: true, merchant: true, order_number: true, attention: true, total: true, last_seen: true, match_state: true }, orderBy: [{ last_seen: 'desc' }, { id: 'asc' }], take: 50 }) : [],
+    prisma.emailOrder ? prisma.emailOrder.findMany({ where: { user_id: userId, attention: { not: null } }, select: { id: true, merchant: true, order_number: true, attention: true, total: true, last_seen: true, match_state: true, ship_name: true, ship_to: true }, orderBy: [{ last_seen: 'desc' }, { id: 'asc' }], take: 50 }) : [],
     prisma.emailMessage ? prisma.emailMessage.findMany({ where: { user_id: userId, kind: 'tax_form', sent_at: { gte: lookback } }, select: { id: true, merchant: true }, take: 20 }) : [],
     prisma.emailOrder ? prisma.emailOrder.findMany({
-      where: { user_id: userId, type: 'purchase', match_state: 'unmatched', leaning: { in: ['resale', 'ask', 'kept'] }, status: { notIn: ['cancelled', 'refund', 'return'] }, first_seen: { gte: new Date(Date.now() - 30 * 86400000) } },
+      where: { user_id: userId, type: 'purchase', match_state: 'unmatched', leaning: { in: ['resale', 'cashout', 'ask', 'kept'] }, status: { notIn: ['cancelled', 'refund', 'return'] }, first_seen: { gte: new Date(Date.now() - 30 * 86400000) }, ...storeOn },
       orderBy: { first_seen: 'desc' }, take: 15,
-      select: { id: true, merchant: true, order_number: true, total: true, items: true, leaning_reason: true },
+      select: { id: true, merchant: true, order_number: true, total: true, items: true, leaning_reason: true, ship_name: true, ship_to: true, store_account_id: true, cashout_connection_id: true },
     }) : [],
+    ordersToTrack(prisma, userId),
   ]);
 
   // Tracked spend this month, only needed when a card's statement is close.
@@ -1014,6 +1166,17 @@ async function loadTodoData(prisma, userId, today) {
     select: { id: true, merchant: true, order_number: true, total: true },
   }) : [];
 
+  // Amazon orders to add also name their store account and the cash-out they ship to.
+  const addList = emailToAdd || [];
+  const addAccountIds = [...new Set(addList.map((o) => o.store_account_id).filter(Boolean))];
+  const addConnIds = [...new Set(addList.map((o) => o.cashout_connection_id).filter(Boolean))];
+  const [addAccounts, addConnName] = await Promise.all([
+    addAccountIds.length ? prisma.account.findMany({ where: { user_id: userId, id: { in: addAccountIds } }, select: { id: true, name: true } }) : [],
+    cashoutNamesFor(prisma, userId, addConnIds),
+  ]);
+  const addAccountName = new Map(addAccounts.map((a) => [a.id, a.name]));
+  const toAdd = addList.map((o) => ({ ...o, account_name: addAccountName.get(o.store_account_id) || null, cashout_name: addConnName.get(o.cashout_connection_id) || null }));
+
   // What each order the user has to act on is linked to; ones already dealt
   // with (purchase cancelled, refund recorded) are left out.
   const details = await attentionDetails(prisma, userId, emailAttention || []);
@@ -1021,9 +1184,22 @@ async function loadTodoData(prisma, userId, today) {
     .filter((o) => !details.get(o.id)?.settled)
     .map((o) => ({ ...o, records: details.get(o.id)?.records || [] }));
 
-  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard,
+  // The generic "Add tracking" item leaves out purchases the email To-Do already
+  // asks about, and Inbound ones with no number that are linked to an Amazon
+  // email order (the email setting decides whether those ask at all).
+  const skipTracking = new Set((emailToTrack || []).flatMap((o) => o.trackedIds));
+  const bareInbound = prisma.emailMatch ? inventories.filter((r) => r.receiving_status === 'INBOUND' && !r.tracking_number && !r.cancelled_at).map((r) => r.id) : [];
+  if (bareInbound.length) {
+    const linked = await prisma.emailMatch.findMany({
+      where: { user_id: userId, state: 'linked', record_type: 'purchase', record_ids: { hasSome: bareInbound }, order: { merchant: 'amazon' } },
+      select: { record_ids: true },
+    });
+    for (const id of linked.flatMap((m) => m.record_ids)) skipTracking.add(id);
+  }
+
+  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard, skipTracking,
     emailReview: { count: emailReviewCount || 0, newestId: emailReviewOrders?.[0]?.id || null, orders: await reviewOrders(prisma, userId, emailReviewOrders || []) }, emailAccounts: emailAccounts || [],
-    emailExtra: { attention, taxForms: emailTaxForms || [], toAdd: emailToAdd || [], toAddExpense: emailToAddExpense } };
+    emailExtra: { attention, taxForms: emailTaxForms || [], toAdd, toTrack: emailToTrack || [], toAddExpense: emailToAddExpense } };
 }
 
 async function listTodos(prisma, userId, today) {

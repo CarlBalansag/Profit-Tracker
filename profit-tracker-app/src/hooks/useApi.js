@@ -920,6 +920,8 @@ export const useCashoutMutations = () => {
       invalidate();
       qc.invalidateQueries({ queryKey: ['inventory'] });
       qc.invalidateQueries({ queryKey: ['sales'] });
+      // A purchase logged from a New Amazon Purchase To-Do takes it off the list.
+      qc.invalidateQueries({ queryKey: ['todos'] });
     },
   });
 
@@ -1017,6 +1019,10 @@ export const useEmailOrderMutations = () => {
     // A cash-out check's To-Do: mark the sales it pays as paid, or not.
     payCheck: useMutation({ mutationFn: (id) => post(`/api/email/orders/${id}/pay-check`), onSuccess: () => { invalidate(); qc.invalidateQueries({ queryKey: ['sales'] }); qc.invalidateQueries({ queryKey: ['activity'] }); } }),
     declineCheck: useMutation({ mutationFn: (id) => post(`/api/email/orders/${id}/decline-check`), onSuccess: invalidate }),
+    // An Amazon shipped To-Do: the tracking number goes on every purchase linked to the order.
+    tracking: useMutation({ mutationFn: ({ id, tracking_number }) => post(`/api/email/orders/${id}/tracking`, { tracking_number }), onSuccess: () => { invalidate(); qc.invalidateQueries({ queryKey: ['activity'] }); } }),
+    // Refetches the email lists and the To-Do (an order logged somewhere else).
+    refresh: invalidate,
     automation: useMutation({
       mutationFn: (changes) => apiFetch('/api/email/automation', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) }).then((r) => emailJson(r, 'Could not save.')),
       onSuccess: (data) => qc.setQueryData(['email', 'automation'], data),

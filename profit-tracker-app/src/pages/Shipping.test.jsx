@@ -89,6 +89,18 @@ describe('Inbound Shipping', () => {
     expect(inSection(INBOUND).getByText('Pre-shipment item')).toBeTruthy();
   });
 
+  it('lists a shipped (INBOUND) purchase with no tracking number under Needs Tracking #, marked as shipped, with no tracking link', () => {
+    setData({ inventory: [purchase({ receiving_status: 'INBOUND', tracking_number: null, product_name: 'Shipped, no number' })] });
+    render(<Shipping />);
+    expect(tabCount(INBOUND, NEEDS)).toBe('1');
+    expect(tabCount(INBOUND, TRACKED)).toBe('0');
+    openNeedsTab(INBOUND);
+    const section = inSection(INBOUND);
+    expect(section.getByText('Shipped, no number')).toBeTruthy();
+    expect(section.getByText('Shipped. Add the tracking number when you have it.')).toBeTruthy();
+    expect(section.queryByRole('link')).toBeNull();
+  });
+
   it('lists an INBOUND purchase under Tracked', () => {
     setData({ inventory: [purchase({ receiving_status: 'INBOUND', tracking_number: UPS, product_name: 'In transit item' })] });
     render(<Shipping />);
