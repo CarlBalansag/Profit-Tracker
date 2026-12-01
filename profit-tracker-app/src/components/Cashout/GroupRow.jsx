@@ -63,7 +63,7 @@ export function CapacityRing({ capacity }) {
           event.stopPropagation();
           if (open) setOpen(false); else show();
         }}
-        className="inline-flex items-center justify-center rounded-full p-0.5 max-md:min-h-11 max-md:min-w-11 hover:bg-[var(--dp-hover-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dp-accent)]"
+        className="inline-flex items-center justify-center rounded-full p-0.5 hover:bg-[var(--dp-hover-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dp-accent)]"
       >
         <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" className="-rotate-90">
           <circle cx="9" cy="9" r={radius} fill="none" stroke="var(--dp-border)" strokeWidth="2.5" />
@@ -108,7 +108,7 @@ export default function GroupRow({ offer, retail }) {
     : hasRetail && payout < Number(retail) ? 'text-rose-400' : hasRetail ? 'text-emerald-400' : 'text-[var(--dp-text-primary)]';
 
   return (
-    <div className={`relative flex items-center gap-2 rounded-lg px-1.5 py-1 min-h-[30px] max-md:min-h-11 ${offer.dealUrl ? 'hover:bg-[var(--dp-hover-bg)]' : ''} ${open ? '' : 'opacity-60'}`}>
+    <div className={`relative flex items-center gap-2 rounded-lg px-1.5 py-1 min-h-[30px] [@media(pointer:coarse)]:min-h-[44px] ${offer.dealUrl ? 'hover:bg-[var(--dp-hover-bg)]' : ''} ${open ? '' : 'opacity-60'}`}>
       {offer.dealUrl && (
         <a
           href={offer.dealUrl}
@@ -145,7 +145,7 @@ export function StorePill({ link }) {
       rel="noopener noreferrer"
       aria-label={link.label}
       title={link.label}
-      className="relative inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border border-[color:var(--dp-border)] bg-[var(--dp-hover-bg)] pl-1.5 pr-2 text-[12px] font-medium text-[var(--dp-text-primary)] hover:border-[color:var(--dp-border-hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dp-accent)] after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']"
+      className="relative inline-flex h-[28px] max-w-full items-center gap-1.5 rounded-md border border-[color:var(--dp-border)] bg-[var(--dp-hover-bg)] pl-1.5 pr-2 text-[12px] font-medium text-[var(--dp-text-primary)] hover:border-[color:var(--dp-border-hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dp-accent)] after:absolute after:inset-x-0 after:-inset-y-[8px] after:content-['']"
     >
       <span className="flex h-4 w-4 flex-shrink-0 items-center justify-center overflow-hidden rounded-sm bg-white">
         {logo ? (

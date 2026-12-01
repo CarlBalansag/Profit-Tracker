@@ -57,7 +57,6 @@ import {
   dealStoreOptions,
   dealSoldAt,
   estimateDealProfit,
-  formatDealExpiry,
   formatDealProfit,
   formatSyncTimes,
   groupDealsByProduct,
@@ -756,7 +755,6 @@ export default function Cashout() {
                         Best Card
                         <span className="block font-normal normal-case tracking-normal">profit with rewards</span>
                       </th>
-                      <th className="py-3 px-3">Expires</th>
                       <th className="py-3 px-3">Buy At</th>
                       <th className="py-3 pl-3 pr-6 w-px"><span className="sr-only">Actions</span></th>
                     </tr>
@@ -802,13 +800,8 @@ export default function Cashout() {
                             <OtherCards results={chosenCardsForDeal(deal, paymentMethods, compareCardIds)} expired={expired} />
                           </td>
 
-                          {/* Expires */}
-                          <td className="py-3 px-3 whitespace-nowrap">
-                            <DealExpiry expiresAt={deal.expiresAt} />
-                          </td>
-
                           {/* Buy At */}
-                          <td className="py-3 px-3">
+                          <td className="py-3 px-3 max-w-[12rem]">
                             {expired ? <span className="text-[var(--dp-text-label)]">—</span> : <StoreLinks deal={deal} />}
                           </td>
 
@@ -1053,7 +1046,7 @@ function summaryDeal(deal) {
 function CashoutOffers({ deal }) {
   const offers = deal.offers || [deal];
   return (
-    <div className="flex flex-col gap-0.5 min-w-[15rem]">
+    <div className="flex flex-col gap-0.5 min-w-[13rem]">
       {offers.map((offer) => (
         <GroupRow key={`${offer.connectionId}-${offer.id}`} offer={offer} retail={deal.retail} />
       ))}
@@ -1064,7 +1057,7 @@ function CashoutOffers({ deal }) {
 
 function StoreLinks({ deal }) {
   return (
-    <div className="flex flex-wrap items-center gap-1.5 min-w-[120px]">
+    <div className="flex flex-wrap items-center gap-1.5">
       {groupStoreLinks(deal).map((link) => (
         <StorePill key={link.url} link={link} />
       ))}
@@ -2377,28 +2370,6 @@ function CardOffers({ deal }) {
       {offers.map((offer) => (
         <GroupRow key={`${offer.connectionId}-${offer.id}`} offer={offer} retail={deal.retail} />
       ))}
-    </div>
-  );
-}
-
-// Inline (on a card's cashout line) it's one short line, and nothing at all
-// when the deal has no end date.
-function DealExpiry({ expiresAt, inline = false }) {
-  const expiry = formatDealExpiry(expiresAt);
-  if (!expiry) return inline ? null : <span className="text-[var(--dp-text-label)]">—</span>;
-
-  const noteTone = expiry.expired ? 'text-rose-400' : expiry.urgent ? 'text-amber-400' : 'text-[var(--dp-text-label)]';
-  if (inline) {
-    return (
-      <span className="text-[12px] text-[var(--dp-text-secondary)] whitespace-nowrap">
-        {expiry.date} · <span className={noteTone}>{expiry.note}</span>
-      </span>
-    );
-  }
-  return (
-    <div>
-      <div className="font-semibold text-[var(--dp-text-primary)]">{expiry.date}</div>
-      <div className={`text-[12px] ${noteTone}`}>{expiry.note}</div>
     </div>
   );
 }

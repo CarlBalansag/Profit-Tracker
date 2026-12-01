@@ -335,7 +335,7 @@ describe('Cashout Page', () => {
     );
 
     expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(
-      ['Deal / Item', 'Cashout', 'Payout', 'Retail', 'Est. Profitbefore tax', 'Best Cardprofit with rewards', 'Expires', 'Buy At', 'Actions'],
+      ['Deal / Item', 'Cashout', 'Payout', 'Retail', 'Est. Profitbefore tax', 'Best Cardprofit with rewards', 'Buy At', 'Actions'],
     );
     expect(gainRowButton()).toBeEnabled();
     const gainRow = screen.getByText('Gain Deal').closest('tr');
@@ -916,7 +916,7 @@ describe('Cashout Page', () => {
     expect(storeLogoUrl('Some New Store')).toBeNull();
   });
 
-  it('shows the expiration and a store logo that links straight to the purchase page', () => {
+  it('shows the time left and a store link with its logo, straight to the purchase page', () => {
     const expiresAt = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
     currentDeals = {
       results: [{
@@ -944,7 +944,7 @@ describe('Cashout Page', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByText('5 days left')).toBeInTheDocument();
+    expect(screen.getByText('5d')).toBeInTheDocument();
     expect(screen.queryByText('Cap')).not.toBeInTheDocument();
 
     const amazon = screen.getByRole('link', { name: 'Buy at Amazon' });
