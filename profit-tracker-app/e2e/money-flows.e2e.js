@@ -40,14 +40,18 @@ async function makeApi(playwright, baseURL) {
     return text ? JSON.parse(text) : null
   }
   // The totals the Dashboard and Cash Flow pages show.
+  // Unpaid sales: Cash Flow may split them into "owed" (delivered, waiting for
+  // the payout) and "on the way" (not delivered yet). Older versions have no
+  // split (everything unpaid is "owed"), so the checks use the two together.
   const snapshot = async () => {
     const d = (await call('GET', '/api/analytics/dashboard?date=All%20Time')).stats
     const c = await call('GET', '/api/analytics/cashflow')
     return {
       totalCost: d.totalCost, soldCost: d.soldCost, revenue: d.totalRevenue, profit: d.profit,
       stockValue: d.inventoryValue, stockQty: d.inventoryQty, unitsSold: d.unitsSold,
-      owed: c.summary.owedTotal, owedCount: c.summary.owedCount, inStock: c.summary.inStock,
-      putIn: c.map.putIn, unpaid: c.map.unpaid, paidBack: c.map.paidBack,
+      owedAll: Number(c.summary.owedTotal) + Number(c.summary.onTheWay ?? 0),
+      owedAllCount: Number(c.summary.owedCount) + Number(c.summary.onTheWayCount ?? 0),
+      inStock: c.summary.inStock, putIn: c.map.putIn, unpaid: c.map.unpaid, paidBack: c.map.paidBack,
     }
   }
   return { ctx, call, snapshot }
@@ -67,7 +71,7 @@ function expectChange(before, after, expected) {
 // The same money shown on different pages must match.
 function expectPagesAgree(s) {
   expect(money(s.stockValue), 'Dashboard stock value = Cash Flow "in stock"').toBe(money(s.inStock))
-  expect(money(s.owed), 'Cash Flow "owed to you" = money map "unpaid"').toBe(money(s.unpaid))
+  expect(money(s.owedAll), 'Cash Flow owed (+ on the way) = money map "unpaid"').toBe(money(s.unpaid))
   expect(money(s.totalCost), 'Dashboard total cost = money map "put in"').toBe(money(s.putIn))
 }
 
@@ -100,7 +104,7 @@ test('buying 3 at $40 adds $120 of stock and no profit', async () => {
   expectPagesAgree(after)
 })
 
-test('selling 1 at $70 with a $7 fee moves $63 to "owed" and $40 out of stock', async () => {
+test('selling 1 at $70 with a $7 fee moves $63 to unpaid and $40 out of stock', async () => {
   const before = await api.snapshot()
   singleSale = await api.call('POST', '/api/sales', {
     inventory_id: itemA.id, platform_id: marketplace.id, quantity: 1, unit_price: 70, commission_fee: 7, sale_date: today,
@@ -108,7 +112,7 @@ test('selling 1 at $70 with a $7 fee moves $63 to "owed" and $40 out of stock', 
   const after = await api.snapshot()
   expectChange(before, after, {
     revenue: 63, soldCost: 40, profit: 63 - 40 + cashbackOn(40), unitsSold: 1,
-    stockValue: -40, stockQty: -1, inStock: -40, owed: 63, owedCount: 1, unpaid: 63,
+    stockValue: -40, stockQty: -1, inStock: -40, owedAll: 63, owedAllCount: 1, unpaid: 63,
   })
   expectPagesAgree(after)
 })
@@ -126,18 +130,18 @@ test('a sale of two items counts as one unpaid sale with both amounts', async ()
   const after = await api.snapshot()
   expectChange(before, after, {
     revenue: 110, soldCost: 65, profit: 110 - 65 + cashbackOn(65), unitsSold: 2,
-    stockValue: -65, stockQty: -2, inStock: -65, owed: 110, owedCount: 1, unpaid: 110,
+    stockValue: -65, stockQty: -2, inStock: -65, owedAll: 110, owedAllCount: 1, unpaid: 110,
   })
   expectPagesAgree(after)
 })
 
-test('getting paid $63 moves it from "owed" to "paid back" and leaves profit alone', async () => {
+test('getting paid $63 moves it from unpaid to "paid back" and leaves profit alone', async () => {
   const saleId = singleSale.id ?? singleSale.sale?.id
   await api.call('POST', `/api/sales/${saleId}/actions/add_outbound_tracking`, { tracking_number: `QA${Date.now()}` })
   const before = await api.snapshot()
   await api.call('POST', `/api/sales/${saleId}/actions/mark_paid`, { paid_at: today, paid_amount: 63 })
   const after = await api.snapshot()
-  expectChange(before, after, { owed: -63, owedCount: -1, unpaid: -63, paidBack: 63 })
+  expectChange(before, after, { owedAll: -63, owedAllCount: -1, unpaid: -63, paidBack: 63 })
   expectPagesAgree(after)
 })
 
@@ -155,7 +159,7 @@ test('Cash Flow and Inventory pages show the new numbers', async ({ page }) => {
   const usd = (n) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(n)
 
   await page.goto('/cashflow')
-  await expect(page.locator('#main-content'), 'Cash Flow shows the owed total').toContainText(usd(s.owed))
+  await expect(page.locator('#main-content'), 'Cash Flow shows the unpaid total').toContainText(usd(s.unpaid))
 
   await page.goto('/inventory')
   await expect(page.locator('#main-content'), 'the bought item is listed').toContainText(`${tag} A`)
