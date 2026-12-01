@@ -39,6 +39,7 @@ vi.mock('../hooks/useApi', () => ({
   usePlatforms: () => load(),
   useDashboard: () => load(),
   useCashFlow: () => load(),
+  useCashFlowPeriod: () => ({ data: undefined, isFetching: false, refetch }),
   useCreditCard: () => load(),
   useTodos: () => ({}),
   useTodoState: () => ({}),
