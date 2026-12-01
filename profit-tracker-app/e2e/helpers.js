@@ -6,11 +6,13 @@ export const isPhone = (testInfo) => testInfo.project.name.startsWith('phone-')
 /**
  * Opens a page on the fixture site and waits until it has settled:
  * the app shell is up, data requests are done and fonts are in.
- * Collects uncaught page errors so a test can assert there were none.
+ * Collects what went wrong while it loaded so a test can assert there was nothing:
+ * - errors: uncaught page errors (crashes);
+ * - serverErrors: API answers of 500 or more (a section can look empty but fine);
+ * - consoleErrors: console.error messages, minus known harmless noise.
  */
 export async function openPage(page, path) {
-  const errors = []
-  page.on('pageerror', (err) => errors.push(err.message))
+  const { errors, serverErrors, consoleErrors } = watchPage(page)
   await page.goto(path)
   await page.locator('#main-content').waitFor()
   // With real data some pages keep polling and never go fully quiet, so wait
@@ -18,7 +20,34 @@ export async function openPage(page, path) {
   await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
   await page.getByText(/^Loading…?$/).first().waitFor({ state: 'hidden', timeout: 8_000 }).catch(() => {})
   await page.evaluate(() => document.fonts.ready)
-  return { errors }
+  return { errors, serverErrors, consoleErrors }
+}
+
+// Console messages that aren't problems in the app (dev-server chatter).
+const HARMLESS_CONSOLE = [
+  /Download the React DevTools/,
+  /\[vite\]/,
+]
+
+/** Starts recording crashes, server errors and console errors on a page. */
+export function watchPage(page) {
+  const errors = []
+  const serverErrors = []
+  const consoleErrors = []
+  page.on('pageerror', (err) => errors.push(err.message))
+  page.on('response', (res) => {
+    if (res.status() >= 500) {
+      const url = new URL(res.url())
+      serverErrors.push(`${res.status()} ${res.request().method()} ${url.pathname}`)
+    }
+  })
+  page.on('console', (msg) => {
+    if (msg.type() !== 'error') return
+    const text = msg.text()
+    if (HARMLESS_CONSOLE.some((re) => re.test(text))) return
+    consoleErrors.push(text.slice(0, 300))
+  })
+  return { errors, serverErrors, consoleErrors }
 }
 
 /**
@@ -42,12 +71,18 @@ export function findSidewaysScroll(page) {
       problems.push(`page is ${doc.scrollWidth}px wide in a ${doc.clientWidth}px screen`)
     }
     const main = document.querySelector('#main-content')
+    const scrolls = (el) => /(auto|scroll)/.test(getComputedStyle(el).overflowY)
     for (const el of main ? main.querySelectorAll('*') : []) {
       if (el.closest('[role="dialog"]')) continue
-      const style = getComputedStyle(el)
-      if (!/(auto|scroll)/.test(style.overflowY)) continue
-      // Only page-level scroll areas, not small lists or pickers.
-      if (el.clientHeight < window.innerHeight * 0.4) continue
+      if (!scrolls(el)) continue
+      // Only the page's own scroll area: the outermost one in the main column.
+      // Scroll areas inside it (desktop tables, pickers) may scroll sideways
+      // on purpose.
+      let outer = true
+      for (let p = el.parentElement; p && p !== main; p = p.parentElement) {
+        if (scrolls(p)) { outer = false; break }
+      }
+      if (!outer || el.clientHeight < window.innerHeight * 0.4) continue
       if (el.scrollWidth > el.clientWidth + 1) {
         problems.push(`${name(el)} is ${el.scrollWidth}px wide in ${el.clientWidth}px`)
       }

@@ -72,6 +72,9 @@ const apiEnv = {
   FRONTEND_URL: `http://localhost:${APP_PORT}`,
   SESSION_SECRET: crypto.randomBytes(24).toString('hex'),
   CARD_CATALOG_SYNC: 'off',
+  // The page checks load every page at six sizes in a few minutes, far past the
+  // live per-person limit (1,500 requests); this copy is local and private.
+  API_RATE_LIMIT: '1000000',
   CASHOUT_BETA_USER_IDS: owner?.id ?? '',
 }
 

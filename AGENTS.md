@@ -82,7 +82,7 @@ Recommend **Full** when the script says full (money or stock areas, database cha
   1. If the copy is more than a few days old or the user asks, refresh it from a checkout on `main`: `node qa/realcopy/make-copy.mjs --force --source-env <path to the API .env>` (it only reads the live database).
   2. In the checkout being pushed, start it: `node qa/realcopy/serve.mjs --reset`. That resets the copy and applies the push's new migrations to real data, a rehearsal of the real push. If a migration fails, stop: it would fail on `main` too.
   3. App tests (`npm test` in `profit-tracker-app`) and API tests (`npm test` in `profit-tracker-api`, on their own). Both must pass.
-  4. Page checks on the changed pages: `node qa/changed-areas.mjs --head <branch> --e2e real`.
+  4. Page checks on the changed pages: `node qa/changed-areas.mjs --head <branch> --e2e real`. Each page fails on sideways scrolling, a crash, an API answer of 500 or more, or a console error. The same run includes the money-flow checks (`e2e/money-flows.e2e.js`: buy, sell one and several items, get paid, refund; every Dashboard and Cash Flow total must move by exactly the right amount, and the pages showing the same money must agree).
 - **Full**: everything in Light, then the two QA skills, each run by a helper agent on the **Sonnet** model (Agent tool, `model: "sonnet"`) in this same session, given the area list and file list from the script:
   - **claude-code-qa** (helper 1): for each change to money, quantities, inventory, sales or payouts in those areas, make sure a regression test covers it and add any that are missing.
   - **qa-agent-claude** (helper 2): explore the changed flows on the QA copy (dev sign-in), only the QA copy's URLs. Report what broke with steps to reproduce.
@@ -91,6 +91,8 @@ Recommend **Full** when the script says full (money or stock areas, database cha
 **4. Results.** Fix failures on the feature's branch and merge it into `readymain` again, or list them for the user. New tests go in on a short branch merged into `readymain` like any change. Run `serve.mjs --reset` again afterwards so the copy is clean.
 
 Tell the user what ran, what passed, what was fixed, and anything still failing or not checked, then ask for the push go-ahead (unless the push request was already a clear yes and everything passed). Don't push with a failing check unless the user accepts it. If they chose Skip, push without the check and say that no QA ran.
+
+**5. After every push to `main` (Full, Light or Skip), check the live site.** Run `node qa/live-check.mjs --wait 15` from the pushed checkout. It's read-only (it never signs in, types or saves). It waits for the site to show the newest What's New version, checks the API's `/health` and that signed-out requests get 401 (not a server error), and loads the public pages on a phone and a laptop. If the push has no new What's New entry, it still checks against the newest one. If the Render connector is connected, also read the API's error logs for the 15 minutes after the deploy; if the Netlify connector is, check the site deploy finished. Report the results; a failure here means the live site needs attention now.
 
 ## Working with other agents in parallel
 

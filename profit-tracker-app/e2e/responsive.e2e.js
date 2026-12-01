@@ -44,7 +44,7 @@ const pagesToCheck = only ? PAGES.filter(([path]) => only.has(path)) : PAGES
 
 for (const [path, title] of pagesToCheck) {
   test(`${title} (${path}) fits the screen`, async ({ page }, testInfo) => {
-    const { errors } = await openPage(page, path)
+    const { errors, serverErrors, consoleErrors } = await openPage(page, path)
 
     await testInfo.attach('screen', {
       body: await page.screenshot(),
@@ -53,6 +53,8 @@ for (const [path, title] of pagesToCheck) {
 
     expect(await findSidewaysScroll(page), 'nothing should scroll sideways').toEqual([])
     expect(errors, 'no uncaught errors').toEqual([])
+    expect(serverErrors, 'no API answers of 500 or more').toEqual([])
+    expect(consoleErrors, 'no console errors').toEqual([])
   })
 }
 
