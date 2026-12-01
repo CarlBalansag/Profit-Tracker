@@ -13,6 +13,18 @@ import EmailAttentionModal from './EmailAttentionModal';
 import EmailTrackingModal from './EmailTrackingModal';
 
 
+// "10 Electronics · Amz One · Order #111-0000001-0000001": the order number
+// never breaks at its dashes; the other parts wrap as usual.
+function Headline({ text }) {
+  const parts = String(text).split(' · ');
+  return parts.map((part, i) => (
+    <React.Fragment key={i}>
+      {i > 0 && ' · '}
+      {/^Order #/.test(part) ? <span className="whitespace-nowrap">{part}</span> : part}
+    </React.Fragment>
+  ));
+}
+
 export function GroupIcon({ group, urgency }) {
   const { icon: Icon } = GROUP_BY_ID[group] || GROUP_BY_ID.bookkeeping;
   const tone = URGENCY_BY_ID[urgency] || URGENCY_BY_ID.info;
@@ -86,7 +98,7 @@ export default function TodoItem({ entry, busy, onAct, onEdit, nested = false, a
             <>
               {/* Order number first, then account · items · where it goes (two lines at most). */}
               <p className="break-words text-sm font-medium text-gray-200">
-                {entry.headline}
+                <Headline text={entry.headline} />
                 {entry.amount != null && <span className="ml-2 text-xs font-normal tabular-nums text-gray-400">{money(entry.amount)}</span>}
               </p>
               {entry.detail && <p className="mt-0.5 line-clamp-2 text-xs text-gray-400">{entry.detail}</p>}
@@ -115,7 +127,7 @@ export default function TodoItem({ entry, busy, onAct, onEdit, nested = false, a
               <span className="rounded-full border border-white/10 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-gray-300">{money(entry.amount)}</span>
             )}
           </div>
-          {entry.headline && <p className="mt-0.5 break-words text-xs font-medium text-gray-300">{entry.headline}</p>}
+          {entry.headline && <p className="mt-0.5 break-words text-xs font-medium text-gray-300"><Headline text={entry.headline} /></p>}
           <p className="mt-0.5 break-words text-xs text-gray-400">{entry.detail}</p>
         </div>
       </div>
