@@ -2,6 +2,7 @@ const { updateInventory, updateSale, createSale } = require('../validation/schem
 const { requireOwned, resolveStoreAccountUpdate } = require('./ownership');
 const statusTransitions = require('./statusTransitions');
 const { saleTaxFields } = require('./saleTax');
+const { cashbackAfterEdit } = require('./decimalFinance');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const dateValue = value => value ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00.000Z` : value) : null;
@@ -109,6 +110,9 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
     // Same rule as PUT /api/inventory/:id: no gift card, no gift card cost.
     if (inventoryData.gift_card_amount === 0) inventoryData.gift_card_cost = null;
     if (nextAccountId !== undefined) inventoryData.account_id = nextAccountId;
+    // A saved cashback amount follows a change to what the card was charged.
+    const nextCashback = cashbackAfterEdit(existing, inventoryData, payload.inventory.cashback_earned);
+    if (nextCashback !== undefined) inventoryData.cashback_earned = nextCashback;
     // Same rules as PUT /api/inventory/:id: a first tracking number is only
     // valid while the purchase is still on its way, and it moves the status
     // along unless this save picked a different status itself.

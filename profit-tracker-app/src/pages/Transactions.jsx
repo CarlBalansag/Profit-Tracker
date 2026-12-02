@@ -473,6 +473,18 @@ const Transactions = () => {
         vendor_id: editData.vendorId || null,
         tracking_number: editData.tracking_number || null,
       };
+      // A purchase with a saved cashback rate takes the new card's rate at the
+      // new store, the same default the detail window applies; the server then
+      // moves the saved amount with it. One without a saved rate stays live.
+      const original = transactions.find(t => t.id === editData.rawId);
+      const cardOrStoreChanged = original && (String(original.payment_method_id ?? '') !== String(inventory.payment_method_id ?? '')
+        || String(original.vendor_id ?? '') !== String(inventory.vendor_id ?? ''));
+      if (cardOrStoreChanged && original.cashback_rate !== null && original.cashback_rate !== undefined) {
+        inventory.cashback_rate = effectiveCashbackRate({
+          payment_method: paymentMethods.find(method => String(method.id) === String(inventory.payment_method_id)),
+          vendor: platforms.find(platform => String(platform.id) === String(inventory.vendor_id)),
+        });
+      }
       const body = { inventory, sales: [] };
       if (editData.isSale) {
         const parsedSale = parseFloat(editData.sale);

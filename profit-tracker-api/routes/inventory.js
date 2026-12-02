@@ -454,6 +454,7 @@ async function purchaseCommitPending(inventoryId, before, body) {
 }
 
 // PUT - update an inventory record
+const { cashbackAfterEdit } = require('../services/decimalFinance');
 router.put('/:id', isAuthenticated, validateBody(updateInventory), async (req, res, next) => {
   try {
     const existing = await prisma.inventory.findUnique({
@@ -559,6 +560,9 @@ router.put('/:id', isAuthenticated, validateBody(updateInventory), async (req, r
     if (purchase_date !== undefined)         data.purchase_date = parseLocalDate(purchase_date);
     if (return_by_date !== undefined)        data.return_by_date = return_by_date ? parseLocalDate(return_by_date) : null;
     if (tax_exempt !== undefined)            data.tax_exempt = tax_exempt === true || tax_exempt === 'true';
+    // A saved cashback amount follows a change to what the card was charged.
+    const nextCashback = cashbackAfterEdit(existing, data, cashback_earned);
+    if (nextCashback !== undefined)          data.cashback_earned = nextCashback;
 
     // Quantity fields double as the basis for every sale's stock math, so a
     // concurrent sale changing qty_on_hand between the read above and this

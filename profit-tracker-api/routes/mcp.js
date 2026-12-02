@@ -13,7 +13,7 @@ const prisma = require('../prisma');
 const { decimal } = require('../services/money');
 const { listRefunds, recordRefund, removeRefund, fullRefund } = require('../services/refunds');
 const activityLog = require('../services/activityLog');
-const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, heldSaleQuantity, countsAsPurchase, COUNTING_PURCHASE_WHERE } = require('../services/decimalFinance');
+const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, heldSaleQuantity, countsAsPurchase, COUNTING_PURCHASE_WHERE, cashbackAfterEdit } = require('../services/decimalFinance');
 const { payoutStatus } = require('../services/payoutStatus');
 const { markSalesPaid } = require('../services/markSalesPaid');
 const bookkeeping = require('../services/bookkeeping');
@@ -1214,6 +1214,13 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         }
         if (tax_exempt !== undefined && tax_exempt !== existing.tax_exempt) { data.tax_exempt = tax_exempt; changes.push({ field: 'tax_exempt', oldValue: existing.tax_exempt, newValue: tax_exempt }); }
         if (notes !== undefined && notes !== (existing.notes || '')) { data.notes = notes; changes.push({ field: 'notes', oldValue: existing.notes, newValue: notes }); }
+
+        // A saved cashback amount follows a change to cost or quantity.
+        const nextCashback = cashbackAfterEdit(existing, data);
+        if (nextCashback !== undefined && nextCashback !== toNum(existing.cashback_earned)) {
+          data.cashback_earned = nextCashback;
+          changes.push({ field: 'cashback_earned', oldValue: existing.cashback_earned, newValue: nextCashback });
+        }
 
         if (Object.keys(data).length === 0) return existing;
 
