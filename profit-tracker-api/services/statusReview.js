@@ -5,7 +5,7 @@
 // Activity, so it can be undone. "Leave as is" just hides the item (TodoState).
 const { isAwaitingCancelReview, isRealizedSale } = require('./decimalFinance');
 const statusTransitions = require('./statusTransitions');
-const { cancelPurchase } = require('./cancelPurchase');
+const { cancelPurchase, holdsLiveUnits } = require('./cancelPurchase');
 const activityLog = require('./activityLog');
 
 const requestError = (status, message) => Object.assign(new Error(message), { status });
@@ -60,7 +60,7 @@ const units = (n) => `${n} unit${n === 1 ? '' : 's'}`;
 
 function purchaseItem(inv, kind) {
   const name = inv.product_name || 'Untitled item';
-  const liveSale = (inv.sales || []).some((s) => isRealizedSale(s) && statusTransitions.unitsHeld(s) > 0);
+  const liveSale = (inv.sales || []).some(holdsLiveUnits);
   const text = {
     'review-cancel': ['Cancelled order: were you charged?',
       `${name} · marked Cancelled but never settled. Not charged leaves it out of every total; charged records the refund.${liveSale ? ' Cancel its sale first.' : ''}`],

@@ -6,7 +6,7 @@
 // totals and stock in one transaction, guarded on the values it read, so a
 // concurrent edit or a double-submit can never leave them out of step.
 const prisma = require('../prisma');
-const { decimal, grossBatchCost, isRealizedSale } = require('./decimalFinance');
+const { decimal, grossBatchCost, isRealizedSale, countsAsPurchase } = require('./decimalFinance');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const { unitsHeld } = require('./statusTransitions');
 const activityLog = require('./activityLog');
@@ -50,9 +50,16 @@ async function recordRefund(userId, { inventory_id, sale_id, amount: rawAmount, 
 // The refund write itself, inside the caller's transaction. Logs nothing: the
 // caller writes the Activity entry (a cancel logs the refund and the cancel as
 // one change). Returns { refund, inventory } (inventory as read before).
-async function refundPurchaseInTx(tx, userId, inventoryId, amount, quantity, refundData) {
+// `cancelling`: the charged cancel's own refund, written before the purchase
+// is marked refunded (an old cancel under review doesn't count yet).
+async function refundPurchaseInTx(tx, userId, inventoryId, amount, quantity, refundData, { cancelling = false } = {}) {
   const raw = await tx.inventory.findUnique({ where: { id: inventoryId } });
   if (!raw || raw.user_id !== userId) throw requestError(404, 'Purchase not found or access denied');
+  // A purchase that counts nowhere can't take money back either: the refund
+  // would show as a credit with no charge.
+  if (!cancelling && !countsAsPurchase(raw)) {
+    throw requestError(409, "This purchase was cancelled without a charge, so it takes no refund. Answer its To-Do or undo the cancel first.");
+  }
   const inv = withExactFields(raw, MAPPINGS.inventory);
   if (quantity > inv.qty_on_hand) {
     throw requestError(400, `Only ${inv.qty_on_hand} unit${inv.qty_on_hand === 1 ? ' is' : 's are'} in stock to send back; sold units can't be returned to the store`);

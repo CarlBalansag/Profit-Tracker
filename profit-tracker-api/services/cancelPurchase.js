@@ -5,13 +5,24 @@
 // it counts nowhere) or charged you and gave the money back (the rest of the
 // charge is recorded as one refund dated today, so the card still shows the
 // charge and the credit). Both are one Activity entry that undo reverses.
-const { decimal, grossBatchCost, isRealizedSale } = require('./decimalFinance');
+const { decimal, grossBatchCost } = require('./decimalFinance');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const statusTransitions = require('./statusTransitions');
 const { refundPurchaseInTx } = require('./refunds');
 const activityLog = require('./activityLog');
 
 const requestError = (status, message) => Object.assign(new Error(message), { status });
+
+// A sale that still keeps units of this purchase out of stock and may count:
+// anything not voided, cancelled or returned -- a disputed sale too, since a
+// won dispute counts again (statusTransitions.leaveExceptionPatch).
+const CLOSED = ['CANCELLED', 'RETURNED'];
+function holdsLiveUnits(sale) {
+  if (sale.voided_at) return false;
+  if (CLOSED.includes(String(sale.workflow_status ?? '').toUpperCase())) return false;
+  if (CLOSED.includes(String(sale.status ?? '').toUpperCase())) return false;
+  return statusTransitions.unitsHeld(sale) > 0;
+}
 
 const refundIds = async (tx, inventoryId) =>
   (await tx.refund.findMany({ where: { inventory_id: inventoryId }, select: { id: true } })).map((r) => r.id);
@@ -28,8 +39,10 @@ const refundIds = async (tx, inventoryId) =>
 async function cancelPurchase(tx, userId, record, { charged, now = new Date(), source, voidReason, review = false } = {}) {
   if (record.cancel_kind || (!review && record.cancelled_at)) throw requestError(409, 'This purchase was already cancelled');
   const sales = await tx.sales.findMany({ where: { inventory_id: record.id } });
-  if (sales.some((sale) => isRealizedSale(sale) && statusTransitions.unitsHeld(sale) > 0)) {
-    throw requestError(409, 'Cancel the sale first');
+  if (sales.some(holdsLiveUnits)) throw requestError(409, 'Cancel the sale first');
+  // Money already came back from the store, so the card was charged.
+  if (!charged && decimal(record.refunded_amount || 0).greaterThan(0)) {
+    throw requestError(409, 'The store already refunded part of this order, so you were charged. Pick "I was charged".');
   }
 
   return activityLog.trackChange(tx, userId, {
@@ -47,7 +60,7 @@ async function cancelPurchase(tx, userId, record, { charged, now = new Date(), s
         const quantity = Number(record.qty_on_hand) || 0;
         ({ refund } = await refundPurchaseInTx(tx, userId, record.id, amount, quantity, {
           user_id: userId, amount: amount.toFixed(2), quantity, date: now, note: 'Order cancelled',
-        }));
+        }, { cancelling: true }));
       }
     }
     if (review) {
@@ -65,4 +78,4 @@ async function cancelPurchase(tx, userId, record, { charged, now = new Date(), s
   });
 }
 
-module.exports = { cancelPurchase };
+module.exports = { cancelPurchase, holdsLiveUnits };

@@ -91,6 +91,28 @@ describe('cancel a purchase', () => {
     expect(inv().qty_on_hand).toBe(3);
   });
 
+  // A disputed sale keeps its units out of stock, and a won dispute counts
+  // again, so it holds the purchase like any live sale.
+  it('is refused while a disputed sale still holds units', async () => {
+    Object.assign(harness.db.sales[0], { workflow_status: 'DISPUTED', status: 'DISPUTED' });
+    const res = await cancel({ charged: false });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('Cancel the sale first');
+    expect(inv().qty_on_hand).toBe(3);
+  });
+
+  // The store already gave money back, so it charged you: "not charged" would
+  // leave that refund as a credit with no charge.
+  it('not charged is refused once the store refunded part of it', async () => {
+    noSales();
+    inv().refunded_amount = 20;
+    const res = await cancel({ charged: false });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/already refunded/);
+    expect(inv().cancelled_at).toBeUndefined();
+    expect(inv().qty_on_hand).toBe(3);
+  });
+
   it('is refused the second time', async () => {
     noSales();
     expect((await cancel({ charged: false })).status).toBe(200);
@@ -131,6 +153,14 @@ describe('a cancelled purchase', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('This purchase was cancelled');
     expect(inv().qty_on_hand).toBe(3);
+  });
+
+  it('takes no refund once cancelled as not charged', async () => {
+    noSales();
+    expect((await cancel({ charged: false })).status).toBe(200);
+    const res = await request('POST', '/api/refunds', { inventory_id: ids.inventory, amount: 10, date: '2026-11-20' });
+    expect(res.status).toBe(409);
+    expect(harness.db.refund).toHaveLength(0);
   });
 
   it('cannot have its quantity adjusted back up', async () => {

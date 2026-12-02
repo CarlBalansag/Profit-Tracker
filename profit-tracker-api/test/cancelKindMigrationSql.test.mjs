@@ -28,12 +28,16 @@ beforeEach(async () => {
       status TEXT NOT NULL DEFAULT 'PURCHASED', cancelled_at TIMESTAMP(3));
     CREATE TABLE "Sales" (id TEXT PRIMARY KEY, inventory_id TEXT NOT NULL REFERENCES "Inventory"(id), quantity INTEGER NOT NULL,
       refunded_qty INTEGER NOT NULL DEFAULT 0, restored_qty INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'SOLD', workflow_status TEXT);
+      status TEXT NOT NULL DEFAULT 'SOLD', workflow_status TEXT, voided_at TIMESTAMP(3));
     CREATE TABLE "Refund" (id TEXT PRIMARY KEY, inventory_id TEXT REFERENCES "Inventory"(id), sale_id TEXT);
     INSERT INTO "Inventory" (id, qty_purchased, qty_on_hand, cancelled_at) VALUES
-      ('refunded', 2, 2, now()), ('plain', 3, 3, now()), ('held', 3, 1, now()), ('cancelled-sale', 2, 1, now()), ('live', 4, 4, NULL);
+      ('refunded', 2, 2, now()), ('plain', 3, 3, now()), ('held', 3, 1, now()), ('cancelled-sale', 2, 1, now()), ('live', 4, 4, NULL),
+      ('refunded-held', 3, 1, now()), ('disputed', 2, 1, now()), ('voided', 2, 1, now());
     INSERT INTO "Inventory" (id, qty_purchased, qty_on_hand, status) VALUES ('dropdown', 1, 1, 'CANCELLED');
-    INSERT INTO "Refund" VALUES ('r1', 'refunded', NULL);
+    INSERT INTO "Refund" VALUES ('r1', 'refunded', NULL), ('r2', 'refunded-held', NULL);
+    INSERT INTO "Sales" (id, inventory_id, quantity) VALUES ('s3', 'refunded-held', 2);
+    INSERT INTO "Sales" (id, inventory_id, quantity, status, workflow_status) VALUES ('s4', 'disputed', 1, 'DISPUTED', 'DISPUTED');
+    INSERT INTO "Sales" (id, inventory_id, quantity, voided_at) VALUES ('s5', 'voided', 1, now());
     INSERT INTO "Sales" (id, inventory_id, quantity) VALUES ('s1', 'held', 2);
     INSERT INTO "Sales" (id, inventory_id, quantity, status, workflow_status) VALUES ('s2', 'cancelled-sale', 1, 'CANCELLED', 'CANCELLED');`);
 });
@@ -45,7 +49,12 @@ describe('20261201010000_inventory_cancel_kind', () => {
   it('settles existing cancels and leaves the rest alone', async () => {
     await client.query(migration);
     expect(await rows()).toEqual({
-      refunded: { kind: 'refunded', onHand: 2 },
+      // A cancel leaves no stock, refunded or not.
+      refunded: { kind: 'refunded', onHand: 0 },
+      // A sale still holding units (a dispute can be won) leaves it for review.
+      'refunded-held': { kind: null, onHand: 1 },
+      disputed: { kind: null, onHand: 1 },
+      voided: { kind: 'not_charged', onHand: 0 },
       plain: { kind: 'not_charged', onHand: 0 },
       held: { kind: null, onHand: 1 },
       'cancelled-sale': { kind: 'not_charged', onHand: 0 },
