@@ -58,6 +58,33 @@ describe('buildWorkflowPipelines', () => {
     expect(paid.items.map((i) => i.since)).toEqual(['2026-11-28T12:00:00Z', '2026-11-26']);
   });
 
+  it('totals the money on its way: waiting for payment, late payouts, owed and inbound', () => {
+    const now = new Date('2026-12-02T12:00:00Z');
+    const { all, cashout } = buildWorkflowPipelines([
+      // Waiting 10 days: late. Payout is price less fees.
+      sale({ workflow_status: 'WAITING_FOR_PAYMENT', unit_price: 200, commission_fee: 20, workflow_status_changed_at: '2026-11-22T12:00:00Z' }),
+      // Waiting 3 days: not late.
+      sale({ workflow_status: 'WAITING_FOR_PAYMENT', quantity: 2, unit_price: 50, workflow_status_changed_at: '2026-11-29T12:00:00Z' }),
+      // Not shipped yet: owed, not waiting for payment.
+      sale({ workflow_status: 'AWAITING_SHIPMENT', unit_price: 75, platform: ebay }),
+      // Paid: none of these.
+      sale({ workflow_status: 'PAID', paid_at: '2026-11-30T12:00:00Z' }),
+    ], [
+      { id: 'inv-a', product_name: 'On the way', qty_on_hand: 2, qty_purchased: 2, unit_purchase_cost: 150, receiving_status: 'INBOUND' },
+      { id: 'inv-b', product_name: 'Here', qty_on_hand: 1, qty_purchased: 1, unit_purchase_cost: 40, receiving_status: 'ON_HAND' },
+    ], null, { now });
+    expect(all.totals).toEqual({
+      waitingForPayment: { value: 280, units: 3 },
+      latePayouts: { value: 180, units: 1 },
+      owedToYou: { value: 355, units: 4 },
+      inbound: { value: 300, units: 2 },
+    });
+    // A Cash-out view leaves out the marketplace sale. Inbound is stock on its
+    // way to you, whatever it will be sold through.
+    expect(cashout.totals.owedToYou).toEqual({ value: 280, units: 3 });
+    expect(cashout.totals.inbound).toEqual({ value: 300, units: 2 });
+  });
+
   it('keeps Cash-out and Marketplace sales apart by the platform sold to, like the dashboard filter', () => {
     const { cashout, marketplace } = buildWorkflowPipelines([
       sale({ workflow_status: 'AWAITING_SHIPMENT' }),
@@ -190,5 +217,14 @@ describe('GET /api/analytics/dashboard workflowPipelines', () => {
     expect(units(body.workflowPipelines.all)).toBeGreaterThan(2);
     const filtered = await (await fetch(`${baseUrl}/api/analytics/dashboard?mode=Marketplace&date=All%20Time`)).json();
     expect(units(filtered.workflowPipelines.all)).toBe(2);
+  });
+
+  it('sends the money on its way with the stats, inbound stock in every mode', async () => {
+    const keys = ['waitingForPayment', 'latePayouts', 'owedToYou', 'inbound'];
+    const all = await (await fetch(`${baseUrl}/api/analytics/dashboard?mode=All&date=All%20Time`)).json();
+    const cashout = await (await fetch(`${baseUrl}/api/analytics/dashboard?mode=Cashout&date=All%20Time`)).json();
+    for (const key of keys) expect(all.stats[key]).toEqual({ value: expect.any(Number), units: expect.any(Number) });
+    expect(cashout.stats.owedToYou).toEqual({ value: 0, units: 0 });
+    expect(cashout.stats.inbound).toEqual(all.stats.inbound);
   });
 });

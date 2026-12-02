@@ -32,6 +32,7 @@ const data = {
 };
 
 let uiStyle = 'premium';
+let settings = DEFAULT_DASHBOARD_SETTINGS;
 let placeholder = false;
 
 vi.mock('../hooks/useApi', () => ({
@@ -48,7 +49,7 @@ vi.mock('../hooks/useApi', () => ({
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', username: 'Test' } }) }));
 vi.mock('../hooks/useUiPreferences', () => ({ useUiPreferences: () => ({ preferences: { style: uiStyle } }) }));
 vi.mock('../hooks/useDashboardSettings', () => ({
-  useDashboardSettings: () => ({ settings: DEFAULT_DASHBOARD_SETTINGS, saveSettings: vi.fn() }),
+  useDashboardSettings: () => ({ settings, saveSettings: vi.fn() }),
 }));
 vi.mock('../components/Dashboard/ProfitCostTrendChart', () => ({ default: ({ markType }) => <div data-testid="trend-chart">{markType}</div> }));
 const navigateSpy = vi.fn();
@@ -63,6 +64,7 @@ const mount = (style) => {
 afterEach(() => {
   cleanup();
   placeholder = false;
+  settings = DEFAULT_DASHBOARD_SETTINGS;
   localStorage.clear();
 });
 
@@ -239,5 +241,57 @@ describe('Dashboard empty period', () => {
     } finally {
       data.recentTransactions = saved;
     }
+  });
+});
+
+describe('Dashboard settings', () => {
+  const withSettings = (changes) => { settings = { ...DEFAULT_DASHBOARD_SETTINGS, ...changes }; };
+
+  it('lists only unpaid sales, as many as set, from the whole period', () => {
+    withSettings({ recentSales: { rows: 5, show: 'unpaid' } });
+    data.cashFlowTransactions = [
+      ...data.recentTransactions,
+      { id: 'sale-4', product: 'Paid Thing', cost: 1, revenue: 2, profit: 1, status: 'PAID', buyer: 'Unknown', date: '2026-11-01', quantity: 1 },
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `sale-x${i}`, product: `Extra ${i}`, cost: 1, revenue: 2, profit: 1, status: 'WAITING_FOR_PAYMENT', buyer: 'Unknown', date: '2026-10-01', quantity: 1 })),
+    ];
+    try {
+      mount('premium');
+      expect(screen.getByText(/not paid yet/)).toBeInTheDocument();
+      expect(screen.queryByText('Paid Thing')).not.toBeInTheDocument();
+      expect(screen.getByText('Extra 1')).toBeInTheDocument();
+      expect(screen.queryByText('Extra 2')).not.toBeInTheDocument(); // 5 rows
+    } finally {
+      delete data.cashFlowTransactions;
+    }
+  });
+
+  it('hides the pipeline steps turned off in settings', () => {
+    withSettings({ pipeline: { hiddenSteps: ['PAID'], emptySteps: 'all' } });
+    mount('premium');
+    expect(screen.getByRole('button', { name: /On Hand/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Completed/ })).not.toBeInTheDocument();
+  });
+
+  it('shows a money-on-its-way card and opens Statuses from it', () => {
+    withSettings({ statCards: [{ id: 'waitingForPayment', visible: true, order: 0 }] });
+    data.stats.waitingForPayment = { value: 4321.5, units: 3 };
+    try {
+      mount('premium');
+      expect(screen.getByText('$4,321.50')).toBeInTheDocument();
+      expect(screen.getByText('3 units delivered, not paid')).toBeInTheDocument();
+      navigateSpy.mockClear();
+      fireEvent.click(screen.getByText('Waiting for Payment'));
+      expect(navigateSpy).toHaveBeenCalledWith('/statuses');
+    } finally {
+      delete data.stats.waitingForPayment;
+    }
+  });
+
+  it('remembers Bar after a reload', () => {
+    const first = mount('premium');
+    fireEvent.click(screen.getByRole('button', { name: 'Bar' }));
+    first.unmount();
+    mount('premium');
+    expect(screen.queryByTestId('trend-chart')).not.toBeInTheDocument();
   });
 });

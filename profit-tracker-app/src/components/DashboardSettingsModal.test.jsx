@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_DASHBOARD_SETTINGS } from '../data/dashboardRegistry';
 import DashboardSettingsModal from './DashboardSettingsModal';
@@ -33,14 +33,50 @@ describe('DashboardSettingsModal quick-info explanations', () => {
     expect(screen.getByText(/not an average of each sale/i)).toBeInTheDocument();
   });
 
-  it('explains current pipeline statuses without offering retired options', () => {
+  it('explains the Waiting for Payment card', () => {
     renderSettings();
 
     fireEvent.click(screen.getByTitle('About Waiting for Payment'));
 
-    expect(screen.getByText(/payment or payout has not arrived yet/i)).toBeInTheDocument();
-    expect(screen.queryByText('Completed')).not.toBeInTheDocument();
-    expect(screen.queryByText('Shipped In')).not.toBeInTheDocument();
-    expect(screen.queryByText('Shipped Out')).not.toBeInTheDocument();
+    expect(screen.getByText(/payment has not arrived yet, at their expected payout/i)).toBeInTheDocument();
+  });
+});
+
+describe('DashboardSettingsModal options', () => {
+  const save = () => {
+    const onSave = vi.fn();
+    render(<DashboardSettingsModal settings={DEFAULT_DASHBOARD_SETTINGS} onClose={vi.fn()} onSave={onSave} />);
+    return () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+      return onSave.mock.calls[0][0];
+    };
+  };
+
+  it('lists the current pipeline steps, not the retired ones, and saves a hidden step', () => {
+    const saved = save();
+    const steps = screen.getByRole('group', { name: 'Pipeline steps' });
+    expect(within(steps).getByRole('button', { name: /Completed/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(steps).queryByRole('button', { name: /Shipped Out|Listed|Cancelled/ })).not.toBeInTheDocument();
+
+    fireEvent.click(within(steps).getByRole('button', { name: /Completed/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Always show' }));
+
+    expect(saved().pipeline).toEqual({ hiddenSteps: ['PAID'], emptySteps: 'never' });
+  });
+
+  it('saves the Recent Sales rows and which sales to show', () => {
+    const saved = save();
+    fireEvent.click(within(screen.getByRole('group', { name: 'Rows' })).getByRole('button', { name: '20' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Only unpaid' }));
+
+    expect(saved().recentSales).toEqual({ rows: 20, show: 'unpaid' });
+  });
+
+  it('hides the To-Do card, and has no placeholder areas', () => {
+    const saved = save();
+    expect(screen.queryByText('Future Dashboard Areas')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide To-Do' }));
+
+    expect(saved().dashboardSections.find(s => s.id === 'todo').visible).toBe(false);
   });
 });

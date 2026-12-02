@@ -807,8 +807,24 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       })),
     };
 
+    // In-progress sales whenever they sold; Completed only when paid in the range.
+    const workflowPipelines = buildWorkflowPipelines(
+      rawPipelineSales ? rawPipelineSales.map(exactSale) : sales,
+      mode === 'All' ? allInventories : [],
+      userId,
+      { completedFrom: dateFrom, completedTo: dateTo },
+    );
+    const pipelineView = mode === 'Cashout' ? 'cashout' : mode === 'Marketplace' ? 'marketplace' : 'all';
+    // The money on its way, for the summary cards: this mode's unpaid sales,
+    // and stock on its way to you whatever the mode (like Inventory Value).
+    const moneyOnTheWay = {
+      ...workflowPipelines[pipelineView].totals,
+      inbound: buildWorkflowPipelines([], allInventories).all.totals.inbound,
+    };
+
     res.json({
       stats: {
+        ...moneyOnTheWay,
         totalCost: money(totalCost),
         soldCost: money(soldCost),
         totalRevenue: money(totalRevenue),
@@ -848,13 +864,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       // each step, from the same mode/date-filtered sales as pipelineCounts.
       // The "all" view also counts unsold stock, as the classic pipeline does
       // in All mode; Cashout/Marketplace stock isn't tied to either yet.
-      // In-progress sales whenever they sold; Completed only when paid in the range.
-      workflowPipelines: buildWorkflowPipelines(
-        rawPipelineSales ? rawPipelineSales.map(exactSale) : sales,
-        mode === 'All' ? allInventories : [],
-        userId,
-        { completedFrom: dateFrom, completedTo: dateTo },
-      ),
+      workflowPipelines,
       trend,
       trendMeta,
       recentTransactions: cashFlowTransactions.slice(0, 10),

@@ -6,7 +6,7 @@
 // Sold units are worth what the buyer pays for them. The "all" view also starts
 // with the unsold stock (Pre-order, Purchased, Inbound, On Hand), worth what it
 // cost, since that stock isn't tied to Cash-out or Marketplace yet.
-const { decimal, keptSaleQuantity, allocatedCost } = require('./decimalFinance');
+const { decimal, keptSaleQuantity, allocatedCost, expectedPayout } = require('./decimalFinance');
 const { accountTag } = require('./storeAccounts');
 const {
   SALE_STATUSES_BY_WORKFLOW,
@@ -22,6 +22,11 @@ const ITEMS_PER_STAGE = 100;
 
 // The end of the line: paid. The only step the date range filters.
 const DONE_STAGE = 'PAID';
+
+// A payout this many days in Waiting for Payment is late (the Dashboard's
+// amber flag uses the same number).
+const LATE_PAYOUT_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // When a sale finished: paid, else when it was moved to Paid, else when it sold.
 const completedAt = (sale) => sale.paid_at || sale.workflow_status_changed_at || sale.sale_date || null;
@@ -51,6 +56,10 @@ const VIEWS = {
     optional: ['AWAITING_HANDOFF', 'HANDED_OVER', 'DELIVERED_TO_AUTHENTICATOR', 'AUTHENTICATING'],
   },
 };
+
+// Every sale step on the way to being paid (cancelled, returned and disputed
+// are not on the path).
+const SALE_STEPS = new Set([...VIEWS.all.stages, ...VIEWS.cashout.stages]);
 
 const money = (d) => d.toDecimalPlaces(2).toNumber();
 
@@ -134,6 +143,32 @@ const inRange = (value, from, to) => {
   return (!from || t >= new Date(from).getTime()) && (!to || t < new Date(to).getTime());
 };
 
+// The money on its way, for the Dashboard's summary cards. Sales count at their
+// expected payout (price less fees), since that is what arrives; Inbound is
+// stock on its way to you, at cost.
+function moneyTotals(sales, stockEntries, now) {
+  const blank = () => ({ value: decimal(0), units: 0 });
+  const totals = { waitingForPayment: blank(), latePayouts: blank(), owedToYou: blank(), inbound: blank() };
+  const add = (key, value, units) => {
+    totals[key].value = totals[key].value.plus(value);
+    totals[key].units += units;
+  };
+  const lateBefore = now.getTime() - LATE_PAYOUT_DAYS * DAY_MS;
+  for (const sale of sales) {
+    const stage = saleStageOf(sale);
+    const units = keptSaleQuantity(sale);
+    if (units <= 0 || stage === DONE_STAGE || !SALE_STEPS.has(stage)) continue;
+    const payout = expectedPayout(sale);
+    add('owedToYou', payout, units);
+    if (stage !== 'WAITING_FOR_PAYMENT') continue;
+    add('waitingForPayment', payout, units);
+    const since = sale.workflow_status_changed_at || sale.sale_date;
+    if (since && new Date(since).getTime() <= lateBefore) add('latePayouts', payout, units);
+  }
+  for (const entry of stockEntries) if (entry.stage === 'INBOUND') add('inbound', entry.value, entry.quantity);
+  return Object.fromEntries(Object.entries(totals).map(([key, t]) => [key, { value: money(t.value), units: t.units }]));
+}
+
 /**
  * @param sales the dashboard's sales in this mode. Sales still in progress
  *   show whenever they sold; a Completed sale shows only when it finished
@@ -142,7 +177,7 @@ const inRange = (value, from, to) => {
  *   the dashboard is filtered to Cashout or Marketplace, since stock belongs to
  *   neither yet
  */
-function buildWorkflowPipelines(sales = [], stock = [], userId = null, { completedFrom = null, completedTo = null } = {}) {
+function buildWorkflowPipelines(sales = [], stock = [], userId = null, { completedFrom = null, completedTo = null, now = new Date() } = {}) {
   const saleEntries = sales
     .filter((sale) => saleStageOf(sale) !== DONE_STAGE || inRange(completedAt(sale), completedFrom, completedTo))
     .map((sale) => ({ kind: kindOf(sale), entry: saleEntry(sale, userId) })).filter((s) => s.entry);
@@ -181,7 +216,8 @@ function buildWorkflowPipelines(sales = [], stock = [], userId = null, { complet
           items,
         };
       });
-    result[key] = { stages };
+    const viewSales = sales.filter((sale) => view.sales.includes(kindOf(sale)));
+    result[key] = { stages, totals: moneyTotals(viewSales, stockEntries, now) };
   }
   return result;
 }

@@ -89,6 +89,7 @@ function readSavedFilters() {
       date,
       range,
       mode: MODE_FILTERS.includes(saved.mode) ? saved.mode : null,
+      chart: saved.chart === 'bar' ? 'bar' : 'line',
     };
   } catch { return {}; }
 }
@@ -193,7 +194,6 @@ const Dashboard = () => {
   const [rangePickerOpen, setRangePickerOpen] = useState(false);
   const customBtnRef = useRef(null);
   const glassCustomBtnRef = useRef(null);
-  useEffect(() => { writeSavedFilters({ date: dateFilter, mode: modeFilter, range: customRange }); }, [dateFilter, modeFilter, customRange]);
   const isCustom = dateFilter === 'Custom' && Boolean(customRange);
   const periodLabel = isCustom ? rangeLabel(customRange) : dateFilter;
   // What Transactions needs to show the same days when a card is tapped.
@@ -206,7 +206,9 @@ const Dashboard = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [trendMode, setTrendMode] = useState('period'); // 'period' | 'cumulative'
-  const [chartView, setChartView] = useState('line'); // 'line' | 'bar'
+  // Line or Bar, remembered with the filters.
+  const [chartView, setChartView] = useState(savedFilters.chart || 'line'); // 'line' | 'bar'
+  useEffect(() => { writeSavedFilters({ date: dateFilter, mode: modeFilter, range: customRange, chart: chartView }); }, [dateFilter, modeFilter, customRange, chartView]);
   // The Status Pipeline follows the dashboard filter: All shows every step,
   // Cashout/Marketplace (which only have sales of that kind) their workflow.
   const pipelineView = modeFilter === 'Cashout' ? 'cashout' : modeFilter === 'Marketplace' ? 'marketplace' : 'all';
@@ -222,6 +224,13 @@ const Dashboard = () => {
   useEffect(() => { if (data) setLastUpdated(new Date()); }, [data]);
 
   const recent = data?.recentTransactions || [];
+  // Recent Sales as set in Dashboard settings: how many rows, and all sales or
+  // only the ones not paid yet. The period's sales are newest first.
+  const recentSalesPrefs = settings.recentSales || DEFAULT_DASHBOARD_SETTINGS.recentSales;
+  const onlyUnpaid = recentSalesPrefs.show === 'unpaid';
+  const listedSales = (data?.cashFlowTransactions || recent)
+    .filter((txn) => !onlyUnpaid || !TONE_BY_STATUS.done.includes(txn.status))
+    .slice(0, recentSalesPrefs.rows);
   const stats = normalizeDashboardStats(data?.stats, recent);
   const pipeline = data?.pipelineCounts || {};
   const workflowPipelines = data?.workflowPipelines || {};
@@ -255,7 +264,7 @@ const Dashboard = () => {
     .sort((a, b) => a.order - b.order);
   const showRecentSales = visibleRecentSalesColumns.length > 0;
   // Buyer is dropped while none of the listed sales has one.
-  const salesColumns = visibleRecentSalesColumns.filter(c => c.id !== 'buyer' || recent.some(t => t.buyer && t.buyer !== 'Unknown'));
+  const salesColumns = visibleRecentSalesColumns.filter(c => c.id !== 'buyer' || listedSales.some(t => t.buyer && t.buyer !== 'Unknown'));
   // A sale opens in the transaction detail window right here; without the
   // purchase id (an older cached answer) it opens on Transactions instead.
   const openTransaction = useOpenTransaction();
@@ -277,7 +286,12 @@ const Dashboard = () => {
   const dashboardMiddleGridClass = isGlass
     ? (hasRightColumn ? 'lg:grid-cols-3' : 'lg:grid-cols-1')
     : (hasRightColumn ? 'lg:grid-cols-[minmax(0,1fr)_300px]' : 'lg:grid-cols-1');
-  const showPipeline = dashboardSections.some(s => s.id === 'pipeline') && visiblePipelineCards.length > 0;
+  // Glass draws its radar from the old status cards; everywhere else the
+  // pipeline has its own step settings.
+  const showPipeline = dashboardSections.some(s => s.id === 'pipeline') && (!isGlass || visiblePipelineCards.length > 0);
+  const showTodo = dashboardSections.some(s => s.id === 'todo');
+  const pipelinePrefs = settings.pipeline || DEFAULT_DASHBOARD_SETTINGS.pipeline;
+  const pipelineHideEmpty = pipelinePrefs.emptySteps === 'always' || (pipelinePrefs.emptySteps === 'all' && pipelineView === 'all');
   const showStatCards = dashboardSections.some(s => s.id === 'statCards') && visibleStatCards.length > 0;
   const glassMetricPanelCount = Math.max(1, Math.min(4, settings.glass?.metricPanelCount || 1));
   const glassLayoutOrder = normalizeGlassLayoutOrder(settings.glass || {}, glassMetricPanelCount);
@@ -332,7 +346,7 @@ const Dashboard = () => {
                 breakdown={def.getBreakdown?.(stats)}
                 description={def.description}
                 uiStyle={preferences.style}
-                onClick={() => navigate('/transactions', { state: { ...dateNavState, cardScope: modeFilter !== 'All' && base.channel ? 'sold' : def.scope, platformMode: modeFilter !== 'All' ? modeFilter : undefined } })}
+                onClick={() => def.to ? navigate(def.to) : navigate('/transactions', { state: { ...dateNavState, cardScope: modeFilter !== 'All' && base.channel ? 'sold' : def.scope, platformMode: modeFilter !== 'All' ? modeFilter : undefined } })}
               />
             );
           })}
@@ -343,7 +357,7 @@ const Dashboard = () => {
     }
 
     if (sectionId === 'pipeline') {
-      if (!showPipeline || visiblePipelineCards.length === 0) return null;
+      if (!showPipeline) return null;
       return (
         <div key="pipeline" data-tutorial-id="dashboard-pipeline" className={isGlass
           ? "rounded-[20px] border border-white/[0.06] bg-[#181a1c]/72 p-4 shadow-[0_10px_30px_rgba(0,0,0,0.22)] animate-in fade-in duration-300 fill-mode-both"
@@ -367,15 +381,16 @@ const Dashboard = () => {
             pipeline={workflowPipelines[pipelineView]}
             pending={refreshing}
             onNavigate={navigate}
-            // Every view shows only the steps with something in them; the
-            // pipeline says how many empty ones it left out.
-            hideEmpty={pipelineView === 'all'}
+            // Empty steps and hidden steps as set in Dashboard settings.
+            hideEmpty={pipelineHideEmpty}
+            hiddenSteps={pipelinePrefs.hiddenSteps}
           />
         </div>
       );
     }
 
     if (sectionId === 'goals') return null; // rendered inside trendChart right column
+    if (sectionId === 'todo') return null; // placed with the pipeline, below
 
     if (sectionId === 'trendChart') {
       return (
@@ -517,8 +532,13 @@ const Dashboard = () => {
           ? "rounded-[20px] p-5 bg-[#181a1c]/72 border border-white/[0.06] shadow-[0_10px_30px_rgba(0,0,0,0.22)] pb-10 animate-in fade-in duration-300 fill-mode-both"
           : "rounded-[24px] p-6 bg-[var(--dp-card-bg)] dp-elevated pb-8 animate-in fade-in duration-300 fill-mode-both"
         }>
-          <h2 className={isGlass ? "mb-4 text-[11px] font-medium uppercase tracking-[0.22em] text-white/25" : "text-[13px] font-semibold uppercase tracking-[0.08em] text-[var(--dp-text-primary)] mb-4"}>Recent Sales</h2>
-          {recent.length === 0 ? (
+          <h2 className={isGlass ? "mb-4 text-[11px] font-medium uppercase tracking-[0.22em] text-white/25" : "text-[13px] font-semibold uppercase tracking-[0.08em] text-[var(--dp-text-primary)] mb-4"}>
+            Recent Sales
+            {onlyUnpaid && !isGlass && <span className="normal-case tracking-normal font-normal text-[var(--dp-text-secondary)]"> · not paid yet</span>}
+          </h2>
+          {onlyUnpaid && recent.length > 0 && listedSales.length === 0 ? (
+            <p className="py-6 text-center text-sm text-[var(--dp-text-secondary)]">Every sale in this period is paid.</p>
+          ) : listedSales.length === 0 ? (
             <div className="flex flex-col items-center gap-3 py-6 text-center">
               <p className={isGlass ? "text-white/20 text-sm" : "text-[var(--dp-text-secondary)] text-sm"}>
                 {dateFilter === 'All Time' ? 'No sales recorded yet.' : dateFilter === 'YTD' ? 'No sales so far this year.' : isCustom ? `No sales ${customRange.from === customRange.to ? 'on' : 'from'} ${periodLabel}.` : `No sales in the last ${dateFilter.toLowerCase()}.`}
@@ -539,7 +559,7 @@ const Dashboard = () => {
                 Each sale opens its details window. */}
             {isPhone ? (
             <ul className={isGlass ? "divide-y divide-white/5" : "divide-y divide-[color:var(--dp-border)]"}>
-              {recent.map((txn, i) => (
+              {listedSales.map((txn, i) => (
                 <li key={txn.id || i}>
                   <button
                     type="button"
@@ -583,7 +603,7 @@ const Dashboard = () => {
                   </tr>
                 </thead>
                 <tbody className={isGlass ? "text-sm divide-y divide-white/5" : "text-sm divide-y divide-[color:var(--dp-border)]"}>
-                  {recent.map((txn, i) => (
+                  {listedSales.map((txn, i) => (
                     <tr key={txn.id || i} onClick={() => openSale(txn)} className={isGlass ? "cursor-pointer hover:bg-white/[0.02] transition-colors" : "cursor-pointer hover:bg-[var(--dp-hover-bg)] transition-[background] duration-150"}>
                       {salesColumns.map(column => {
                         if (column.id === 'product') {
@@ -1222,11 +1242,11 @@ const Dashboard = () => {
 
       {/* "Needs attention": first on a phone; on wider screens right under
           the Status Pipeline, or at the top when the pipeline is hidden. */}
-      {(isPhone || !showPipeline) && <TodoSummary />}
+      {showTodo && (isPhone || !showPipeline) && <TodoSummary />}
       {dashboardSections.map(section => (
         <React.Fragment key={section.id}>
           {renderDashboardSection(section.id)}
-          {section.id === 'pipeline' && showPipeline && !isPhone && <TodoSummary />}
+          {section.id === 'pipeline' && showPipeline && showTodo && !isPhone && <TodoSummary />}
         </React.Fragment>
       ))}
 
@@ -1240,7 +1260,9 @@ const Dashboard = () => {
           onClose={() => setSettingsOpen(false)}
           onSave={(newSettings) => {
             saveSettings(newSettings);
-            setDateFilter(newSettings.defaultDateFilter);
+            // Only a new default moves the filter; saving other changes keeps
+            // the range you're looking at.
+            if (newSettings.defaultDateFilter !== settings.defaultDateFilter) setDateFilter(newSettings.defaultDateFilter);
             setSettingsOpen(false);
           }}
         />
