@@ -12,6 +12,17 @@ export const isExcludedFromFinancials = status => EXCLUDED_FROM_FINANCIALS.inclu
 // the new status-workflow actions write workflow_status, the legacy status
 // dropdown still writes `status`, and a sale excluded by either must not count.
 export const isRealizedSale = sale => !isExcludedFromFinancials(sale.workflow_status) && !isExcludedFromFinancials(sale.status);
+// Whether a purchase counts toward money totals and stock. Mirrors
+// countsAsPurchase in profit-tracker-api/services/decimalFinance.js (pinned by
+// test/cancelledPurchaseRule.test.mjs): a cancel you weren't charged for never
+// counts, a charged-and-refunded cancel counts (its refund nets it), and old
+// cancels with no cancel_kind don't count until reviewed.
+const isCancelledLabel = value => String(value || '').toUpperCase() === 'CANCELLED';
+export const countsAsPurchase = (inv = {}) => {
+  if (inv.cancel_kind === 'refunded') return true;
+  if (inv.cancel_kind === 'not_charged') return false;
+  return !(inv.cancelled_at || isCancelledLabel(inv.status) || isCancelledLabel(inv.receiving_status));
+};
 // What the purchase cost before any refund -- the amount on the receipt and
 // the amount the card was originally charged.
 export function grossBatchCost(inventory = {}) {
