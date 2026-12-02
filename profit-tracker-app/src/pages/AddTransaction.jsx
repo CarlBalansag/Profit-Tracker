@@ -289,6 +289,10 @@ const DRAFT_KEY = 'add_transaction_draft';
   // Several items: the saved purchases still waiting for the receipt (a retry
   // attaches it without saving the items again).
   const [pendingReceiptIds, setPendingReceiptIds] = useState(null);
+  // A purchase is saved but its receipt didn't attach: the form is locked to
+  // it (Retry or Skip) so the next purchase can't be swallowed by the retry.
+  const receiptPending = Boolean(pendingReceiptInventoryId || pendingReceiptIds);
+  const retryFileRef = useRef(null);
   const [addingBuyer, setAddingBuyer] = useState(false);
   const [newBuyerName, setNewBuyerName] = useState('');
   const [savingBuyer, setSavingBuyer] = useState(false);
@@ -384,12 +388,14 @@ const DRAFT_KEY = 'add_transaction_draft';
   // Auto-save draft to localStorage on every change, except while the form
   // holds only an email's prefill (no item, nothing typed): reopening the form
   // later would bring that order back unmarked and link the next purchase to it.
+  // Nor while a saved purchase waits for its receipt: it is saved already.
   useEffect(() => {
+    if (receiptPending) return;
     if (emailPrefill && !String(formData.product_name || '').trim() && !userEditedRef.current) return;
     try {
       localStorage.setItem(DRAFT_KEY, JSON.stringify({ data: formData, ts: Date.now() }));
     } catch { /* ignore */ }
-  }, [formData, emailPrefill]);
+  }, [formData, emailPrefill, receiptPending]);
 
   const handleChange = (e) => {
     userEditedRef.current = true;
@@ -571,6 +577,7 @@ const DRAFT_KEY = 'add_transaction_draft';
         return await saveInventoryBatchWithReceipt({ apiFetch, items, pendingIds: pendingReceiptIds, receipt: attachedFiles[0] || null, requestId: requestIdRef.current });
       } catch (err) {
         if (err.transactionSaved) {
+          purchaseSavedWithoutReceipt();
           setPendingReceiptIds(err.pendingIds);
           throw new Error(`The items were saved, but the receipt was not attached to all of them. ${err.message}`);
         }
@@ -598,8 +605,33 @@ const DRAFT_KEY = 'add_transaction_draft';
     }, (err) => failSave(err, toastId));
   };
 
-  const handleSubmit = async (e) => {
+  // The purchase is saved even though its receipt isn't: drop the draft (a
+  // reload must not bring it back to save twice) and start a new request.
+  const purchaseSavedWithoutReceipt = () => {
+    localStorage.removeItem(DRAFT_KEY);
+    requestIdRef.current = newRequestId();
+  };
+
+  const handleSubmit = (e) => {
     e.preventDefault();
+    // Locked to the saved purchase: only Retry receipt or Skip receipt.
+    if (receiptPending) return;
+    return runSave();
+  };
+
+  // Attach the receipt to the purchase already saved (nothing is saved again).
+  const retryReceipt = () => runSave();
+
+  // Keep the purchase without its receipt and go on to the next one.
+  const skipReceipt = () => {
+    setPendingReceiptInventoryId(null);
+    setPendingReceiptIds(null);
+    invalidate.all();
+    toast.success('Saved without the receipt. You can add it later from Receipts.');
+    logAnother();
+  };
+
+  const runSave = async () => {
     // A second tap while the first save runs does nothing.
     if (submittingRef.current) return;
     submittingRef.current = true;
@@ -632,6 +664,7 @@ const DRAFT_KEY = 'add_transaction_draft';
         });
       } catch (err) {
         if (err.transactionSaved) {
+          purchaseSavedWithoutReceipt();
           setPendingReceiptInventoryId(err.inventoryId);
           throw new Error(`Transaction was saved, but the receipt was not attached. ${err.message}`);
         }
@@ -876,7 +909,7 @@ const DRAFT_KEY = 'add_transaction_draft';
         <p className="text-gray-400 text-sm mt-1">Log what you bought. The net cost and cashback update as you type.</p>
       </div>
 
-      {draftRestored && (
+      {draftRestored && !receiptPending && (
         <div className="pt-reveal mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 text-sm">
           <span className="text-gray-300 min-w-0 flex-1">Picked up where you left off with <span className="font-medium text-white break-words">{formData.product_name}</span>.</span>
           <span className="flex gap-2">
@@ -893,7 +926,28 @@ const DRAFT_KEY = 'add_transaction_draft';
         />
       )}
 
+      {receiptPending && (
+        <div role="region" aria-label="Receipt not attached" className="pt-reveal mb-5 space-y-3 rounded-xl border border-amber-500/20 bg-amber-500/5 px-4 py-3 text-sm">
+          <p className="text-amber-300 break-words">
+            {pendingReceiptIds ? 'The items are saved' : <><span className="font-medium">{formData.product_name || 'The purchase'}</span> is saved</>}, but the receipt didn&apos;t attach. Try it again, or skip it and add it later from Receipts.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => retryFileRef.current?.click()} disabled={submitting} className="page-btn page-btn-secondary page-btn-sm pt-press min-w-0 max-w-full">
+              <Paperclip className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+              <span className="truncate">{attachedFiles[0]?.name || 'Choose receipt'}</span>
+            </button>
+            <input ref={retryFileRef} type="file" accept={RECEIPT_ACCEPT} onChange={handleFileChange} className="hidden" aria-label="Receipt file" />
+            <span className="ml-auto flex flex-wrap gap-2">
+              <button type="button" onClick={skipReceipt} disabled={submitting} className="page-btn page-btn-secondary page-btn-sm pt-press">Skip receipt</button>
+              <button type="button" onClick={retryReceipt} disabled={submitting || attachedFiles.length === 0} className="page-btn page-btn-primary page-btn-sm pt-press">Retry receipt</button>
+            </span>
+          </div>
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} onInvalidCapture={focusFirstInvalid} data-show-extra={showExtra}>
+        {/* Read-only while a saved purchase waits for its receipt. */}
+        <fieldset disabled={receiptPending} className="contents">
         <div className={`grid grid-cols-1 gap-6 ${showSuggestionPanel ? 'lg:grid-cols-5' : 'lg:grid-cols-3'}`}>
 
           {/* ── Recent Transaction Suggestion Panel ──────────────── */}
@@ -1292,11 +1346,6 @@ const DRAFT_KEY = 'add_transaction_draft';
                 <p className="pt-field-hint">
                   JPEG, PNG, WebP, GIF, or PDF up to {MAX_RECEIPT_BYTES / (1024 * 1024)} MB. One receipt is stored per transaction.
                 </p>
-                {pendingReceiptInventoryId && (
-                  <p className="pt-field-hint text-amber-400">
-                    Transaction saved. Select a receipt and submit again to finish the attachment.
-                  </p>
-                )}
               </div>
             </div>
 
@@ -1782,7 +1831,7 @@ const DRAFT_KEY = 'add_transaction_draft';
                 </div>
               )}
 
-              {!isPhone && (
+              {!isPhone && !receiptPending && (
                 <button type="submit" disabled={submitting} className="page-btn page-btn-primary pt-press w-full" style={{ height: 44 }}>
                   <Plus className="w-4 h-4" aria-hidden="true" />
                   {saveLabel}
@@ -1793,7 +1842,7 @@ const DRAFT_KEY = 'add_transaction_draft';
         </div>
 
         {/* Phones: Save stays reachable instead of sitting at the end of the page */}
-        {isPhone && (
+        {isPhone && !receiptPending && (
           <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 mt-4 flex items-center gap-3 border-t border-white/10 bg-[var(--dp-bg)] px-4 sm:px-6 py-2">
             <div className="min-w-0">
               <p className="text-xs text-gray-400">{showSale ? 'Est. profit' : 'Net cost'}</p>
@@ -1807,6 +1856,7 @@ const DRAFT_KEY = 'add_transaction_draft';
             </button>
           </div>
         )}
+        </fieldset>
       </form>
     </div>
     </div>
