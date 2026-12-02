@@ -134,7 +134,7 @@ describe('several purchases from one receipt', () => {
   it('keeps the single-item save working after sharing its row builder', async () => {
     const res = await send('POST', '/api/inventory', {
       product_name: 'Solo', unit_purchase_cost: 12, qty_purchased: 3, purchase_date: '2026-11-28',
-      tracking_number: '1Z999AA10123456784', sale_price: 20, qty_sold: 1,
+      tracking_number: '1Z999AA10123456784', has_sale: true, sale_price: 20, qty_sold: 1,
     });
     expect(res.status).toBe(200);
     const row = await prisma.inventory.findUnique({ where: { id: res.body.id } });

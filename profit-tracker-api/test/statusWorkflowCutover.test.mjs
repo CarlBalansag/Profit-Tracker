@@ -566,7 +566,7 @@ describe('creation stamps the last-status-updated timestamp', () => {
   it('stamps the sale a purchase is created with, from the same moment as the purchase', async () => {
     const res = await post('/api/inventory', {
       product_name: 'Bought and sold at once', vendor_id: harness.ids.vendor,
-      unit_purchase_cost: 10, qty_purchased: 2, sale_price: 40, qty_sold: 1,
+      unit_purchase_cost: 10, qty_purchased: 2, has_sale: true, sale_price: 40, qty_sold: 1,
       sale_tab: 'marketplace', marketplace_platform_id: harness.ids.platform,
     });
     expect(res.status).toBe(200);

@@ -141,7 +141,13 @@ const AddTransaction = () => {
   const noteDebounceRef = useRef(null);
   const [debouncedProductName, setDebouncedProductName] = useState('');
 
-  const DRAFT_KEY = 'add_transaction_draft';
+  // Fields that only describe a sale recorded with the purchase.
+const SALE_FIELDS = [
+  'sale_price', 'payout_date', 'sale_tab', 'cashout_platform_id', 'marketplace_platform_id', 'buyer_id',
+  'commission_fee', 'sale_shipping', 'sale_shipping_payment_method_id', 'sale_date', 'qty_sold',
+  'taxable', 'sale_tax_collected', 'customer_tax_exempt', 'exemption_type',
+];
+const DRAFT_KEY = 'add_transaction_draft';
   const DRAFT_TTL = 30 * 60 * 1000;
 
   const defaultForm = {
@@ -510,6 +516,15 @@ const AddTransaction = () => {
     setDraftRestored(false);
   };
 
+  // The sale fields go out only with "sold" switched on; otherwise the
+  // request says has_sale: false and carries none of them.
+  const withSaleFields = (data) => {
+    if (itemSold && !multi) return { ...data, has_sale: true };
+    const rest = { ...data, has_sale: false };
+    for (const key of SALE_FIELDS) delete rest[key];
+    return rest;
+  };
+
   const failSave = (err, toastId) => {
     if (/^Amazon purchases need the order number/.test(err.message || '')) setOrderError(err.message);
     toast.error(`Couldn't save: ${err.message}`, { id: toastId });
@@ -581,14 +596,14 @@ const AddTransaction = () => {
       try {
         return await saveInventoryWithReceipt({
           apiFetch,
-          formData: {
+          formData: withSaleFields({
             ...formData,
             extra_items: undefined,
             account_id: validAccountId(platforms, formData.vendor_id, formData.account_id),
             return_by_date: addDays(formData.purchase_date, formData.return_window_days),
             cashback_rate: Number(cashbackRate.toFixed(6)),
             cashback_earned: Number(cashbackAmount.toFixed(2)),
-          },
+          }),
           existingInventoryId: pendingReceiptInventoryId,
           receipt,
         });

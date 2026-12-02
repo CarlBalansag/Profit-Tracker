@@ -231,8 +231,10 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
       account_id,
       payment_method_id,
       purchase_date,
-      // optional direct sale posting
-      sale_price,
+      // optional direct sale posting: recorded only when has_sale is true, so
+      // sale fields left over from a switched-off "sold" toggle never make a sale
+      has_sale,
+      sale_price: rawSalePrice,
       payout_date,
       sale_tab,
       cashout_platform_id,
@@ -255,6 +257,7 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
     const orderNumber = await checkAmazonOrderNumber(prisma, req.user.id, { vendorId: vendor_id, orderNumber: req.body.order_number });
     const { qty, statusChangedAt, data: purchaseData } = purchaseCreateData(req.user.id, { ...req.body, order_number: orderNumber });
 
+    const sale_price = has_sale === true && Number(rawSalePrice) > 0 ? rawSalePrice : null;
     const saleQty = sale_price ? (parseInt(qty_sold, 10) || qty) : 0;
     if (saleQty > qty) {
       return res.status(400).json({ error: 'Quantity sold cannot exceed quantity purchased' });
