@@ -75,6 +75,7 @@ import LoadError from '../components/UI/LoadError';
 import NewDeals from '../components/Cashout/NewDeals';
 import DealHistoryButton from '../components/Cashout/DealHistory';
 import CardPicker from '../components/Cashout/CardPicker';
+import { newRequestId } from '../utils/requestId';
 
 // API keys are managed only in Data Setup.
 const DATA_SETUP_STATE = { tab: 'datasetup', view: 'Cashouts' };
@@ -1970,6 +1971,9 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
   const { data: paymentMethods = [] } = usePaymentMethods();
   const { logPurchase } = useCashoutMutations();
   const { data: allCommitments = [] } = useCashoutCommitments();
+  // One per opened form: a second tap or a retry of a save the server already
+  // made answers with that save instead of logging (and committing) again.
+  const [requestId] = useState(newRequestId);
   const vendors = useMemo(() => platforms.filter((p) => p.type === 'Vendor'), [platforms]);
   const cashoutGroups = useMemo(() => platforms.filter((p) => p.type === 'Cashout'), [platforms]);
   // LA and Points4Days can't take a commitment from here yet, so this only saves
@@ -2131,6 +2135,7 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
         unit_payout: deal.payout,
         purchase_date: purchaseDate,
         order_number: orderNumber.trim() || undefined,
+        request_id: requestId,
       });
       if (recordOnly) {
         setStage('saved');

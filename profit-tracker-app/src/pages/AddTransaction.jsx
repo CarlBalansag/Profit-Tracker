@@ -35,6 +35,7 @@ const programOf = (card) => card?.rewards_label || 'points';
 import { MAX_RECEIPT_BYTES, RECEIPT_ACCEPT, saveInventoryWithReceipt, saveInventoryBatchWithReceipt, validateReceiptFile } from '../hooks/receiptUpload';
 import { lineSubtotal, splitReceipt } from '../utils/receiptSplit';
 import { taxBoxesFor } from '../utils/saleTax';
+import { newRequestId } from '../utils/requestId';
 
 // An order email's prefill (from the To-Do or the recent-orders picker): the date
 // is the local day the email arrived, the form fields it fills, and the names
@@ -279,6 +280,12 @@ const DRAFT_KEY = 'add_transaction_draft';
   const invalidate = useInvalidate();
   const [attachedFiles, setAttachedFiles] = useState([]);
   const [pendingReceiptInventoryId, setPendingReceiptInventoryId] = useState(null);
+  // One save per tap: Save is off while a save runs, and every form fill has
+  // its own request_id, so a retry the server already saved isn't saved again.
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const requestIdRef = useRef(null);
+  if (!requestIdRef.current) requestIdRef.current = newRequestId();
   // Several items: the saved purchases still waiting for the receipt (a retry
   // attaches it without saving the items again).
   const [pendingReceiptIds, setPendingReceiptIds] = useState(null);
@@ -478,6 +485,8 @@ const DRAFT_KEY = 'add_transaction_draft';
   };
 
   const showSaved = (snapshot) => {
+    // The next purchase is a new request.
+    requestIdRef.current = newRequestId();
     setResult(snapshot);
     scrollRef.current?.scrollTo?.({ top: 0 });
   };
@@ -507,6 +516,7 @@ const DRAFT_KEY = 'add_transaction_draft';
 
   // Drop a restored draft and start from an empty form.
   const startOver = () => {
+    requestIdRef.current = newRequestId();
     setFormData({ ...defaultForm, purchase_date: localToday() });
     setFromEmail(new Set());
     setEmailPrefill(null);
@@ -558,7 +568,7 @@ const DRAFT_KEY = 'add_transaction_draft';
     }));
     const submitPromise = (async () => {
       try {
-        return await saveInventoryBatchWithReceipt({ apiFetch, items, pendingIds: pendingReceiptIds, receipt: attachedFiles[0] || null });
+        return await saveInventoryBatchWithReceipt({ apiFetch, items, pendingIds: pendingReceiptIds, receipt: attachedFiles[0] || null, requestId: requestIdRef.current });
       } catch (err) {
         if (err.transactionSaved) {
           setPendingReceiptIds(err.pendingIds);
@@ -569,7 +579,7 @@ const DRAFT_KEY = 'add_transaction_draft';
     })();
     const snapshot = savedSnapshot(items.length);
     const toastId = toast.loading(pendingReceiptIds ? 'Attaching receipt...' : `Saving ${items.length} items...`);
-    submitPromise.then(({ attachedReceipt, activityId }) => {
+    return submitPromise.then(({ attachedReceipt, activityId }) => {
       localStorage.removeItem(DRAFT_KEY);
       setPendingReceiptIds(null);
       setAttachedFiles([]);
@@ -590,7 +600,19 @@ const DRAFT_KEY = 'add_transaction_draft';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (multi) return submitBatch();
+    // A second tap while the first save runs does nothing.
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      await (multi ? submitBatch() : submitOne());
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const submitOne = () => {
     const submitPromise = (async () => {
       const receipt = attachedFiles[0] || null;
       try {
@@ -603,6 +625,7 @@ const DRAFT_KEY = 'add_transaction_draft';
             return_by_date: addDays(formData.purchase_date, formData.return_window_days),
             cashback_rate: Number(cashbackRate.toFixed(6)),
             cashback_earned: Number(cashbackAmount.toFixed(2)),
+            request_id: requestIdRef.current,
           }),
           existingInventoryId: pendingReceiptInventoryId,
           receipt,
@@ -620,7 +643,7 @@ const DRAFT_KEY = 'add_transaction_draft';
     // (removes the purchase you just added).
     const snapshot = savedSnapshot(1);
     const toastId = toast.loading(pendingReceiptInventoryId ? 'Attaching receipt...' : 'Saving transaction...');
-    submitPromise.then(({ attachedReceipt, activityId }) => {
+    return submitPromise.then(({ attachedReceipt, activityId }) => {
         localStorage.removeItem(DRAFT_KEY);
         setPendingReceiptInventoryId(null);
         setAttachedFiles([]);
@@ -1760,7 +1783,7 @@ const DRAFT_KEY = 'add_transaction_draft';
               )}
 
               {!isPhone && (
-                <button type="submit" className="page-btn page-btn-primary pt-press w-full" style={{ height: 44 }}>
+                <button type="submit" disabled={submitting} className="page-btn page-btn-primary pt-press w-full" style={{ height: 44 }}>
                   <Plus className="w-4 h-4" aria-hidden="true" />
                   {saveLabel}
                 </button>
@@ -1778,7 +1801,7 @@ const DRAFT_KEY = 'add_transaction_draft';
                 <CountUp value={showSale ? formatSignedDollars(saleEcon.netProfit) : `$${formatMoney(netCost)}`} />
               </p>
             </div>
-            <button type="submit" className="page-btn page-btn-primary pt-press ml-auto">
+            <button type="submit" disabled={submitting} className="page-btn page-btn-primary pt-press ml-auto">
               <Plus className="w-4 h-4" aria-hidden="true" />
               {saveLabel}
             </button>

@@ -396,6 +396,12 @@ async function createCommitment(userId, connectionId, { dealId, itemId, quantity
   const qty = cleanQuantity(quantity);
   const ctx = await connectionAndAdapter(userId, connectionId);
 
+  // One commit per item at a time: two Log Purchases of the same item at once
+  // can't both pass the check below and both commit.
+  return withItemLock(ctx.conn.id, item, () => commitLocked(userId, ctx, { deal, item, qty, saleId }));
+}
+
+async function commitLocked(userId, ctx, { deal, item, qty, saleId }) {
   // Checked before the provider is called: a commit the provider takes that we
   // then can't save would be a real pledge with no record of it here.
   const existing = await openRowFor(ctx.conn.id, item);
