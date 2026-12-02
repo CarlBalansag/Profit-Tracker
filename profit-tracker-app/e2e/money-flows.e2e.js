@@ -145,12 +145,14 @@ test('getting paid $63 moves it from unpaid to "paid back" and leaves profit alo
   expectPagesAgree(after)
 })
 
-test('a $20 refund to the buyer takes $20 off revenue, profit and paid back', async () => {
+// Refunded the same day the payout was recorded: the payout amount already had
+// it taken out, so "paid back" doesn't drop a second time (cashFlow.js).
+test('a $20 refund to the buyer on the payout day takes $20 off revenue and profit, not paid back again', async () => {
   const saleId = singleSale.id ?? singleSale.sale?.id
   const before = await api.snapshot()
   await api.call('POST', '/api/refunds', { sale_id: saleId, amount: 20, quantity: 0, date: today, note: 'QA flow refund' })
   const after = await api.snapshot()
-  expectChange(before, after, { revenue: -20, profit: -20, paidBack: -20 })
+  expectChange(before, after, { revenue: -20, profit: -20 })
   expectPagesAgree(after)
 })
 
