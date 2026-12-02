@@ -84,7 +84,7 @@ router.get('/', isAuthenticated, async (req, res, next) => {
         unit_purchase_cost_decimal: true, sales_tax_decimal: true, shipping_cost_inbound_decimal: true,
         fees_decimal: true, cashback_earned_decimal: true, cashback_rate_decimal: true, gift_card_amount_decimal: true,
         order_number: true, tracking_number: true, tracking_info: true, receipt_url: true,
-        tax_exempt: true,
+        tax_exempt: true, notes: true,
         vendor: { select: { id: true, name: true, type: true } },
         // The store account the purchase was made on (shown on the Statuses board).
         account: ACCOUNT_SELECT,
@@ -97,6 +97,8 @@ router.get('/', isAuthenticated, async (req, res, next) => {
             workflow_type: true, workflow_status: true, workflow_status_changed_at: true,
             taxable: true, sale_tax_collected: true, customer_tax_exempt: true, exemption_type: true,
             tracking_number: true, extra_tracking_numbers: true, sale_group_id: true,
+            // Payout columns on Transactions.
+            paid_at: true, paid_amount: true, payout_account: true,
             unit_price_decimal: true, commission_fee_decimal: true, sale_shipping_decimal: true, sale_tax_collected_decimal: true,
             platform: { select: { id: true, name: true, type: true, tax_exempt_place: true } },
             buyer: { select: { id: true, name: true } },
