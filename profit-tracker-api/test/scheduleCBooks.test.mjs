@@ -69,7 +69,8 @@ describe('Schedule C books', () => {
     const y = scheduleCBooks({ inventories: [batchA(sales)], year: 2026, worksheet: worksheet() });
     expect(line(y, '4')).toBe('57.50');
     expect(part3(y, '41')).toBe('115.00');
-    expect(y.checks.salesWithRestoredUnits).toBe(1);
+    // A partial return (the buyer kept a unit) is normal now, not a problem.
+    expect(y.checks.salesWithRestoredUnits).toBe(0);
   });
 
   it('uses refunded units and store refunds in the unit cost', () => {

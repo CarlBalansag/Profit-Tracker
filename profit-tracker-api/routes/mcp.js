@@ -13,7 +13,7 @@ const prisma = require('../prisma');
 const { decimal } = require('../services/money');
 const { listRefunds, recordRefund, removeRefund, fullRefund } = require('../services/refunds');
 const activityLog = require('../services/activityLog');
-const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, keptSaleQuantity, countsAsPurchase, COUNTING_PURCHASE_WHERE } = require('../services/decimalFinance');
+const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, heldSaleQuantity, countsAsPurchase, COUNTING_PURCHASE_WHERE } = require('../services/decimalFinance');
 const { payoutStatus } = require('../services/payoutStatus');
 const { markSalesPaid } = require('../services/markSalesPaid');
 const bookkeeping = require('../services/bookkeeping');
@@ -2532,7 +2532,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         const econ = saleEconomics(inv, sale);
         const qty = Number(sale.quantity) || 0;
         // Units the buyer kept, out of the units the batch kept after store returns.
-        const kept = keptSaleQuantity(sale);
+        const kept = heldSaleQuantity(sale);
         const purchased = keptQuantity(inv);
         totals.units_sold += kept;
         totals.cost_of_units_sold = totals.cost_of_units_sold.plus(econ.cost);
@@ -2576,7 +2576,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         const inv = sale.inventory;
         productName = inv.product_name;
         // One sale: its cost is the allocated cost of its own units.
-        const qty = keptSaleQuantity(sale);
+        const qty = heldSaleQuantity(sale);
         totals.units_bought = qty;
         totals.units_on_hand = null;
         totals.total_cost = allocatedCost(inv, qty);

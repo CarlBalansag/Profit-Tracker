@@ -166,7 +166,9 @@ function scheduleCBooks({ inventories = [], year, worksheet, expensesInYear = []
       appRevenue = appRevenue.plus(econ.revenue).plus(decimal(sale.commission_fee || 0)).plus(decimal(sale.sale_shipping || 0));
       appCost = appCost.plus(econ.cost);
       appCashback = appCashback.plus(econ.cashback);
-      if (num(sale.restored_qty) > 0) issues.restoredOnRealized++;
+      // A partial return keeps the sale for the kept units; only a counted
+      // sale with nothing left out of stock is odd.
+      if (num(sale.restored_qty) > 0 && unitsOut(sale) === 0) issues.restoredOnRealized++;
       if (new Date(sale.sale_date) < new Date(b.inv.purchase_date)) issues.soldBeforePurchase.push({ sale_id: sale.id, product_name: b.inv.product_name });
       const d = new Date(sale.sale_date);
       if (d.getUTCMonth() === 11 && d.getUTCDate() >= DEC_CUTOFF_DAY && (!sale.paid_at || yearOf(sale.paid_at) > year)) {

@@ -110,6 +110,32 @@ describe('Mark Return Received', () => {
     expect(harness.db.refund).toHaveLength(0);
   });
 
+  // Every screen counts the unit that came back as stock, not as sold.
+  it('counts only the kept unit as sold everywhere', async () => {
+    expect((await returned({ quantity: 1, refund_amount: '150' })).status).toBe(200);
+    const stats = (await request('GET', '/api/analytics/dashboard?mode=All&date=All%20Time')).body.stats;
+    expect(stats.unitsSold).toBe(1);
+    expect(api.heldSaleQuantity(sale())).toBe(1);
+  });
+
+  it('Schedule C does not flag a partial return as a problem', async () => {
+    expect((await returned({ quantity: 1, refund_amount: '150' })).status).toBe(200);
+    const { scheduleCBooks } = require('../services/scheduleCBooks');
+    const books = scheduleCBooks({ inventories: [{ ...inv(), sales: [sale()] }], year: 2026, worksheet: {}, records: [] });
+    expect(JSON.stringify(books)).toMatch(/"salesWithRestoredUnits":0/);
+  });
+
+  // The rest coming back later makes the sale count nowhere, so the refund
+  // given on the first part must leave the totals with it, not count twice.
+  it('a later full return leaves the earlier buyer refund out of Cash Flow', async () => {
+    expect((await returned({ quantity: 1, refund_amount: '100' })).status).toBe(200);
+    expect((await returned({ quantity: 1 })).status).toBe(200);
+    expect(sale().workflow_status).toBe('RETURNED');
+    const flow = (await request('GET', '/api/analytics/cashflow')).body;
+    const out = (flow.monthly || []).reduce((n, m) => n + Number(m.buyerRefunds || 0), 0);
+    expect(out).toBe(0);
+  });
+
   it('the kept sale can be moved back to Paid afterwards', async () => {
     await returned({ quantity: 1, refund_amount: '150' });
     const res = await request('POST', `/api/sales/${ids.sale}/actions/correct_status`, { workflow_status: 'PAID' });

@@ -1,4 +1,4 @@
-import { allocatedCost, allocatedCashback, effectiveCashbackRate, saleEconomics, isRealizedSale, keptQuantity, keptSaleQuantity, heldSaleQuantity, roundCents } from '../../../shared/finance.mjs';
+import { allocatedCost, allocatedCashback, effectiveCashbackRate, saleEconomics, isRealizedSale, keptQuantity, heldSaleQuantity, roundCents } from '../../../shared/finance.mjs';
 import React, { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
 import { useInventory, usePlatforms, usePaymentMethods, useBuyers, useInvalidate, apiFetch} from '../hooks/useApi';
 import { PageLoader } from '../components/PageLoader';
@@ -631,7 +631,7 @@ const Transactions = () => {
           rawQtyPurchased: inv.qty_purchased,
           rawCost: inv.unit_purchase_cost,
           cost: totalUnitCost,
-          soldUnits: isRealizedSale(sale) ? keptSaleQuantity(sale) : 0,
+          soldUnits: isRealizedSale(sale) ? heldSaleQuantity(sale) : 0,
           restoredUnits: Number(sale.restored_qty) || 0,
           rawSale: sale.unit_price,
           sale: sale.unit_price * sale.quantity,

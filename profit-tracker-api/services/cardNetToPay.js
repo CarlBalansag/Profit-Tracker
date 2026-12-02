@@ -2,7 +2,7 @@
 // Credit Card page) and routes/mcp.js's get_card_net_to_pay tool. Factored out
 // so the two can never drift onto different numbers for the same month --
 // moved here verbatim from routes/creditcard.js, no behavior change.
-const { Decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, batchCost, grossBatchCost, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics, keptSaleQuantity } = require('./decimalFinance');
+const { Decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, batchCost, grossBatchCost, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics, heldSaleQuantity } = require('./decimalFinance');
 
 // The card was charged the full amount in the purchase month; a refund is a
 // separate credit in the month it arrived (see the refund loop below), just as
@@ -137,7 +137,7 @@ async function computeCardDashboard(prisma, userId, monthParam) {
       }
 
       // Units a buyer sent back are unsold stock again.
-      const soldQty = inv.sales.reduce((s, sa) => s + keptSaleQuantity(sa), 0);
+      const soldQty = inv.sales.reduce((s, sa) => s + heldSaleQuantity(sa), 0);
       const unsoldQty = qty - soldQty;
       if (unsoldQty > 0) {
         const unsoldShare = new Decimal(unsoldQty).div(qty);

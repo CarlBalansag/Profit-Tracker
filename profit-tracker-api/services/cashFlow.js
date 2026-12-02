@@ -16,7 +16,7 @@
 // the payments made to it, so a bill is "what was charged in that statement
 // cycle, less store refunds" (see cardBalances). Cashback is left out of cash in, because the card pays it out on
 // its own schedule.
-const { Decimal, decimal, isRealizedSale, countsAsPurchase, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, allocatedCost, saleEconomics } = require('./decimalFinance');
+const { Decimal, decimal, isRealizedSale, countsAsPurchase, grossBatchCost, batchCost, keptQuantity, heldSaleQuantity, allocatedCost, saleEconomics } = require('./decimalFinance');
 const { payoutStatus } = require('./payoutStatus');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const { ACCOUNT_SELECT, ownAccount } = require('./storeAccounts');
@@ -375,6 +375,10 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
     monthKeys.push(new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - i, 1)).toISOString().slice(0, 7));
   }
   const monthly = new Map(monthKeys.map((m) => [m, { month: m, payouts: zero(), storeRefunds: zero(), purchases: zero(), expenses: zero(), buyerRefunds: zero() }]));
+  // A buyer refund counts only while its sale does: once every unit came back
+  // (Returned) or the sale was cancelled, its money in and out both drop.
+  const countedSaleIds = new Set(realized.map(({ sale }) => sale.id));
+  const countedSale = (r) => Boolean(r.sale_id) && countedSaleIds.has(r.sale_id);
   const addTo = (date, field, amount) => { const row = monthly.get(monthKey(date)); if (row) row[field] = row[field].plus(amount); };
   realized.forEach(({ sale, revenue, status }) => {
     if (status === 'unpaid') return;
@@ -384,7 +388,7 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
   expenses.forEach((e) => addTo(e.date, 'expenses', decimal(e.amount || 0)));
   refunds.forEach((r) => {
     if (r.inventory_id) addTo(r.date, 'storeRefunds', decimal(r.amount || 0));
-    else if (r.sale_id) addTo(r.date, 'buyerRefunds', decimal(r.amount || 0));
+    else if (countedSale(r)) addTo(r.date, 'buyerRefunds', decimal(r.amount || 0));
   });
   const monthlyRows = Array.from(monthly.values()).map((m) => {
     const moneyIn = m.payouts.plus(m.storeRefunds);
@@ -404,7 +408,7 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
 
   // ── Cash tied up, week by week ───────────────────────────────────────────
   const soldUnitsBy = (invId, t) => sales.reduce((n, s) => (
-    s.inventory_id === invId && utcDay(s.sale_date) <= t && isRealizedSale(s) ? n + keptSaleQuantity(s) : n
+    s.inventory_id === invId && utcDay(s.sale_date) <= t && isRealizedSale(s) ? n + heldSaleQuantity(s) : n
   ), 0);
   const tiedUp = [];
   for (let i = WEEKS - 1; i >= 0; i -= 1) {
@@ -440,7 +444,7 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
   const inStock = inventories.reduce((s, inv) => s.plus(allocatedCost(inv, inv.qty_on_hand)), zero());
   const stockUnits = inventories.reduce((n, inv) => n + (inv.qty_on_hand || 0), 0);
   const paidBack = realized.reduce((s, { sale, revenue, status }) => (status === 'unpaid' ? s : s.plus(payoutAmountOf(sale, revenue))), zero())
-    .minus(refunds.filter((r) => r.sale_id).reduce((s, r) => s.plus(decimal(r.amount || 0)), zero()));
+    .minus(refunds.filter(countedSale).reduce((s, r) => s.plus(decimal(r.amount || 0)), zero()));
   const unpaidCount = owed.reduce((n, g) => n + g.count, 0);
 
   const thisMonth = monthlyRows[monthlyRows.length - 1];
