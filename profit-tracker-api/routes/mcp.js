@@ -1460,12 +1460,12 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           where: { user_id: userId, name: { equals: name, mode: 'insensitive' } },
         });
         if (existing) throw toolError(`A platform named "${existing.name}" (${existing.type}) already exists`);
-        // Same defaults as POST /api/platforms. fee_pct_decimal is filled by
-        // the database trigger; workflow_preset is left unset there too.
+        // Same defaults as POST /api/platforms: fee_pct_decimal is filled by
+        // the database trigger, and a cashout takes the cash-out steps.
         const { result: platform } = await activityLog.trackSetupChange(tx, userId, {
           action: 'create', recordType: 'platform', source: 'assistant',
         }, () => tx.platform.create({
-          data: { user_id: userId, name, type, fee_pct: fee_pct ?? 0 },
+          data: { user_id: userId, name, type, fee_pct: fee_pct ?? 0, workflow_preset: statusTransitions.presetForType(type) },
         }));
         await recordChanges(tx, userId, 'Platform', platform.id, [
           { field: 'created', oldValue: null, newValue: `${platform.name} (${platform.type})` },

@@ -7,6 +7,7 @@ const { requireOwned } = require('../services/ownership');
 const activityLog = require('../services/activityLog');
 const { mergePreview, mergePlatforms } = require('../services/platformMerge');
 const { withExactFields, withExactList, MAPPINGS } = require('../services/decimalRead');
+const { presetForType } = require('../services/statusTransitions');
 
 const isAuthenticated = (req, res, next) => {
   if (req.user) return next();
@@ -38,6 +39,7 @@ router.post('/', isAuthenticated, validateBody(platform), async (req, res, next)
         user_id: req.user.id,
         name,
         type: type || 'retail',
+        workflow_preset: presetForType(type),
         fee_pct: parseFloat(fee_pct) || 0,
         address: address || null,
         notes: notes || null,
@@ -79,6 +81,7 @@ router.post('/batch', isAuthenticated, validateBody(platformBatch), async (req, 
             user_id: req.user.id,
             name: v.name,
             type: v.type || 'retail',
+            workflow_preset: presetForType(v.type),
             fee_pct: 0,
             notes: v.category || null
           }
@@ -107,6 +110,11 @@ router.put('/:id', isAuthenticated, validateBody(updatePlatform), async (req, re
       : existing.tax_exempt_place;
 
     const taxChanging = tax_exempt_place !== undefined && newTaxExempt !== existing.tax_exempt_place;
+    // A type change sets the cash-out preset, or clears it when leaving
+    // Cashout; any other preset is kept.
+    const typeChanging = type !== undefined && type !== null && type !== existing.type;
+    const nextPreset = !typeChanging ? existing.workflow_preset
+      : presetForType(type) ?? (existing.workflow_preset === 'CASHOUT' ? null : existing.workflow_preset);
     const { result: [updated, bulkResult], activity } = await prisma.$transaction((tx) => activityLog.trackSetupChange(tx, req.user.id, {
       action: 'edit', recordType: 'platform', id: req.params.id,
       // Switching tax-exempt rewrites every sale on this platform, so those
@@ -120,6 +128,7 @@ router.put('/:id', isAuthenticated, validateBody(updatePlatform), async (req, re
         data: {
           name: name ?? existing.name,
           type: type ?? existing.type,
+          workflow_preset: nextPreset ?? null,
           fee_pct: fee_pct !== undefined ? parseFloat(fee_pct) : existing.fee_pct,
           address: address !== undefined ? address : existing.address,
           notes: notes !== undefined ? notes : existing.notes,
