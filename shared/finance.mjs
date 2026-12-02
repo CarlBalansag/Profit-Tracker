@@ -107,6 +107,12 @@ export function saleEconomics(inventory = {}, sale = {}, rate = effectiveCashbac
   const grossProfit = revenue - cost;
   return { cost, revenue, cashback, grossProfit, netProfit: grossProfit + cashback };
 }
+// Mirror of services/decimalFinance.js expectedPayout: revenue, plus the
+// label when a card paid it (it never came out of the payout).
+export function expectedPayout(sale = {}) {
+  const { revenue } = saleEconomics({}, sale);
+  return sale.sale_shipping_payment_method_id ? revenue + number(sale.sale_shipping) : revenue;
+}
 export function realizedSummary(inventory = {}, sales = [], rate = effectiveCashbackRate(inventory)) {
   return sales.filter(isRealizedSale).reduce((totals, sale) => {
     const economics = saleEconomics(inventory, sale, rate);

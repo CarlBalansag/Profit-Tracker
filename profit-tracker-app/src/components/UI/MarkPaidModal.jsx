@@ -1,15 +1,15 @@
 import React, { useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { saleEconomics } from '../../../../shared/finance.mjs';
+import { expectedPayout } from '../../../../shared/finance.mjs';
 import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 
 // The expected payout for this sale: gross price less commission and outbound
-// shipping. Reuses shared/finance.mjs rather than restating the arithmetic;
-// `revenue` there needs only the sale's own fields, so the inventory batch is
-// not required (and may not be loaded on every screen).
+// shipping (a label paid by card isn't taken out). Reuses shared/finance.mjs
+// rather than restating the arithmetic; it needs only the sale's own fields,
+// so the inventory batch is not required (and may not be loaded on every screen).
 const expectedAmount = (sale) => {
   if (!sale) return '';
-  const { revenue } = saleEconomics({}, sale);
+  const revenue = expectedPayout(sale);
   return Number.isFinite(revenue) && revenue > 0 ? revenue.toFixed(2) : '';
 };
 

@@ -391,6 +391,7 @@ const paidFields = (payload, now) => {
     data.paid_amount = payload.paid_amount;
   }
   if (payload.paid_reference !== undefined) data.paid_reference = payload.paid_reference || null;
+  if (payload.payout_account !== undefined) data.payout_account = payload.payout_account || null;
   return data;
 };
 
@@ -431,6 +432,11 @@ const SALE_TRANSITIONS = {
   }),
   mark_paid: (record, payload, now) => {
     const data = paidFields(payload, now);
+    // Paid what was expected (or more): an earlier short-pay is settled.
+    // Required here, not at the top: decimalFinance requires this module.
+    if (data.paid_amount !== undefined && Number(data.paid_amount) >= require('./decimalFinance').expectedPayout(record).toNumber()) {
+      data.payout_short_amount = null;
+    }
     // Payment before handoff records the payment but keeps the sale actionable
     // until the item changes hands.
     if (record.workflow_status !== 'AWAITING_HANDOFF') data.workflow_status = 'PAID';
@@ -547,6 +553,7 @@ const REQUIRED_ACTION_PAYLOADS = {
       paid_at,
       paid_amount: amount.toFixed(2),
       paid_reference: body.paid_reference ?? body.reference ?? null,
+      ...(body.payout_account !== undefined ? { payout_account: body.payout_account } : {}),
     };
   },
 };

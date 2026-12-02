@@ -32,6 +32,14 @@ describe('MarkPaidModal', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it('prefills the expected payout, leaving a card-paid label in it', () => {
+    open();
+    expect(screen.getByLabelText('Amount received').value).toBe('280.00');
+    cleanup();
+    open({ sale: { ...sale, sale_shipping_payment_method_id: 'card' } });
+    expect(screen.getByLabelText('Amount received').value).toBe('285.00');
+  });
+
   it('cannot be submitted when the amount is cleared', () => {
     const { onSubmit } = open();
     fireEvent.change(screen.getByLabelText('Payment date'), { target: { value: '2026-10-02' } });

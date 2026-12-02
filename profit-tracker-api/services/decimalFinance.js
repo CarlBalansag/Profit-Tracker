@@ -163,4 +163,13 @@ function saleEconomics(inventory = {}, sale = {}, rate = effectiveCashbackRate(i
   return { cost, revenue, cashback, grossProfit, netProfit: grossProfit.plus(cashback) };
 }
 
-module.exports = { Decimal, decimal, isRealizedSale, countsAsPurchase, isAwaitingCancelReview, COUNTING_PURCHASE_WHERE, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, heldSaleQuantity, allocatedCost, effectiveCashbackRate, inventoryCashback, recomputeCashbackEarned, cashbackAfterEdit, allocatedCashback, saleEconomics };
+// What a sale's payout should be: its revenue (price less fees, the label and
+// buyer refunds), except that a label paid by card never came out of the
+// payout, so it is added back. Mark Paid prefills, the Owed list and
+// Completed all use this; the label stays a cost in profit either way.
+function expectedPayout(sale = {}) {
+  const { revenue } = saleEconomics({}, sale);
+  return sale.sale_shipping_payment_method_id ? revenue.plus(decimal(sale.sale_shipping || 0)) : revenue;
+}
+
+module.exports = { Decimal, decimal, isRealizedSale, countsAsPurchase, isAwaitingCancelReview, COUNTING_PURCHASE_WHERE, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, heldSaleQuantity, allocatedCost, effectiveCashbackRate, inventoryCashback, recomputeCashbackEarned, cashbackAfterEdit, allocatedCashback, saleEconomics, expectedPayout };
