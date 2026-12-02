@@ -455,6 +455,7 @@ async function purchaseCommitPending(inventoryId, before, body) {
 
 // PUT - update an inventory record
 const { cashbackAfterEdit } = require('../services/decimalFinance');
+const { nextOnHand, ON_HAND_EDIT_MESSAGE } = require('../services/transactionEdit');
 router.put('/:id', isAuthenticated, validateBody(updateInventory), async (req, res, next) => {
   try {
     const existing = await prisma.inventory.findUnique({
@@ -495,19 +496,22 @@ router.put('/:id', isAuthenticated, validateBody(updateInventory), async (req, r
     // plus units sent back to the store. On hand = purchased - this.
     const soldQty = existing.sales.reduce((sum, sale) => sum + statusTransitions.unitsHeld(sale), 0)
       + (existing.refunded_qty || 0);
+    // On hand moves by the change in units bought, so a count corrected by
+    // hand (Restore stock) survives the edit.
+    const requestedQty = qty_purchased !== undefined ? parseInt(qty_purchased, 10) : existing.qty_purchased;
+    const onHand = nextOnHand(existing, { purchased: requestedQty });
+    if (requestedQty < soldQty || onHand < 0) {
+      return res.status(400).json({ error: 'Quantity purchased cannot be lower than units already sold or returned to the store' });
+    }
+    if (qty_on_hand !== undefined && parseInt(qty_on_hand, 10) !== onHand) {
+      return res.status(400).json({ error: ON_HAND_EDIT_MESSAGE });
+    }
     if (qty_purchased !== undefined) {
-      const requestedQty = parseInt(qty_purchased, 10);
-      if (requestedQty < soldQty) {
-        return res.status(400).json({ error: 'Quantity purchased cannot be lower than units already sold or returned to the store' });
-      }
       data.qty_purchased = requestedQty;
-      data.qty_on_hand = requestedQty - soldQty;
-    } else if (qty_on_hand !== undefined && parseInt(qty_on_hand, 10) + soldQty !== existing.qty_purchased) {
-      return res.status(400).json({ error: 'On-hand quantity must equal purchased quantity minus sold quantity' });
+      data.qty_on_hand = onHand;
     }
     if (product_name !== undefined)          data.product_name = product_name;
     if (unit_purchase_cost !== undefined)    data.unit_purchase_cost = parseFloat(unit_purchase_cost);
-    if (qty_on_hand !== undefined && qty_purchased === undefined) data.qty_on_hand = parseInt(qty_on_hand);
     if (status !== undefined) {
       const refusal = statusTransitions.purchaseStatusRefusal(status, existing.status);
       if (refusal) return res.status(400).json({ error: refusal.message });

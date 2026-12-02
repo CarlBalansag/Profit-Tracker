@@ -20,6 +20,7 @@ const bookkeeping = require('../services/bookkeeping');
 const { normalizeExternalId, findExpenseByExternalId, duplicateError, isExternalIdConflict } = require('../services/expenseExternalId');
 const { MANUAL_EXPENSE_CATEGORIES, normalizeExpenseCategory } = require('../services/expenseCategories');
 const statusTransitions = require('../services/statusTransitions');
+const { nextOnHand } = require('../services/transactionEdit');
 const { cancelPurchase } = require('../services/cancelPurchase');
 const { saleTaxFields } = require('../services/saleTax');
 const { detectCarrier } = require('../services/tracking');
@@ -1162,10 +1163,13 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         let newQtyPurchased = existing.qty_purchased;
         let newQtyOnHand = existing.qty_on_hand;
         if (qty !== undefined) {
-          const sold = existing.qty_purchased - existing.qty_on_hand;
-          if (qty < sold) throw Object.assign(new Error(`Cannot set qty below ${sold}, the amount already sold from this purchase`), { toolError: true });
+          // On hand moves by the change, so a count corrected by hand survives.
+          const sales = await tx.sales.findMany({ where: { inventory_id: purchase_id } });
+          const outOfStock = sales.reduce((sum, sale) => sum + statusTransitions.unitsHeld(sale), 0) + (existing.refunded_qty || 0);
+          const minimum = Math.max(outOfStock, existing.qty_purchased - existing.qty_on_hand);
+          newQtyOnHand = nextOnHand(existing, { purchased: qty });
+          if (qty < outOfStock || newQtyOnHand < 0) throw Object.assign(new Error(`Cannot set qty below ${minimum}, the amount already sold or out of stock from this purchase`), { toolError: true });
           newQtyPurchased = qty;
-          newQtyOnHand = qty - sold;
         }
 
         const data = {};
