@@ -110,7 +110,11 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     const priorSalesWhere = priorFrom ? { ...salesWhere, sale_date: { gte: priorFrom, lt: priorTo } } : null;
     const expenseWhere = { user_id: userId };
     if (dateFrom) expenseWhere.date = inWindow(dateFrom);
-    const [rawInventories, rawSales, allInventoriesFetched, rawPriorSales, rawExpenses] = await Promise.all([
+    // The Status Pipeline shows sales still on the move whenever they sold, so
+    // with a date range it needs every sale (in this mode), not just the range.
+    const pipelineSalesWhere = { ...salesWhere };
+    delete pipelineSalesWhere.sale_date;
+    const [rawInventories, rawSales, allInventoriesFetched, rawPriorSales, rawExpenses, rawPipelineSales] = await Promise.all([
       prisma.inventory.findMany({
         where: inventoryWhere,
         include: { payment_method: true, vendor: true, account: ACCOUNT_SELECT },
@@ -133,6 +137,12 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       // Business expenses are not tied to a sales channel, so they only
       // count in the All view.
       mode === 'All' ? prisma.expense.findMany({ where: expenseWhere }) : Promise.resolve(null),
+      dateFrom
+        ? prisma.sales.findMany({
+          where: pipelineSalesWhere,
+          include: { inventory: { include: { vendor: true, account: ACCOUNT_SELECT } }, platform: true },
+        })
+        : Promise.resolve(null),
     ]);
 
     // A cancelled order you weren't charged for counts nowhere (its sales, if
@@ -838,7 +848,13 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       // each step, from the same mode/date-filtered sales as pipelineCounts.
       // The "all" view also counts unsold stock, as the classic pipeline does
       // in All mode; Cashout/Marketplace stock isn't tied to either yet.
-      workflowPipelines: buildWorkflowPipelines(sales, mode === 'All' ? allInventories : [], userId),
+      // In-progress sales whenever they sold; Completed only when paid in the range.
+      workflowPipelines: buildWorkflowPipelines(
+        rawPipelineSales ? rawPipelineSales.map(exactSale) : sales,
+        mode === 'All' ? allInventories : [],
+        userId,
+        { completedFrom: dateFrom, completedTo: dateTo },
+      ),
       trend,
       trendMeta,
       recentTransactions: cashFlowTransactions.slice(0, 10),

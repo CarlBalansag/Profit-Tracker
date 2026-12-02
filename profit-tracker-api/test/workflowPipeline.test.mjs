@@ -36,9 +36,26 @@ describe('buildWorkflowPipelines', () => {
     ]);
     const outbound = stage(cashout, 'OUTBOUND');
     expect(outbound).toMatchObject({ count: 4, value: 1539.99, itemCount: 2 });
-    expect(outbound.items[0]).toMatchObject({ name: 'Item 2', party: 'EB', quantity: 1, value: 99.99 }); // newest first
+    // Longest waiting first: the one to chase.
+    expect(outbound.items.map((i) => i.value)).toEqual([1440, 99.99]);
+    expect(outbound.items[1]).toMatchObject({ party: 'EB', quantity: 1, value: 99.99 });
     expect(stage(cashout, 'PAID').count).toBe(1);
     expect(stage(cashout, 'SCANNED_IN')).toMatchObject({ count: 0, value: 0, items: [] });
+  });
+
+  it('with a date range, keeps every sale still in progress and only Completed sales paid in the range', () => {
+    const range = { completedFrom: new Date('2026-11-24T00:00:00Z'), completedTo: new Date('2026-12-01T00:00:00Z') };
+    const { cashout } = buildWorkflowPipelines([
+      sale({ workflow_status: 'WAITING_FOR_PAYMENT', sale_date: '2026-10-01' }), // sold long before: still shows
+      sale({ workflow_status: 'PAID', sale_date: '2026-10-01', paid_at: '2026-11-28T12:00:00Z', unit_price: 300 }), // paid in range
+      sale({ workflow_status: 'PAID', sale_date: '2026-11-25', paid_at: '2026-11-02T12:00:00Z' }), // paid before the range
+      sale({ workflow_status: 'PAID', sale_date: '2026-11-26' }), // no paid date: when it sold
+    ], [], null, range);
+    expect(stage(cashout, 'WAITING_FOR_PAYMENT').count).toBe(1);
+    const paid = stage(cashout, 'PAID');
+    expect(paid).toMatchObject({ count: 2, value: 400 });
+    // Completed lists newest first, dated by when it was paid.
+    expect(paid.items.map((i) => i.since)).toEqual(['2026-11-28T12:00:00Z', '2026-11-26']);
   });
 
   it('keeps Cash-out and Marketplace sales apart by the platform sold to, like the dashboard filter', () => {

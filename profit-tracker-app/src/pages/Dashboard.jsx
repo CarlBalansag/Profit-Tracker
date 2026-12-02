@@ -358,8 +358,8 @@ const Dashboard = () => {
               on every tab so the card's height doesn't shift. */}
           <p className={isGlass ? "mb-3 hidden truncate px-0.5 text-[11px] text-white/18 sm:block" : "mb-4 line-clamp-2 min-h-[2lh] text-[12px] text-[var(--dp-text-secondary)] sm:min-h-0 sm:truncate"}>
             {pipelineView === 'all'
-              ? 'Unsold stock right now, at cost. Sold items from this period, at sale price.'
-              : `${PIPELINE_VIEWS.find(([v]) => v === pipelineView)?.[1]} sales from this period, at sale price, by step.`}
+              ? 'Unsold stock at cost, and sales still on the move at sale price, whenever they sold. Completed shows what was paid in this period.'
+              : `${PIPELINE_VIEWS.find(([v]) => v === pipelineView)?.[1]} sales still on the move, whenever they sold, at sale price. Completed shows what was paid in this period.`}
           </p>
 
           {/* Not remounted per tab: the same steps slide between tabs. */}
