@@ -5,7 +5,7 @@ const express = require('express');
 const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
 const { requireOwned } = require('../services/ownership');
-const { publishCalendarFeed } = require('../services/calendarFeed');
+const { queueCalendarFeed } = require('../services/calendarFeed');
 const { createReminder, updateReminder, undoComplete, nextDueDate } = require('../services/reminders');
 const { resolveToday } = require('./todos');
 
@@ -59,7 +59,7 @@ router.post('/', isAuthenticated, validateBody(createReminder), async (req, res,
       },
       include,
     });
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.status(201).json(reminder);
   } catch (err) {
     next(err);
@@ -78,7 +78,7 @@ router.patch('/:id', isAuthenticated, validateBody(updateReminder), async (req, 
       data.repeat_from = repeat === 'none' ? null : (changes.due_date ?? existing.due_date);
     }
     const reminder = await prisma.reminder.update({ where: { id: existing.id }, data, include });
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json(reminder);
   } catch (err) {
     next(err);
@@ -107,7 +107,7 @@ router.post('/:id/complete', isAuthenticated, async (req, res, next) => {
     });
     if (!count) return res.status(409).json({ error: 'This reminder changed. Refresh and try again.' });
     const reminder = await prisma.reminder.findFirst({ where: { id: existing.id }, include });
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ reminder, previous: { due_date: existing.due_date } });
   } catch (err) {
     next(err);
@@ -124,7 +124,7 @@ router.post('/:id/undo-complete', isAuthenticated, validateBody(undoComplete), a
       data: { due_date: req.body.due_date, done_at: null },
       include,
     });
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json(reminder);
   } catch (err) {
     next(err);
@@ -135,7 +135,7 @@ router.delete('/:id', isAuthenticated, async (req, res, next) => {
   try {
     const existing = await ownReminder(req.params.id, req.user.id);
     await prisma.reminder.delete({ where: { id: existing.id } });
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ id: existing.id, deleted: true });
   } catch (err) {
     next(err);

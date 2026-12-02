@@ -199,6 +199,10 @@ app.use(session({
     // query's `expire >= now` filter, so skipping pruning here is safe; stale rows are
     // harmless and can be cleaned up out-of-band if the table ever needs it.
     pruneSessionInterval: false,
+    // No expiry write on every request (a database round trip each time).
+    // The cookie isn't re-sent (resave and rolling are off), so it expires 30
+    // days after sign-in either way; the row now keeps that same date.
+    disableTouch: true,
   }),
   secret: process.env.SESSION_SECRET,
   resave: false,
