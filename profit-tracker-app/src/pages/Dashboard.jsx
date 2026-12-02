@@ -35,6 +35,8 @@ import { useMatchMedia } from '../hooks/useMatchMedia';
 const PIPELINE_VIEWS = [['all', 'All'], ['cashout', 'Cashout'], ['marketplace', 'Marketplace']];
 import { formatMoney, formatWholeMoney, formatWholeDollars } from '../utils/money';
 import { recordStatusLabel } from '../data/statusWorkflow';
+import ItemNameButton from '../components/UI/ItemNameButton';
+import { useOpenTransaction } from '../context/TransactionDetailsContext';
 
 const GLASS_BASE_LAYOUT_ITEMS = ['statCards', 'radarGraph', 'trendChart', 'paymentMethods', 'recentSales'];
 
@@ -253,8 +255,12 @@ const Dashboard = () => {
   const showRecentSales = visibleRecentSalesColumns.length > 0;
   // Buyer is dropped while none of the listed sales has one.
   const salesColumns = visibleRecentSalesColumns.filter(c => c.id !== 'buyer' || recent.some(t => t.buyer && t.buyer !== 'Unknown'));
+  // A sale opens in the transaction detail window right here; without the
+  // purchase id (an older cached answer) it opens on Transactions instead.
+  const openTransaction = useOpenTransaction();
   const openSale = (txn) => {
-    if (txn.id) navigate('/transactions', { state: { openTransaction: { saleId: txn.id } } });
+    if (txn.inventory_id && openTransaction) openTransaction({ inventoryId: txn.inventory_id, saleId: txn.id });
+    else if (txn.id) navigate('/transactions', { state: { openTransaction: { saleId: txn.id } } });
   };
 
   const colClasses = { 1: 'lg:grid-cols-1', 2: 'lg:grid-cols-2', 3: 'lg:grid-cols-3', 4: 'lg:grid-cols-4', 5: 'lg:grid-cols-5' };
@@ -529,13 +535,14 @@ const Dashboard = () => {
           ) : (
             <>
             {/* One layout per screen size: a list on phones, a table from sm up.
-                Each sale opens in Transactions. */}
+                Each sale opens its details window. */}
             {isPhone ? (
             <ul className={isGlass ? "divide-y divide-white/5" : "divide-y divide-[color:var(--dp-border)]"}>
               {recent.map((txn, i) => (
                 <li key={txn.id || i}>
                   <button
                     type="button"
+                    aria-haspopup="dialog"
                     onClick={() => openSale(txn)}
                     className="flex w-full items-center justify-between gap-3 py-2.5 text-left rounded-md outline-none focus-visible:ring-2 focus-visible:ring-[var(--dp-accent)]"
                   >
@@ -581,14 +588,17 @@ const Dashboard = () => {
                         if (column.id === 'product') {
                           return (
                             <td key={column.id} className={isGlass ? "py-3 pr-4 font-medium text-gray-200 max-w-[220px]" : "py-3 pr-4 font-semibold text-[var(--dp-text-primary)] max-w-[220px]"}>
-                              {/* The row is clickable; this button is how a keyboard reaches it. */}
+                              {/* The row is clickable too; the name is how a keyboard reaches it. */}
                               <button
                                 type="button"
+                                aria-haspopup="dialog"
                                 onClick={(e) => { e.stopPropagation(); openSale(txn); }}
-                                className="block max-w-full truncate rounded text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-[var(--dp-accent)]"
+                                className="item-name-btn"
                               >
-                                {txn.product}
-                                {txn.quantity > 1 && <span className="font-normal text-[var(--dp-text-secondary)]"> ×{txn.quantity}</span>}
+                                <span className="truncate">
+                                  {txn.product}
+                                  {txn.quantity > 1 && <span className="font-normal text-[var(--dp-text-secondary)]"> ×{txn.quantity}</span>}
+                                </span>
                               </button>
                             </td>
                           );
@@ -849,7 +859,9 @@ const Dashboard = () => {
                 <tbody className="divide-y divide-white/[0.035] text-sm">
                   {recent.slice(0, 4).map((txn, index) => (
                     <tr key={index}>
-                      <td className="py-3 pr-4 font-medium text-[#e8e2d6]">{txn.product}</td>
+                      <td className="py-3 pr-4 font-medium text-[#e8e2d6]">
+                        <ItemNameButton inventoryId={txn.inventory_id} saleId={txn.id}>{txn.product}</ItemNameButton>
+                      </td>
                       <td className="py-3 px-4 text-white/45">${formatMoney(txn.cost ?? 0)}</td>
                       <td className="py-3 px-4 text-[#d8a65a]">${formatMoney(txn.revenue ?? 0)}</td>
                       <td className="py-3 pl-4 text-[11px] font-bold uppercase tracking-wider text-white/35">{recordStatusLabel(txn.status || 'SOLD')}</td>

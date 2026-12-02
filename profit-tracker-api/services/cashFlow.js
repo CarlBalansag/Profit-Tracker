@@ -259,6 +259,8 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       itemCount: 1,
       firstProduct: sale.inventory?.product_name || 'Untitled item',
       id: sale.id,
+      // The purchase it came from, so the item can open its details.
+      inventoryId: sale.inventory_id,
       product: sale.inventory?.product_name || 'Untitled item',
       // The store account it was bought on (name only), or null.
       account: ownAccount(sale.inventory?.account, userId)?.name ?? null,

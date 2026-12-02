@@ -685,6 +685,8 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
 
     const cashFlowTransactions = saleAlloc.map(({ sale: s, inv, saleCost, saleRevenue, saleCashback }) => ({
       id: s.id,
+      // The purchase it came from, so the Dashboard can open its details.
+      inventory_id: inv.id,
       product: inv.product_name,
       platform: s.platform?.name || inv.vendor?.name || 'Direct',
       buyer: s.buyer?.name || 'Unknown',
@@ -768,6 +770,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       d.sales += 1; d.units += heldSaleQuantity(sale);
       d.items.push({
         id: sale.id,
+        inventory_id: inv.id,
         product: inv.product_name,
         platform: sale.platform?.name || null,
         units: heldSaleQuantity(sale),

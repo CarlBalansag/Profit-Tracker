@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import Shipping from './Shipping';
+import { TransactionDetailsContext } from '../context/TransactionDetailsContext';
 
 const mocks = vi.hoisted(() => ({
   inventory: { data: [], isLoading: false },
@@ -533,5 +534,31 @@ describe('checking each extra box', () => {
     await waitFor(() => expect(inSection(OUTBOUND).getByRole('button', { name: 'Check status of box 2' }).disabled).toBe(true));
     expect(toast.error).toHaveBeenCalled();
     expect(inSection(OUTBOUND).getByRole('button', { name: /Check Status/ }).disabled).toBe(true);
+  });
+});
+
+describe('Shipping item names', () => {
+  it('open the purchase or sale tapped, and the row\x27s Save still saves', async () => {
+    setData({
+      inventory: [purchase({ id: 'inv1', product_name: 'Inbound Widget' })],
+      sales: [saleRecord({ id: 'sale1', inventory_id: 'inv9', inventory: { id: 'inv9', product_name: 'Sold Widget' } })],
+    });
+    const open = vi.fn();
+    render(<TransactionDetailsContext.Provider value={open}><Shipping /></TransactionDetailsContext.Provider>);
+
+    openNeedsTab(INBOUND);
+    fireEvent.click(inSection(INBOUND).getByRole('button', { name: 'Inbound Widget' }));
+    expect(open).toHaveBeenLastCalledWith({ inventoryId: 'inv1', saleId: null });
+
+    openNeedsTab(OUTBOUND);
+    fireEvent.click(inSection(OUTBOUND).getByRole('button', { name: 'Sold Widget' }));
+    expect(open).toHaveBeenLastCalledWith({ inventoryId: 'inv9', saleId: 'sale1' });
+    expect(open).toHaveBeenCalledTimes(2);
+
+    const outbound = inSection(OUTBOUND);
+    fireEvent.change(outbound.getByRole('textbox'), { target: { value: UPS } });
+    fireEvent.click(outbound.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalled());
+    expect(open).toHaveBeenCalledTimes(2);
   });
 });

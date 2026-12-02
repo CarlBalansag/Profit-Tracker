@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronRight, ArrowRight } from 'lucide-react';
 import CountUp from '../UI/CountUp';
 import PipelineStatusPicker from './PipelineStatusPicker';
+import ItemNameButton from '../UI/ItemNameButton';
 import { useMatchMedia } from '../../hooks/useMatchMedia';
 import { displayLabel } from '../../data/statusWorkflow';
 import { formatWholeMoney } from '../../utils/money';
@@ -239,8 +240,10 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
                     key={`${item.id}:${item.status}`}
                     className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 rounded-md px-1 py-2 text-[13px] hover:bg-[var(--dp-hover-bg)]"
                   >
-                    <span className="min-w-0 flex-1 truncate text-[var(--dp-text-primary)]" title={item.name}>
-                      {item.name}{item.quantity > 1 ? ` ×${item.quantity}` : ''}
+                    <span className="flex min-w-0 flex-1 text-[var(--dp-text-primary)]">
+                      <ItemNameButton inventoryId={item.inventoryId} saleId={item.saleId} title={item.name}>
+                        {item.name}{item.quantity > 1 ? ` ×${item.quantity}` : ''}
+                      </ItemNameButton>
                     </span>
                     {item.party && <span className="hidden text-[12px] text-[var(--dp-text-secondary)] lg:inline">{item.party}</span>}
                     {sinceLabel(item.since) && (

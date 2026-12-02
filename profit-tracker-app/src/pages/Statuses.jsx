@@ -26,6 +26,7 @@ import {
   statusVisual,
 } from '../data/statusWorkflow';
 import { refundOffered } from '../data/statusActions';
+import ItemNameButton from '../components/UI/ItemNameButton';
 
 // ─── Board columns ───────────────────────────────────────────────────────────
 // A column is purely a filter over the record's *current* stored status. There
@@ -414,7 +415,11 @@ function RecordCard({ record, quickStatus = false, inPackage = false }) {
             name row. Rendered only when the record actually has a stamp -- an
             older row simply shows nothing there. */}
         <div className="flex items-start justify-between gap-2">
-          <p className="text-sm font-medium text-gray-100 truncate">{productNameOf(record)}</p>
+          <p className="flex min-w-0 text-sm font-medium text-gray-100">
+            <ItemNameButton inventoryId={isInventory(record) ? record.id : record.inventory_id} saleId={isInventory(record) ? null : record.id}>
+              {productNameOf(record)}
+            </ItemNameButton>
+          </p>
           {changedAt && (
             <span data-status-changed className="text-[11px] text-gray-500 shrink-0 whitespace-nowrap">
               {changedAt}

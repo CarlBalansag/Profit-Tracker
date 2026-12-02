@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import Dashboard from './Dashboard';
 import { DEFAULT_DASHBOARD_SETTINGS } from '../data/dashboardRegistry';
+import { TransactionDetailsContext } from '../context/TransactionDetailsContext';
 
 globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
 
@@ -183,6 +184,24 @@ describe('Dashboard Recent Sales and chart', () => {
     fireEvent.click(screen.getByRole('button', { name: /View all sales/ }));
     expect(navigateSpy.mock.lastCall[0]).toBe('/transactions');
     expect(navigateSpy.mock.lastCall[1].state.cardScope).toBe('sold');
+  });
+
+  it.each(['premium', 'glass'])('opens a sale\x27s details right on the Dashboard (%s)', (style) => {
+    const saved = data.recentTransactions;
+    data.recentTransactions = saved.map((txn, i) => ({ ...txn, inventory_id: `inv-${i + 1}` }));
+    const open = vi.fn();
+    navigateSpy.mockClear();
+    uiStyle = style;
+    try {
+      render(<MemoryRouter><TransactionDetailsContext.Provider value={open}><Dashboard /></TransactionDetailsContext.Provider></MemoryRouter>);
+      fireEvent.click(screen.getAllByRole('button', { name: /^Big TV/ })[0]);
+      expect(open).toHaveBeenLastCalledWith({ inventoryId: 'inv-1', saleId: 'sale-1' });
+      fireEvent.click(screen.getAllByRole('button', { name: /^Old Row/ })[0]);
+      expect(open).toHaveBeenLastCalledWith({ inventoryId: 'inv-2', saleId: 'sale-2' });
+      expect(navigateSpy).not.toHaveBeenCalledWith('/transactions', expect.anything());
+    } finally {
+      data.recentTransactions = saved;
+    }
   });
 
   it('renames the purchase tiles in a channel view so they never look bigger than All', () => {

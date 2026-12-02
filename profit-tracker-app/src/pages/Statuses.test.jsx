@@ -312,7 +312,7 @@ describe('Statuses board', () => {
     const nameRow = purchaseStamp.parentElement;
     expect(nameRow.className).toContain('justify-between');
     expect(within(nameRow).getByText('Widget')).toBeTruthy();
-    expect(nameRow.querySelector('p').className).toContain('truncate');
+    expect(within(nameRow).getByText('Widget').className).toContain('truncate');
     expect(purchaseStamp.className).toContain('shrink-0');
   });
 
