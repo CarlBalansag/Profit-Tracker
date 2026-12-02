@@ -25,7 +25,7 @@ const { logCashout } = require('../services/cashouts/activityEvents');
 const clientRequest = require('../services/clientRequest');
 const importSold = require('../services/cashouts/importSold');
 const importHistory = require('../services/cashouts/importHistory');
-const { publishCalendarFeed } = require('../services/calendarFeed');
+const { queueCalendarFeed } = require('../services/calendarFeed');
 const fillCosts = require('../services/storeOrders/fillCosts');
 const { pullReceivedItems } = require('../services/cashouts/service');
 
@@ -356,7 +356,7 @@ router.delete('/commitments/:id', isAuthenticated, async (req, res, next) => {
     // the purchase and sale it was logged with, undoable from Activity.
     if (req.query.delete_purchase === 'true') {
       const removed = await commitsService.removePendingWithPurchase(req.user.id, req.params.id);
-      if (removed.purchase_deleted) await publishCalendarFeed(req.user.id);
+      if (removed.purchase_deleted) queueCalendarFeed(req.user.id);
       await logCashout(req.user.id, 'withdraw', removed, { name: removed.sale?.inventory?.product_name });
       return res.json(removed);
     }
@@ -461,7 +461,7 @@ router.get('/imports/:id', isAuthenticated, async (req, res) => {
 router.post('/imports/:id/undo', isAuthenticated, async (req, res) => {
   try {
     const result = await importHistory.undo(req.user.id, req.params.id);
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json(result);
   } catch (err) {
     sendCashoutError(res, err);

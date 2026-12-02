@@ -4,8 +4,8 @@ const { z } = require('zod');
 const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
 const { createInventory, createInventoryBatch, updateInventory, updateSale, createSale, statusActionBody } = require('../validation/schemas');
-const { publishCalendarFeed } = require('../services/calendarFeed');
-const { requireOwned, requireStoreAccount, resolveStoreAccountUpdate } = require('../services/ownership');
+const { queueCalendarFeed } = require('../services/calendarFeed');
+const { requireOwned, requireStoreAccount, resolveStoreAccountUpdate, checkInOrder } = require('../services/ownership');
 const { saleTaxFields } = require('../services/saleTax');
 const { withReceiptLink } = require('../services/privateReceipts');
 const { checkTrackingRateLimit, refreshSharedTracking } = require('../services/tracking');
@@ -23,7 +23,9 @@ const linkLogged = require('../services/email/linkLogged');
 const clientRequest = require('../services/clientRequest');
 
 // A logged purchase links its email order. Never fails the create.
-const linkEmailOrder = (userId, ids) => linkLogged.linkLoggedPurchases(prisma, userId, ids)
+// Only purchases with an order number can match an email order, so the rest
+// skip the lookup (and its round trips) entirely.
+const linkEmailOrder = (userId, rows) => linkLogged.linkLoggedPurchases(prisma, userId, rows.filter((r) => r.order_number).map((r) => r.id))
   .catch((err) => console.error('[email] linking a logged purchase failed:', err?.code || err?.name));
 
 const isAuthenticated = (req, res, next) => {
@@ -197,11 +199,12 @@ router.post('/batch', isAuthenticated, validateBody(createInventoryBatch), async
         return res.status(400).json({ error: 'Every item on one receipt must have the same store, account, card, date and order number.' });
       }
     }
-    await requireOwned('platform', shared.vendor_id, req.user.id, 'Vendor');
-    await requireStoreAccount(shared.account_id, shared.vendor_id, req.user.id);
-    await requireOwned('paymentMethod', shared.payment_method_id, req.user.id, 'Payment method');
-
-    const orderNumber = await checkAmazonOrderNumber(prisma, req.user.id, { vendorId: shared.vendor_id, orderNumber: shared.order_number });
+    const [, , , orderNumber] = await checkInOrder([
+      requireOwned('platform', shared.vendor_id, req.user.id, 'Vendor'),
+      requireStoreAccount(shared.account_id, shared.vendor_id, req.user.id),
+      requireOwned('paymentMethod', shared.payment_method_id, req.user.id, 'Payment method'),
+      checkAmazonOrderNumber(prisma, req.user.id, { vendorId: shared.vendor_id, orderNumber: shared.order_number }),
+    ]);
     const rows = items.map((it) => purchaseCreateData(req.user.id, { ...it, order_number: orderNumber }).data);
     const names = [...new Set(rows.map((r) => r.product_name))];
     // The same receipt sent again with its request_id answers with the first save.
@@ -222,8 +225,8 @@ router.post('/batch', isAuthenticated, validateBody(createInventoryBatch), async
     });
 
     if (!repeated) {
-      await linkEmailOrder(req.user.id, body.items.map((c) => c.id));
-      await publishCalendarFeed(req.user.id);
+      await linkEmailOrder(req.user.id, body.items);
+      queueCalendarFeed(req.user.id);
     }
     res.json(body);
   } catch (err) {
@@ -260,24 +263,33 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
       exemption_type,
     } = req.body;
 
-    await requireOwned('platform', vendor_id, req.user.id, 'Vendor');
-    await requireStoreAccount(account_id, vendor_id, req.user.id);
-    await requireOwned('paymentMethod', payment_method_id, req.user.id, 'Payment method');
-    const orderNumber = await checkAmazonOrderNumber(prisma, req.user.id, { vendorId: vendor_id, orderNumber: req.body.order_number });
+    const sale_price = has_sale === true && Number(rawSalePrice) > 0 ? rawSalePrice : null;
+    const platform_id = sale_price
+      ? (sale_tab === 'marketplace' ? (marketplace_platform_id || null) : (cashout_platform_id || null))
+      : null;
+    // Every check at once (one round trip), but answered in the order they
+    // were always made: purchase checks, then the quantity, then the sale's.
+    const purchaseChecks = checkInOrder([
+      requireOwned('platform', vendor_id, req.user.id, 'Vendor'),
+      requireStoreAccount(account_id, vendor_id, req.user.id),
+      requireOwned('paymentMethod', payment_method_id, req.user.id, 'Payment method'),
+      checkAmazonOrderNumber(prisma, req.user.id, { vendorId: vendor_id, orderNumber: req.body.order_number }),
+    ]);
+    const saleChecks = checkInOrder([
+      requireOwned('platform', platform_id, req.user.id, 'Sale platform'),
+      requireOwned('buyer', buyer_id, req.user.id, 'Buyer'),
+      requireOwned('paymentMethod', sale_shipping_payment_method_id, req.user.id, 'Shipping label card'),
+    ]);
+    saleChecks.catch(() => {}); // answered below, after the quantity check
+    const [, , , orderNumber] = await purchaseChecks;
     const { qty, statusChangedAt, data: purchaseData } = purchaseCreateData(req.user.id, { ...req.body, order_number: orderNumber });
 
-    const sale_price = has_sale === true && Number(rawSalePrice) > 0 ? rawSalePrice : null;
     const saleQty = sale_price ? (parseInt(qty_sold, 10) || qty) : 0;
     if (saleQty > qty) {
       return res.status(400).json({ error: 'Quantity sold cannot exceed quantity purchased' });
     }
-    const platform_id = sale_price
-      ? (sale_tab === 'marketplace' ? (marketplace_platform_id || null) : (cashout_platform_id || null))
-      : null;
-    const salePlatform = await requireOwned('platform', platform_id, req.user.id, 'Sale platform');
+    const [salePlatform] = await saleChecks;
     const saleWorkflow = statusTransitions.resolveSaleWorkflow(salePlatform && salePlatform.workflow_preset);
-    await requireOwned('buyer', buyer_id, req.user.id, 'Buyer');
-    await requireOwned('paymentMethod', sale_shipping_payment_method_id, req.user.id, 'Shipping label card');
 
     // Logged as one change (the purchase + any sale recorded with it) so the
     // whole add can be undone. The same request sent again with its
@@ -286,8 +298,9 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
       const { result: inventory, activity } = await activityLog.trackChange(tx, req.user.id, {
         action: 'create',
         recordType: 'purchase',
+        // A new purchase has only the sale recorded with it (if any).
         refs: async (t, made) => (made
-          ? { inventory: [made.id], sales: (await t.sales.findMany({ where: { inventory_id: made.id }, select: { id: true } })).map((s) => s.id) }
+          ? { inventory: [made.id], sales: sale_price ? (await t.sales.findMany({ where: { inventory_id: made.id }, select: { id: true } })).map((s) => s.id) : [] }
           : {}),
         recordId: (made) => made.id,
       }, async () => {
@@ -325,8 +338,8 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
     });
 
     if (!repeated) {
-      await linkEmailOrder(req.user.id, [body.id]);
-      await publishCalendarFeed(req.user.id);
+      await linkEmailOrder(req.user.id, [body]);
+      queueCalendarFeed(req.user.id);
     }
     res.json(body);
   } catch (err) {
@@ -425,7 +438,7 @@ router.put('/:id/transaction', isAuthenticated, validateBody(transactionEditBody
         return tracked.result;
       },
     });
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     const cashoutCommitPending = (await transactionCommitPending(req.params.id, before, req.body))
       || (await purchaseCommitPending(req.params.id, before, req.body));
     const cashoutTrackingChanged = cashoutCommitPending ? null : await transactionTrackingChanged(before, req.body);
@@ -612,7 +625,7 @@ router.put('/:id', isAuthenticated, validateBody(updateInventory), async (req, r
         data,
         include: { vendor: true, payment_method: true }
       }));
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     // A purchase tracking number may be the package going straight to the
     // cashout; the client asks before using it for a commit.
     const purchaseTracking = pendingCommit.newTracking(tracking_number, existing.tracking_number);
@@ -651,7 +664,7 @@ router.delete('/:id', isAuthenticated, async (req, res, next) => {
       refs: (t) => deletedPurchaseRefs(t, req.params.id),
     }, () => tx.inventory.delete({ where: { id: req.params.id } })));
 
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ success: true, activity_id: activity?.id ?? null, ...(cashoutWarning ? { cashout_warning: cashoutWarning } : {}) });
   } catch (err) {
     console.error('DELETE inventory error:', err);
@@ -689,7 +702,7 @@ router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBo
       return { ...transition, activity };
     });
 
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     // The recomputed actions travel with the record so the client can redraw
     // its buttons without a second request.
     const purchaseTracking = action === 'add_tracking'
