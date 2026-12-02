@@ -14,6 +14,7 @@ const { LEGACY_TO_RECEIVING_STATUS, legacyWorkflowStatus, allowedActions } = req
 const { computeCardDashboard } = require('./cardNetToPay');
 const { REPEAT_LABEL } = require('./reminders');
 const { attentionDetails } = require('./email/attention');
+const { listReviewItems } = require('./statusReview');
 const { getSettings: getEmailSettings, storesOff } = require('./email/settings');
 
 // How long something may sit before it becomes a to-do, in days.
@@ -929,6 +930,7 @@ function buildTodos(data, today) {
     ...recurringItems(data.recurring || [], today),
     ...reminderItems(data.reminders || [], today),
     ...emailItems(data.emailReview || { count: 0 }, data.emailAccounts || [], { ...(data.emailExtra || {}), today }),
+    ...(data.statusReview || []),
   ]);
   return items.sort((a, b) =>
     URGENCY_ORDER[a.urgency] - URGENCY_ORDER[b.urgency]
@@ -1197,7 +1199,10 @@ async function loadTodoData(prisma, userId, today) {
     for (const id of linked.flatMap((m) => m.record_ids)) skipTracking.add(id);
   }
 
-  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard, skipTracking,
+  // Records the old status dropdown marked without doing the real work.
+  const statusReview = await listReviewItems(prisma, userId);
+
+  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview,
     emailReview: { count: emailReviewCount || 0, newestId: emailReviewOrders?.[0]?.id || null, orders: await reviewOrders(prisma, userId, emailReviewOrders || []) }, emailAccounts: emailAccounts || [],
     emailExtra: { attention, taxForms: emailTaxForms || [], toAdd, toTrack: emailToTrack || [], toAddExpense: emailToAddExpense } };
 }

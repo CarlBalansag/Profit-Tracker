@@ -266,7 +266,8 @@ describe('purchase items', () => {
     addPurchase({ receiving_status: 'ON_HAND', purchase_date: day(-40), received_date: day(-35) });
     addPurchase({ receiving_status: 'ON_HAND', purchase_date: day(-40), received_date: day(-10) });
     addPurchase({ receiving_status: 'ON_HAND', purchase_date: day(-40), is_listed: true });
-    addPurchase({ receiving_status: 'ON_HAND', purchase_date: day(-40), cancelled_at: day(-1), tracking_number: null });
+    // A settled cancel (cancel_kind set); one with no answer yet is a status_review item (statusReview.test.mjs).
+    addPurchase({ receiving_status: 'ON_HAND', purchase_date: day(-40), cancelled_at: day(-1), cancel_kind: 'not_charged', tracking_number: null });
     const { body } = await list();
     expect(types(body.items).sort()).toEqual(['aging_stock', 'mark_received', 'pre_order', 'purchase_tracking']);
     expect(byType(body.items, 'aging_stock')[0].title).toBe('Sitting 35 days, not listed');

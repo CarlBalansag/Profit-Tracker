@@ -20,10 +20,13 @@ const refundIds = async (tx, inventoryId) =>
  * Runs inside the caller's transaction.
  *   record   the purchase as read (owned by userId)
  *   charged  true when the store charged you
+ *   review   true from the To-Do review of an old cancel (cancelled_at or a
+ *            Cancelled status but no answer yet): keeps its cancel date and
+ *            skips the receiving-step check, which old rows may not pass.
  * Returns { result: { record, refund, transition }, activity }.
  */
-async function cancelPurchase(tx, userId, record, { charged, now = new Date(), source, voidReason } = {}) {
-  if (record.cancelled_at || record.cancel_kind) throw requestError(409, 'This purchase was already cancelled');
+async function cancelPurchase(tx, userId, record, { charged, now = new Date(), source, voidReason, review = false } = {}) {
+  if (record.cancel_kind || (!review && record.cancelled_at)) throw requestError(409, 'This purchase was already cancelled');
   const sales = await tx.sales.findMany({ where: { inventory_id: record.id } });
   if (sales.some((sale) => isRealizedSale(sale) && statusTransitions.unitsHeld(sale) > 0)) {
     throw requestError(409, 'Cancel the sale first');
@@ -46,6 +49,14 @@ async function cancelPurchase(tx, userId, record, { charged, now = new Date(), s
           user_id: userId, amount: amount.toFixed(2), quantity, date: now, note: 'Order cancelled',
         }));
       }
+    }
+    if (review) {
+      const claim = await tx.inventory.updateMany({
+        where: { id: record.id, user_id: userId, cancel_kind: null },
+        data: { cancelled_at: record.cancelled_at || now, cancel_kind: charged ? 'refunded' : 'not_charged', qty_on_hand: 0 },
+      });
+      if (claim.count !== 1) throw requestError(409, 'Already sorted out');
+      return { record: await tx.inventory.findUnique({ where: { id: record.id } }), refund, transition: null };
     }
     const transition = await statusTransitions.applyTransition(tx, 'inventory', record, 'cancel', {
       user_id: userId, now, charged: charged === true, void_reason: voidReason,
