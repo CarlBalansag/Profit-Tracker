@@ -27,6 +27,10 @@ describe('dashboard summary card registry', () => {
       'avgCostPerUnit',
       'inventoryQty',
       'unitsSold',
+      'waitingForPayment',
+      'latePayouts',
+      'owedToYou',
+      'inbound',
     ]);
     expect(Object.values(STAT_CARD_REGISTRY).every(card => Boolean(card.description))).toBe(true);
     const quickInfoText = Object.values(STAT_CARD_REGISTRY)

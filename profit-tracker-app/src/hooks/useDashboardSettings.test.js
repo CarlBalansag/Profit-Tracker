@@ -42,3 +42,21 @@ describe('mergeDashboardSettings', () => {
     expect(merged.pipelineCards).toHaveLength(DEFAULT_DASHBOARD_SETTINGS.pipelineCards.length);
   });
 });
+
+describe('mergeDashboardSettings new options', () => {
+  it('fills in the pipeline, Recent Sales and To-Do options for older saved settings', () => {
+    const merged = mergeDashboardSettings({ version: 6, statCards: [] });
+    expect(merged.pipeline).toEqual({ hiddenSteps: [], emptySteps: 'all' });
+    expect(merged.recentSales).toEqual({ rows: 10, show: 'all' });
+    expect(merged.dashboardSections.find((s) => s.id === 'todo')).toMatchObject({ visible: true });
+  });
+
+  it('drops unknown steps and values it does not know', () => {
+    const merged = mergeDashboardSettings({
+      pipeline: { hiddenSteps: ['PAID', 'LISTED', 'PAID'], emptySteps: 'sometimes' },
+      recentSales: { rows: 999, show: 'unpaid' },
+    });
+    expect(merged.pipeline).toEqual({ hiddenSteps: ['PAID'], emptySteps: 'all' });
+    expect(merged.recentSales).toEqual({ rows: 10, show: 'unpaid' });
+  });
+});

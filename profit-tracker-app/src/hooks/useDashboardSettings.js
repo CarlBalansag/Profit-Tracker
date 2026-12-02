@@ -1,6 +1,13 @@
 import { useState, useCallback, useEffect } from 'react';
 import { apiFetch } from './useApi';
-import { DEFAULT_DASHBOARD_SETTINGS, PIPELINE_CARD_ID_ALIASES } from '../data/dashboardRegistry';
+import {
+  DEFAULT_DASHBOARD_SETTINGS,
+  PIPELINE_CARD_ID_ALIASES,
+  PIPELINE_STEPS,
+  PIPELINE_EMPTY_STEP_OPTIONS,
+  RECENT_SALES_ROW_OPTIONS,
+  RECENT_SALES_SHOW_OPTIONS,
+} from '../data/dashboardRegistry';
 
 const STORAGE_KEY_PREFIX = 'dashboard_settings';
 const SETTINGS_VERSION = 6;
@@ -24,6 +31,24 @@ const DEFAULT_STAT_CARD_ORDER = {
   totalCashback: 4,
   roi: 5,
 };
+
+const oneOf = (value, options, fallback) => (options.includes(value) ? value : fallback);
+
+// The Status Pipeline's options: steps you hid (known steps only) and what
+// happens to empty steps.
+function mergePipeline(stored = {}, defaults) {
+  return {
+    hiddenSteps: [...new Set((stored.hiddenSteps || []).filter((step) => PIPELINE_STEPS.includes(step)))],
+    emptySteps: oneOf(stored.emptySteps, PIPELINE_EMPTY_STEP_OPTIONS.map(([v]) => v), defaults.emptySteps),
+  };
+}
+
+function mergeRecentSales(stored = {}, defaults) {
+  return {
+    rows: oneOf(Number(stored.rows), RECENT_SALES_ROW_OPTIONS, defaults.rows),
+    show: oneOf(stored.show, RECENT_SALES_SHOW_OPTIONS.map(([v]) => v), defaults.show),
+  };
+}
 
 export function mergeDashboardSettings(stored, defaults = DEFAULT_DASHBOARD_SETTINGS) {
   // Keep supported saved items in their chosen order, drop retired ids, and
@@ -57,6 +82,8 @@ export function mergeDashboardSettings(stored, defaults = DEFAULT_DASHBOARD_SETT
     pipelineCards: mergeList(migratePipelineIds(stored.pipelineCards ?? []), defaults.pipelineCards),
     chartSeries: mergeList(stored.chartSeries ?? [], defaults.chartSeries),
     recentSalesColumns: mergeList(stored.recentSalesColumns ?? [], defaults.recentSalesColumns),
+    pipeline: mergePipeline(stored.pipeline, defaults.pipeline),
+    recentSales: mergeRecentSales(stored.recentSales, defaults.recentSales),
     glass: {
       ...DEFAULT_GLASS_SETTINGS,
       ...(stored.glass || {}),

@@ -137,7 +137,7 @@ const PHONE_GRID_CLASS = 'grid grid-cols-2 gap-2 pb-1';
  * status dropdown and a check mark to move it to another step. Steps slide in, out and along
  * when the data or the tab changes.
  */
-export default function WorkflowPipeline({ pipeline, pending = false, onNavigate, hideEmpty = false }) {
+export default function WorkflowPipeline({ pipeline, pending = false, onNavigate, hideEmpty = false, hiddenSteps = [] }) {
   const [openStatus, setOpenStatus] = useState(null);
   // The step whose whole list is showing (not just the first 20).
   const [allFor, setAllFor] = useState(null);
@@ -149,7 +149,10 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
   // With hideEmpty (the All tab), only the steps that have something in them,
   // so the strip fits what's actually going on; otherwise every step of the
   // workflow, 0 or not. Always in workflow order.
-  const stages = (pipeline?.stages || []).filter((stage) => !hideEmpty || stage.count > 0);
+  // Steps hidden in Dashboard settings never show.
+  const stages = (pipeline?.stages || [])
+    .filter((stage) => !hiddenSteps.includes(stage.status))
+    .filter((stage) => !hideEmpty || stage.count > 0);
   const open = stages.find((stage) => stage.status === openStatus);
 
   // Which steps just arrived (to bring them in left to right) and whether any
