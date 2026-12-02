@@ -2,6 +2,7 @@ const { updateInventory, updateSale, createSale } = require('../validation/schem
 const { requireOwned, resolveStoreAccountUpdate } = require('./ownership');
 const statusTransitions = require('./statusTransitions');
 const { saleTaxFields } = require('./saleTax');
+const { cashbackAfterEdit } = require('./decimalFinance');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const dateValue = value => value ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00.000Z` : value) : null;
@@ -35,6 +36,19 @@ function saleStatusEdit(existing, sale) {
     ...statusTransitions.leaveExceptionPatch(existing, target),
   };
 }
+
+// On hand after an edit: today's on hand moved by the change in units bought
+// and in units sales hold. Moving it (rather than recomputing purchased minus
+// sold) keeps a count the owner corrected by hand. Shared by the purchase
+// PUT, this batch edit and MCP update_purchase.
+function nextOnHand(existing, { purchased, heldBefore = 0, heldAfter = 0 }) {
+  return (Number(existing.qty_on_hand) || 0) + (purchased - (Number(existing.qty_purchased) || 0)) - (heldAfter - heldBefore);
+}
+
+// An edit doesn't set on hand; one that sends it must send the value the edit
+// leaves (old clients send purchased minus sold, which is that value unless the
+// count was corrected). Corrections go through the Restore stock action.
+const ON_HAND_EDIT_MESSAGE = 'On-hand quantity follows the quantities in this edit. Use Restore stock to correct the count.';
 
 function writable(data, schema) {
   const result = {};
@@ -96,19 +110,25 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
     }
     // Units out of stock: still held by sales (sold minus units back in stock
     // from them) plus units sent back to the store.
-    const sold = sales.reduce((sum, sale) => sum + held(sale), 0)
-      + (payload.newSale?.quantity ?? 0) + (existing.refunded_qty || 0);
+    const heldBefore = sales.reduce((sum, sale) => sum + statusTransitions.unitsHeld(sale), 0);
+    const heldAfter = sales.reduce((sum, sale) => sum + held(sale), 0) + (payload.newSale?.quantity ?? 0);
+    const sold = heldAfter + (existing.refunded_qty || 0);
     const purchased = payload.inventory.qty_purchased ?? existing.qty_purchased;
     if (sold > purchased) throw fail(400, 'Quantity purchased cannot be lower than units sold or returned to the store');
-    if (payload.inventory.qty_on_hand !== undefined && payload.inventory.qty_on_hand !== purchased - sold) {
-      throw fail(400, 'On-hand quantity must equal purchased quantity minus sold quantity');
+    const onHand = nextOnHand(existing, { purchased, heldBefore, heldAfter });
+    if (onHand < 0) throw fail(400, 'Quantity purchased cannot be lower than units sold or returned to the store');
+    if (payload.inventory.qty_on_hand !== undefined && payload.inventory.qty_on_hand !== onHand) {
+      throw fail(400, ON_HAND_EDIT_MESSAGE);
     }
 
-    const inventoryData = { ...writable(payload.inventory, updateInventory), qty_purchased: purchased, qty_on_hand: purchased - sold };
+    const inventoryData = { ...writable(payload.inventory, updateInventory), qty_purchased: purchased, qty_on_hand: onHand };
     delete inventoryData.account_id;
     // Same rule as PUT /api/inventory/:id: no gift card, no gift card cost.
     if (inventoryData.gift_card_amount === 0) inventoryData.gift_card_cost = null;
     if (nextAccountId !== undefined) inventoryData.account_id = nextAccountId;
+    // A saved cashback amount follows a change to what the card was charged.
+    const nextCashback = cashbackAfterEdit(existing, inventoryData, payload.inventory.cashback_earned);
+    if (nextCashback !== undefined) inventoryData.cashback_earned = nextCashback;
     // Same rules as PUT /api/inventory/:id: a first tracking number is only
     // valid while the purchase is still on its way, and it moves the status
     // along unless this save picked a different status itself.
@@ -169,4 +189,4 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
   }));
 }
 
-module.exports = { editTransaction };
+module.exports = { editTransaction, nextOnHand, ON_HAND_EDIT_MESSAGE };

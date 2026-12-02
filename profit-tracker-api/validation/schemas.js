@@ -314,6 +314,7 @@ const statusActionBody = z.object({
   amount: decimalAmount({ optional: true }),
   paid_reference: optionalString,
   reference: optionalString,
+  payout_account: optionalString,
   // Cancel: did the store charge you? (services/cancelPurchase.js)
   charged: z.boolean().optional(),
   // Mark Return Received with fewer units than the sale holds: money given back.

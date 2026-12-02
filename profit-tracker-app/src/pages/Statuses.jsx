@@ -11,7 +11,7 @@ import MoreActionsMenu from '../components/UI/MoreActionsMenu';
 import QuickStatusSelect from '../components/UI/QuickStatusSelect';
 import { detectCarrier } from '../utils/carrier';
 import ExtraBoxes from '../components/Sales/ExtraBoxes';
-import { saleEconomics } from '../../../shared/finance.mjs';
+import { expectedPayout } from '../../../shared/finance.mjs';
 import { localToday } from '../utils/returnWindow';
 import { inputCls } from '../utils/formHelpers';
 import LoadError from '../components/UI/LoadError';
@@ -493,7 +493,7 @@ function RecordCard({ record, quickStatus = false, inPackage = false }) {
 function GroupMarkPaid({ records }) {
   const payable = records.filter((record) => record.__kind === 'sale'
     && (record.allowed_actions || []).some((entry) => entry.action === 'mark_paid'));
-  const expected = payable.reduce((sum, sale) => sum + (Number(saleEconomics({}, sale).revenue) || 0), 0);
+  const expected = payable.reduce((sum, sale) => sum + (Number(expectedPayout(sale)) || 0), 0);
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState(localToday());
   const [amount, setAmount] = useState('');

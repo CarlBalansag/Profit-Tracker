@@ -10,11 +10,11 @@
 // which have workflow_status = NULL, is classified exactly as it was before.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { isRealizedSale as isRealizedSaleShared } from '../../shared/finance.mjs';
+import { isRealizedSale as isRealizedSaleShared, expectedPayout as expectedPayoutShared } from '../../shared/finance.mjs';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
-const { isRealizedSale } = require('../services/decimalFinance.js');
+const { isRealizedSale, expectedPayout } = require('../services/decimalFinance.js');
 const {
   EXCLUDED_FROM_FINANCIALS,
   WORKFLOW_TO_LEGACY_SALE_STATUS,
@@ -132,6 +132,13 @@ describe('isRealizedSale: the new workflow_status column', () => {
 });
 
 describe('shared/finance.mjs stays identical to services/decimalFinance.js', () => {
+  it('agrees on the expected payout, with and without a card-paid label', () => {
+    const base = { quantity: 2, unit_price: 150, commission_fee: 15, sale_shipping: 12, refunded_amount: 30 };
+    for (const sale of [base, { ...base, sale_shipping_payment_method_id: 'card' }, {}]) {
+      expect(expectedPayoutShared(sale)).toBe(expectedPayout(sale).toNumber());
+    }
+  });
+
   it('agrees on every combination of the two columns', () => {
     const workflowInputs = [...UNSET_WORKFLOW_STATUS, ...SALE_EXCEPTION_STATUSES, ...Object.values(SALE_STATUSES_BY_WORKFLOW).flat(), 'cancelled'];
     for (const workflow_status of workflowInputs) {

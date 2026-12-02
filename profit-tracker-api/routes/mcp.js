@@ -13,13 +13,14 @@ const prisma = require('../prisma');
 const { decimal } = require('../services/money');
 const { listRefunds, recordRefund, removeRefund, fullRefund } = require('../services/refunds');
 const activityLog = require('../services/activityLog');
-const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, heldSaleQuantity, countsAsPurchase, COUNTING_PURCHASE_WHERE } = require('../services/decimalFinance');
+const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, heldSaleQuantity, countsAsPurchase, COUNTING_PURCHASE_WHERE, cashbackAfterEdit } = require('../services/decimalFinance');
 const { payoutStatus } = require('../services/payoutStatus');
 const { markSalesPaid } = require('../services/markSalesPaid');
 const bookkeeping = require('../services/bookkeeping');
 const { normalizeExternalId, findExpenseByExternalId, duplicateError, isExternalIdConflict } = require('../services/expenseExternalId');
 const { MANUAL_EXPENSE_CATEGORIES, normalizeExpenseCategory } = require('../services/expenseCategories');
 const statusTransitions = require('../services/statusTransitions');
+const { nextOnHand } = require('../services/transactionEdit');
 const { cancelPurchase } = require('../services/cancelPurchase');
 const { saleTaxFields } = require('../services/saleTax');
 const { detectCarrier } = require('../services/tracking');
@@ -1162,10 +1163,13 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         let newQtyPurchased = existing.qty_purchased;
         let newQtyOnHand = existing.qty_on_hand;
         if (qty !== undefined) {
-          const sold = existing.qty_purchased - existing.qty_on_hand;
-          if (qty < sold) throw Object.assign(new Error(`Cannot set qty below ${sold}, the amount already sold from this purchase`), { toolError: true });
+          // On hand moves by the change, so a count corrected by hand survives.
+          const sales = await tx.sales.findMany({ where: { inventory_id: purchase_id } });
+          const outOfStock = sales.reduce((sum, sale) => sum + statusTransitions.unitsHeld(sale), 0) + (existing.refunded_qty || 0);
+          const minimum = Math.max(outOfStock, existing.qty_purchased - existing.qty_on_hand);
+          newQtyOnHand = nextOnHand(existing, { purchased: qty });
+          if (qty < outOfStock || newQtyOnHand < 0) throw Object.assign(new Error(`Cannot set qty below ${minimum}, the amount already sold or out of stock from this purchase`), { toolError: true });
           newQtyPurchased = qty;
-          newQtyOnHand = qty - sold;
         }
 
         const data = {};
@@ -1214,6 +1218,13 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         }
         if (tax_exempt !== undefined && tax_exempt !== existing.tax_exempt) { data.tax_exempt = tax_exempt; changes.push({ field: 'tax_exempt', oldValue: existing.tax_exempt, newValue: tax_exempt }); }
         if (notes !== undefined && notes !== (existing.notes || '')) { data.notes = notes; changes.push({ field: 'notes', oldValue: existing.notes, newValue: notes }); }
+
+        // A saved cashback amount follows a change to cost or quantity.
+        const nextCashback = cashbackAfterEdit(existing, data);
+        if (nextCashback !== undefined && nextCashback !== toNum(existing.cashback_earned)) {
+          data.cashback_earned = nextCashback;
+          changes.push({ field: 'cashback_earned', oldValue: existing.cashback_earned, newValue: nextCashback });
+        }
 
         if (Object.keys(data).length === 0) return existing;
 

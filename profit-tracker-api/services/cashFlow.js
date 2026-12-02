@@ -16,7 +16,7 @@
 // the payments made to it, so a bill is "what was charged in that statement
 // cycle, less store refunds" (see cardBalances). Cashback is left out of cash in, because the card pays it out on
 // its own schedule.
-const { Decimal, decimal, isRealizedSale, countsAsPurchase, grossBatchCost, batchCost, keptQuantity, heldSaleQuantity, allocatedCost, saleEconomics } = require('./decimalFinance');
+const { Decimal, decimal, isRealizedSale, countsAsPurchase, grossBatchCost, batchCost, keptQuantity, heldSaleQuantity, allocatedCost, saleEconomics, expectedPayout } = require('./decimalFinance');
 const { payoutStatus } = require('./payoutStatus');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const { ACCOUNT_SELECT, ownAccount } = require('./storeAccounts');
@@ -129,10 +129,12 @@ const exactSale = (sale) => {
 const paidDateOf = (sale) => sale.paid_at || sale.payout_date || sale.completed_at || sale.sale_date;
 
 // What the buyer/platform paid you for a sale, before any later buyer refund
-// (refunds go out as their own line on the day they happened).
-function payoutAmountOf(sale, revenue) {
+// (refunds go out as their own line on the day they happened). Without a
+// recorded amount it is the expected payout (a label paid by card never came
+// out of it) with buyer refunds added back.
+function payoutAmountOf(sale) {
   if (sale.paid_amount !== null && sale.paid_amount !== undefined) return decimal(sale.paid_amount);
-  const beforeRefunds = revenue.plus(decimal(sale.refunded_amount || 0));
+  const beforeRefunds = expectedPayout(sale).plus(decimal(sale.refunded_amount || 0));
   const short = decimal(sale.payout_short_amount || 0);
   return beforeRefunds.minus(short);
 }
@@ -184,10 +186,9 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
   const sales = rawSales.map(exactSale);
   const expenses = rawExpenses.map((e) => withExactFields(e, MAPPINGS.expense));
 
-  const realized = sales.filter(isRealizedSale).map((sale) => {
-    const { revenue } = saleEconomics(sale.inventory, sale);
-    return { sale, revenue, status: payoutStatus(sale) };
-  });
+  // `revenue` here is what the sale should pay out (expectedPayout): a label
+  // paid by card is not owed by the buyer or platform.
+  const realized = sales.filter(isRealizedSale).map((sale) => ({ sale, revenue: expectedPayout(sale), status: payoutStatus(sale) }));
 
   // ── Payout speed per buyer/platform, from sales that have been paid ──────
   const paidDays = new Map();
@@ -377,12 +378,17 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
   const monthly = new Map(monthKeys.map((m) => [m, { month: m, payouts: zero(), storeRefunds: zero(), purchases: zero(), expenses: zero(), buyerRefunds: zero() }]));
   // A buyer refund counts only while its sale does: once every unit came back
   // (Returned) or the sale was cancelled, its money in and out both drop.
-  const countedSaleIds = new Set(realized.map(({ sale }) => sale.id));
-  const countedSale = (r) => Boolean(r.sale_id) && countedSaleIds.has(r.sale_id);
+  // A refund dated on or before the day the sale's payout was recorded was
+  // already taken out of that payout (the recorded amount is what arrived),
+  // so it isn't money out a second time. One after the payout still is.
+  const countedSales = new Map(realized.map(({ sale }) => [sale.id, sale]));
+  const inPayout = (r, sale) => Boolean(sale.paid_at) && sale.paid_amount !== null && sale.paid_amount !== undefined
+    && utcDay(r.date) <= utcDay(sale.paid_at);
+  const countedSale = (r) => Boolean(r.sale_id) && countedSales.has(r.sale_id) && !inPayout(r, countedSales.get(r.sale_id));
   const addTo = (date, field, amount) => { const row = monthly.get(monthKey(date)); if (row) row[field] = row[field].plus(amount); };
-  realized.forEach(({ sale, revenue, status }) => {
+  realized.forEach(({ sale, status }) => {
     if (status === 'unpaid') return;
-    addTo(paidDateOf(sale), 'payouts', payoutAmountOf(sale, revenue));
+    addTo(paidDateOf(sale), 'payouts', payoutAmountOf(sale));
   });
   inventories.forEach((inv) => addTo(inv.purchase_date, 'purchases', grossBatchCost(inv)));
   expenses.forEach((e) => addTo(e.date, 'expenses', decimal(e.amount || 0)));
@@ -443,7 +449,7 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
   const putIn = inventories.reduce((s, inv) => s.plus(batchCost(inv)), zero());
   const inStock = inventories.reduce((s, inv) => s.plus(allocatedCost(inv, inv.qty_on_hand)), zero());
   const stockUnits = inventories.reduce((n, inv) => n + (inv.qty_on_hand || 0), 0);
-  const paidBack = realized.reduce((s, { sale, revenue, status }) => (status === 'unpaid' ? s : s.plus(payoutAmountOf(sale, revenue))), zero())
+  const paidBack = realized.reduce((s, { sale, status }) => (status === 'unpaid' ? s : s.plus(payoutAmountOf(sale))), zero())
     .minus(refunds.filter(countedSale).reduce((s, r) => s.plus(decimal(r.amount || 0)), zero()));
   const unpaidCount = owed.reduce((n, g) => n + g.count, 0);
 
@@ -544,7 +550,7 @@ async function computeCashFlowPeriod(prisma, userId, { date = '30 Days', from, t
       // Items sold together are one sale.
       const key = sale.sale_group_id || sale.id;
       if (inside(sale.sale_date)) { sold = sold.plus(revenue); soldSales.add(key); }
-      if (status !== 'unpaid' && inside(paidDateOf(sale))) { paid = paid.plus(payoutAmountOf(sale, revenue)); paidSales.add(key); }
+      if (status !== 'unpaid' && inside(paidDateOf(sale))) { paid = paid.plus(payoutAmountOf(sale)); paidSales.add(key); }
     });
     const purchases = inventories.filter((inv) => inside(inv.purchase_date)).reduce((t, inv) => t.plus(grossBatchCost(inv)), zero());
     const spentOnExpenses = expenses.filter((e) => inside(e.date)).reduce((t, e) => t.plus(decimal(e.amount || 0)), zero());

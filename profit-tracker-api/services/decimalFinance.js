@@ -115,6 +115,31 @@ function inventoryCashback(inventory = {}, rate = effectiveCashbackRate(inventor
   return batchCost(inventory).times(number(rate)).div(100);
 }
 
+// A purchase with a saved rate stores its cashback as an amount, so an edit
+// to what the card was charged (cost, quantity, tax, shipping, fees, gift
+// card) or to the rate must move that amount with it. Returns the new amount,
+// or undefined when there is nothing to write: no saved rate (the cashback is
+// worked out live from the card) or none of those fields changed.
+const CASHBACK_BASIS_FIELDS = ['unit_purchase_cost', 'qty_purchased', 'sales_tax', 'shipping_cost_inbound', 'fees', 'gift_card_amount', 'cashback_rate'];
+function recomputeCashbackEarned(before = {}, after = {}) {
+  if (after.cashback_rate === null || after.cashback_rate === undefined) return undefined;
+  const changed = CASHBACK_BASIS_FIELDS.some(field => number(before[field]) !== number(after[field])
+    || (before[field] === null || before[field] === undefined) !== (after[field] === null || after[field] === undefined));
+  if (!changed) return undefined;
+  const earned = grossBatchCost(after).times(Math.max(0, number(after.cashback_rate))).div(100);
+  return Decimal.max(0, earned).toDecimalPlaces(2).toNumber();
+}
+
+// The cashback amount an edit should save, or undefined to leave it alone.
+// `sentEarned` is the amount the request itself carried: it wins when it is a
+// new value. The detail window always sends back the amount it loaded, so an
+// unchanged amount counts as not sent and the amount follows the edit.
+function cashbackAfterEdit(existing = {}, data = {}, sentEarned) {
+  const own = sentEarned !== undefined && sentEarned !== null && number(sentEarned) !== number(existing.cashback_earned);
+  if (own) return undefined;
+  return recomputeCashbackEarned(existing, { ...existing, ...data });
+}
+
 function allocatedCashback(inventory = {}, quantity = 0, rate = effectiveCashbackRate(inventory)) {
   const kept = keptQuantity(inventory);
   return kept > 0
@@ -138,4 +163,13 @@ function saleEconomics(inventory = {}, sale = {}, rate = effectiveCashbackRate(i
   return { cost, revenue, cashback, grossProfit, netProfit: grossProfit.plus(cashback) };
 }
 
-module.exports = { Decimal, decimal, isRealizedSale, countsAsPurchase, isAwaitingCancelReview, COUNTING_PURCHASE_WHERE, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, heldSaleQuantity, allocatedCost, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics };
+// What a sale's payout should be: its revenue (price less fees, the label and
+// buyer refunds), except that a label paid by card never came out of the
+// payout, so it is added back. Mark Paid prefills, the Owed list and
+// Completed all use this; the label stays a cost in profit either way.
+function expectedPayout(sale = {}) {
+  const { revenue } = saleEconomics({}, sale);
+  return sale.sale_shipping_payment_method_id ? revenue.plus(decimal(sale.sale_shipping || 0)) : revenue;
+}
+
+module.exports = { Decimal, decimal, isRealizedSale, countsAsPurchase, isAwaitingCancelReview, COUNTING_PURCHASE_WHERE, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, heldSaleQuantity, allocatedCost, effectiveCashbackRate, inventoryCashback, recomputeCashbackEarned, cashbackAfterEdit, allocatedCashback, saleEconomics, expectedPayout };
