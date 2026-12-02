@@ -27,7 +27,7 @@ describe('which account names show', () => {
 describe('ItemNameButton with an account', () => {
   it('adds the account after the name for a multi-account store', () => {
     const { container } = render(<ItemNameButton inventoryId="i1" account="Markuz" storeId="amz">Echo Dot</ItemNameButton>);
-    expect(container.querySelector('[data-store-account]').textContent).toBe(' · Markuz');
+    expect(container.querySelector('[data-store-account]').textContent).toBe(' · Markuz');
     expect(container).toHaveTextContent('Echo Dot · Markuz');
   });
   it('shows just the name for a one-account store or no account', () => {
