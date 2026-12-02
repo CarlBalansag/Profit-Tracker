@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { RefreshCw, ExternalLink, Save, ChevronRight, Pencil } from 'lucide-react';
 import LoadError from '../components/UI/LoadError';
 import ExtraBoxes from '../components/Sales/ExtraBoxes';
+import { NOT_TRACKABLE_MESSAGE } from '../utils/trackingStatus';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────
 function timeAgo(iso) {
@@ -49,12 +50,14 @@ const STATUS_COLORS = {
 const INBOUND_RECEIVING_STATUSES = ['PRE_ORDER', 'PURCHASED', 'INBOUND'];
 const OUTBOUND_WORKFLOW_STATUSES = ['AWAITING_SHIPMENT', 'OUTBOUND'];
 
-const NOT_TRACKABLE_MESSAGE = {
-  not_configured: 'Carrier API not set up',
-  restricted: 'Carrier restricts this number',
-  unrecognized: 'Unrecognized carrier format',
-  error: 'Check failed — try again',
-};
+// The store account a sold item was bought on (e.g. which Amazon account),
+// worded like the Statuses page: "from Amazon · CBAmazon". Null without one.
+function storeAccountOf(sale) {
+  const account = sale.inventory?.account?.name;
+  if (!account) return null;
+  const store = sale.inventory?.vendor?.name;
+  return store ? `from ${store} · ${account}` : `from ${account}`;
+}
 
 // ─── Status cell ────────────────────────────────────────────────────────────────
 function TrackingStatusCell({ trackingNumber, trackingInfo }) {
@@ -94,6 +97,26 @@ function CellLabel({ children }) {
   return <span className="md:hidden text-[11px] uppercase font-semibold text-gray-500 tracking-wider mr-2">{children}</span>;
 }
 
+// The Item cell's second line. Outbound rows show the store account the item
+// was bought on ("from Amazon · CBAmazon"), since where it goes has its own
+// Sent to column; inbound rows show the store it comes from.
+function ItemSubline({ row, showSentTo }) {
+  if (!showSentTo) return <p className="text-xs text-gray-500">{row.counterpart}</p>;
+  if (!row.storeAccount) return null;
+  return <p data-store-account className="text-xs text-gray-500 line-clamp-2 break-words">{row.storeAccount}</p>;
+}
+
+// Where an outbound package is going: the sale's platform (eBay, a cash-out)
+// or, for a direct sale, the buyer. Blank when the sale names neither.
+function SentToCell({ sentTo }) {
+  return (
+    <td className={`${sentTo ? 'block' : 'hidden'} md:table-cell px-4 py-2 md:py-3`}>
+      <CellLabel>Sent to</CellLabel>
+      {sentTo && <span className="text-xs text-gray-300 break-words">{sentTo}</span>}
+    </td>
+  );
+}
+
 // Shared responsive classes: a bordered card block below md, a plain table row at md+.
 const ROW_CLASS = 'block md:table-row mb-3 last:mb-0 md:mb-0 rounded-xl md:rounded-none border border-white/10 md:border-0 md:border-b md:border-white/5 overflow-hidden hover:bg-white/2 transition-colors';
 const CELL_FIRST = 'block md:table-cell px-4 pt-3 md:py-3';
@@ -121,7 +144,7 @@ const TRACKING_FORM = 'flex flex-col sm:flex-row items-stretch sm:items-center g
 // control -- correcting one item's number there is an ordinary single-record
 // edit, and if the result no longer matches its siblings it correctly leaves
 // the group on the next render instead of being held together artificially.
-function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving, inPackage = false }) {
+function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving, inPackage = false, showSentTo = false, onCheckBox, checkingBoxes }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(row.trackingNumber || '');
   const chip = detectCarrier(row.trackingNumber);
@@ -142,7 +165,7 @@ function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving, inP
     <tr className={ROW_CLASS}>
       <td className={CELL_FIRST}>
         <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60">{row.product}</p>
-        <p className="text-xs text-gray-500">{row.counterpart}</p>
+        <ItemSubline row={row} showSentTo={showSentTo} />
       </td>
       <td className={CELL_MID}>
         <CellLabel>Tracking #</CellLabel>
@@ -202,10 +225,18 @@ function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving, inP
               </button>
             </div>
             {/* Under a shared-number summary the boxes show once, up there. */}
-            {row.sale && !inPackage && <ExtraBoxes sale={row.sale} />}
+            {row.sale && !inPackage && (
+              <ExtraBoxes
+                sale={row.sale}
+                onCheckBox={onCheckBox && (n => onCheckBox(row.id, n))}
+                checkingBox={checkingBoxes?.get(row.id) ?? null}
+                checkDisabled={checkDisabled}
+              />
+            )}
           </>
         )}
       </td>
+      {showSentTo && <SentToCell sentTo={row.sentTo} />}
       <td className={CELL_MID}>
         <CellLabel>Status</CellLabel>
         <TrackingStatusCell trackingNumber={row.trackingNumber} trackingInfo={row.trackingInfo} />
@@ -244,7 +275,7 @@ function groupByTracking(rows) {
 }
 
 // ─── A collapsible row for multiple entries sharing one tracking number ──────────
-function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave, savingId }) {
+function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave, savingId, showSentTo = false, onCheckBox, checkingBoxes }) {
   const [expanded, setExpanded] = useState(false);
   const first = items[0];
   const chip = detectCarrier(first.trackingNumber);
@@ -257,6 +288,9 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
   const names = [...new Set(items.map(r => r.product))];
   const contents = names.length > 1 ? `${names.slice(0, 2).join(', ')}${names.length > 2 ? ` + ${names.length - 2} more` : ''}` : null;
   const anyChecking = items.some(r => checkingIds.has(r.id));
+  const places = [...new Set(items.map(r => r.sentTo).filter(Boolean))];
+  const accounts = [...new Set(items.map(r => r.storeAccount))];
+  const sharedAccount = accounts.length === 1 ? accounts[0] : null;
 
   return (
     <>
@@ -276,6 +310,7 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
               <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60">{label}</p>
               {contents && <p className="text-xs text-gray-400 md:truncate md:max-w-40 2xl:max-w-60">{contents}</p>}
               <p className="text-xs text-gray-500">{sameProduct ? `${items.length} entries` : `${items.length} items`}{combinedQty ? ` · ${combinedQty} units` : ''}</p>
+              {showSentTo && sharedAccount && <p data-store-account className="text-xs text-gray-500 line-clamp-2 break-words">{sharedAccount}</p>}
             </div>
           </div>
         </td>
@@ -292,8 +327,16 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
             </button>
           )}
           <p className="text-xs text-gray-400 mt-1 tabular-nums break-all">{first.trackingNumber}</p>
-          {first.sale && <ExtraBoxes sale={first.sale} />}
+          {first.sale && (
+            <ExtraBoxes
+              sale={first.sale}
+              onCheckBox={onCheckBox && (n => onCheckBox(first.id, n))}
+              checkingBox={checkingBoxes?.get(first.id) ?? null}
+              checkDisabled={checkDisabled}
+            />
+          )}
         </td>
+        {showSentTo && <SentToCell sentTo={places.join(', ')} />}
         <td className={CELL_MID}>
           <CellLabel>Status</CellLabel>
           <TrackingStatusCell trackingNumber={first.trackingNumber} trackingInfo={first.trackingInfo} />
@@ -333,6 +376,7 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
           onSave={onSave}
           saving={savingId === item.id}
           inPackage
+          showSentTo={showSentTo}
         />
       ))}
     </>
@@ -347,6 +391,7 @@ function UntrackedRow({ row, onSave, saving }) {
       <td className={CELL_FIRST}>
         <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60">{row.product}</p>
         <p className="text-xs text-gray-500">{row.counterpart}</p>
+        {row.storeAccount && <p data-store-account className="text-xs text-gray-500 line-clamp-2 break-words">{row.storeAccount}</p>}
         {row.shipped && <p className="text-xs text-gray-400">Shipped. Add the tracking number when you have it.</p>}
       </td>
       <td className={CELL_MID}>
@@ -377,7 +422,7 @@ function UntrackedRow({ row, onSave, saving }) {
 }
 
 // ─── One Inbound/Outbound section ────────────────────────────────────────────────
-function ShippingSection({ title, subtitle, rows, onSave, onCheck, checkingIds, savingId, checkDisabled }) {
+function ShippingSection({ title, subtitle, rows, onSave, onCheck, checkingIds, savingId, checkDisabled, showSentTo = false, onCheckBox, checkingBoxes }) {
   const [view, setView] = useState('tracked');
   const tracked = rows.filter(r => r.trackingNumber);
   const untracked = rows.filter(r => !r.trackingNumber);
@@ -422,6 +467,7 @@ function ShippingSection({ title, subtitle, rows, onSave, onCheck, checkingIds, 
               {view === 'tracked' ? (
                 <>
                   <th className="px-4 py-2.5">Tracking #</th>
+                  {showSentTo && <th className="px-4 py-2.5">Sent to</th>}
                   <th className="px-4 py-2.5">Status</th>
                   <th className="px-4 py-2.5 text-right">Actions</th>
                 </>
@@ -436,15 +482,15 @@ function ShippingSection({ title, subtitle, rows, onSave, onCheck, checkingIds, 
           <tbody className="block md:table-row-group">
             {current.length === 0 && (
               <tr>
-                <td colSpan={4} className="block md:table-cell px-4 py-8 text-center text-sm text-gray-500">
+                <td colSpan={view === 'tracked' && showSentTo ? 5 : 4} className="block md:table-cell px-4 py-8 text-center text-sm text-gray-500">
                   {view === 'tracked' ? 'Nothing in transit right now.' : 'Nothing is waiting on a tracking number.'}
                 </td>
               </tr>
             )}
             {view === 'tracked'
               ? trackedGroups.map(items => items.length === 1
-                  ? <TrackedRow key={items[0].id} row={items[0]} onCheck={onCheck} checking={checkingIds.has(items[0].id)} checkDisabled={checkDisabled} onSave={onSave} saving={savingId === items[0].id} />
-                  : <GroupedTrackedRow key={items[0].trackingNumber} items={items} onCheck={onCheck} checkingIds={checkingIds} checkDisabled={checkDisabled} onSave={onSave} savingId={savingId} />)
+                  ? <TrackedRow key={items[0].id} row={items[0]} onCheck={onCheck} checking={checkingIds.has(items[0].id)} checkDisabled={checkDisabled} onSave={onSave} saving={savingId === items[0].id} showSentTo={showSentTo} onCheckBox={onCheckBox} checkingBoxes={checkingBoxes} />
+                  : <GroupedTrackedRow key={items[0].trackingNumber} items={items} onCheck={onCheck} checkingIds={checkingIds} checkDisabled={checkDisabled} onSave={onSave} savingId={savingId} showSentTo={showSentTo} onCheckBox={onCheckBox} checkingBoxes={checkingBoxes} />)
               : current.map(row => <UntrackedRow key={row.id} row={row} onSave={onSave} saving={savingId === row.id} />)}
           </tbody>
         </table>
@@ -459,6 +505,8 @@ export default function Shipping() {
   const { data: sales = [], isLoading: loadingSales, isLoadingError: salesFailed, refetch: refetchSales } = useSales();
   const invalidate = useInvalidate();
   const [checkingIds, setCheckingIds] = useState(() => new Set());
+  // Extra boxes being checked on their own: sale id -> box number.
+  const [checkingBoxes, setCheckingBoxes] = useState(() => new Map());
   const [savingId, setSavingId] = useState(null);
   const [rateLimit, setRateLimit] = useState(null); // { remaining, resetAt } | null
 
@@ -498,6 +546,8 @@ export default function Shipping() {
     id: sale.id,
     product: sale.inventory?.product_name || 'Item',
     counterpart: sale.platform?.name || sale.buyer?.name || '—',
+    sentTo: sale.platform?.name || sale.buyer?.name || null,
+    storeAccount: storeAccountOf(sale),
     date: sale.sale_date,
     qty: sale.quantity,
     trackingNumber: sale.tracking_number || null,
@@ -529,10 +579,13 @@ export default function Shipping() {
     }
   };
 
-  const checkTrackingOne = async (endpoint, id) => {
-    setCheckingIds(prev => new Set(prev).add(id));
+  const checkTrackingOne = async (endpoint, id, box) => {
+    if (box) setCheckingBoxes(prev => new Map(prev).set(id, box));
+    else setCheckingIds(prev => new Set(prev).add(id));
     try {
-      const res = await apiFetch(`${endpoint}/${id}/track`, { method: 'POST' });
+      const res = await apiFetch(`${endpoint}/${id}/track`, box
+        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ box }) }
+        : { method: 'POST' });
       const data = await res.json().catch(() => ({}));
       if (res.status === 429) {
         setRateLimit({ remaining: 0, resetAt: new Date(Date.now() + (data.retryAfterSeconds || 3600) * 1000).toISOString() });
@@ -546,8 +599,15 @@ export default function Shipping() {
       toast.error('Failed to check status: ' + err.message);
       return true; // already surfaced — keep going for the rest of the group
     } finally {
-      setCheckingIds(prev => { const next = new Set(prev); next.delete(id); return next; });
+      if (box) setCheckingBoxes(prev => { const next = new Map(prev); next.delete(id); return next; });
+      else setCheckingIds(prev => { const next = new Set(prev); next.delete(id); return next; });
     }
+  };
+
+  // One extra box of a sale, checked on its own.
+  const checkBox = async (saleId, box) => {
+    await checkTrackingOne('/api/sales', saleId, box);
+    invalidate.sales();
   };
 
   // Accepts either a single record id or an array (a group sharing one
@@ -590,7 +650,7 @@ export default function Shipping() {
       {(loadingInventory || loadingSales) ? (
         <div className="flex items-center justify-center py-16 text-sm text-gray-500">Loading…</div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
+        <div className="grid grid-cols-1 2xl:grid-cols-2 gap-5 items-start">
           <ShippingSection
             title="Inbound Shipping"
             subtitle="Purchases on their way to you — they leave this list once received"
@@ -610,6 +670,9 @@ export default function Shipping() {
             checkingIds={checkingIds}
             savingId={savingId}
             checkDisabled={rateLimited}
+            showSentTo
+            onCheckBox={checkBox}
+            checkingBoxes={checkingBoxes}
           />
         </div>
       )}

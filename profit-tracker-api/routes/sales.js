@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { queueCalendarFeed } = require('../services/calendarFeed');
 const { requireOwned, checkInOrder } = require('../services/ownership');
 const { saleTaxFields } = require('../services/saleTax');
-const { checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes } = require('../services/tracking');
+const { checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes, refreshOneExtraBox } = require('../services/tracking');
 const statusTransitions = require('../services/statusTransitions');
 const activityLog = require('../services/activityLog');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
@@ -613,9 +613,14 @@ router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBo
   }
 });
 
-// POST /api/sales/:id/track - refresh live carrier status for this sale's tracking number
+// POST /api/sales/:id/track - refresh live carrier status for this sale's tracking number.
+// With { box: "<number>" } it checks just that extra box of the sale.
 router.post('/:id/track', isAuthenticated, async (req, res, next) => {
   try {
+    const box = req.body?.box;
+    if (box !== undefined && (typeof box !== 'string' || !box.trim())) {
+      return res.status(400).json({ error: "box must be one of the sale's extra tracking numbers" });
+    }
     const existing = await prisma.sales.findUnique({
       where: { id: req.params.id },
       include: { inventory: true },
@@ -626,11 +631,26 @@ router.post('/:id/track', isAuthenticated, async (req, res, next) => {
     if (!existing.tracking_number) {
       return res.status(400).json({ error: 'No tracking number set for this sale' });
     }
+    if (box !== undefined && !(existing.extra_tracking_numbers || []).includes(box.trim())) {
+      return res.status(400).json({ error: 'That box is not on this sale' });
+    }
 
     const rate = await checkTrackingRateLimit(prisma, req.user.id);
     if (!rate.allowed) {
       res.set('Retry-After', String(rate.retryAfterSeconds));
       return res.status(429).json({ error: 'Too many tracking checks. Please try again later.', retryAfterSeconds: rate.retryAfterSeconds });
+    }
+
+    if (box !== undefined) {
+      const checked = await refreshOneExtraBox({
+        prisma, userId: req.user.id, sale: existing, boxNumber: box.trim(),
+      });
+      const updated = checked.sales.find((row) => row.id === req.params.id) || existing;
+      return res.json({
+        ...withActions(exactSale(updated)),
+        box_info: checked.box_info,
+        rate_limit: { remaining: rate.remaining, resetAt: rate.resetAt },
+      });
     }
 
     // More boxes: check each one first, so the first box's check below only
