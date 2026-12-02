@@ -16,6 +16,8 @@ const data = {
   recentTransactions: [
     { id: 'sale-1', product: 'Big TV', cost: 1234.5, revenue: 2345.6, profit: 1111.1, status: 'SHIPPED_IN', buyer: 'Unknown', date: '2026-11-01', quantity: 2 },
     { id: 'sale-2', product: 'Old Row', cost: 10, revenue: 20, profit: 0.4, status: null, buyer: 'Unknown', date: '2026-11-01', quantity: 1 },
+    // A sale step from the status workflow, as the server sends it.
+    { id: 'sale-3', product: 'New Step', cost: 5, revenue: 9, profit: 4, status: 'AWAITING_SHIPMENT', buyer: 'Unknown', date: '2026-11-01', quantity: 1 },
   ],
   pipelineCounts: { 'Pre Order': 1234 },
   workflowPipelines: {
@@ -69,6 +71,8 @@ describe.each(['premium', 'glass'])('Dashboard display in the %s style', (style)
     const { container } = mount(style);
     expect(container.textContent).not.toMatch(/SHIPPED_IN/);
     expect(screen.getAllByText('Shipped In').length).toBeGreaterThan(0);
+    expect(container.textContent).not.toMatch(/AWAITING_SHIPMENT/);
+    expect(container.textContent).toMatch(/Sold — Waiting to Ship/);
   });
 
   it('labels a row with no stored status as Sold', () => {
