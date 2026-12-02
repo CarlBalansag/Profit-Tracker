@@ -13,6 +13,7 @@ import { returnWindowStatus } from '../utils/returnWindow';
 import { recordStatusLabel } from '../data/statusWorkflow';
 import LoadError from '../components/UI/LoadError';
 import { useMatchMedia } from '../hooks/useMatchMedia';
+import QuickStatusSelect from '../components/UI/QuickStatusSelect';
 
 // The batch whose return window runs out first, so a collapsed group still
 // warns about it. Closed windows only count when no batch is still open.
@@ -57,6 +58,29 @@ const StatusBadge = ({ status }) => (
     {recordStatusLabel(status)}
   </span>
 );
+
+// A purchase whose status can be changed right here: it has an arrival status
+// and the server allows correcting it (the same rule QuickStatusSelect checks).
+// Anything else, such as an old row with no arrival status yet, keeps the
+// read-only badge and is set from Statuses or the edit form instead.
+const canChangeStatus = (item) => Boolean(item.receiving_status)
+  && (item.allowed_actions || []).some(a => a.action === 'correct_status' && !a.initial);
+
+// The status control for one purchase: the shared dropdown + apply button
+// (same endpoint, allowed list, Cancel dialog and Undo as Statuses), or the
+// badge when it can't be changed here.
+const StatusControl = ({ item, className = 'w-44' }) => (canChangeStatus(item)
+  ? <QuickStatusSelect record={item} kind="inventory" className={className} />
+  : <StatusBadge status={item.status} />);
+
+// Phones: the dropdown gets its own full-width line so it's easy to tap and
+// doesn't squeeze the product name.
+const PhoneStatusRow = ({ item }) => (canChangeStatus(item) ? (
+  <div className="mt-2 flex items-center gap-3">
+    <span className="shrink-0 text-[11px] text-gray-500">Status</span>
+    <QuickStatusSelect record={item} kind="inventory" className="min-w-0 flex-1" />
+  </div>
+) : null);
 
 // One centred cell of the Qty / Aging / Cost strip. Centred columns with thin
 // dividers stay balanced at any phone width instead of drifting left.
@@ -112,7 +136,9 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
               <div className="min-w-0">
                 <div className="flex items-start justify-between gap-2">
                   <p className="min-w-0 text-sm font-semibold leading-snug text-gray-200">{group.product_name}</p>
-                  {statuses.size === 1 ? <StatusBadge status={item.status} /> : <span className="shrink-0 text-xs text-gray-400">Mixed</span>}
+                  {isMulti
+                    ? (statuses.size === 1 ? <StatusBadge status={item.status} /> : <span className="shrink-0 text-xs text-gray-400">Mixed</span>)
+                    : !canChangeStatus(item) && <StatusBadge status={item.status} />}
                 </div>
                 <div className="mt-0.5 flex items-center gap-1 text-[11px] text-gray-500">
                   <span className="truncate">{isMulti ? `${group.entries.length} purchase entries` : (item.category || 'Uncategorized')}</span>
@@ -137,6 +163,8 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
                 ${money(isMulti ? group.totalCost : allocatedCost(item, item.qty_on_hand))}
               </PhoneStat>
             </div>
+
+            {!isMulti && <PhoneStatusRow item={item} />}
 
             <div className="mt-2 flex min-h-[36px] items-center justify-between gap-3">
               <EbayLink name={group.product_name} />
@@ -163,7 +191,7 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
                         {entry.category || 'Uncategorized'} · #{entry.order_number || entry.id.slice(0, 8)}
                       </p>
                       <div className="flex shrink-0 items-center gap-2">
-                        <StatusBadge status={entry.status} />
+                        {!canChangeStatus(entry) && <StatusBadge status={entry.status} />}
                         <SellLink item={entry} />
                       </div>
                     </div>
@@ -182,6 +210,7 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
                         </PhoneStat>
                       </div>
                     </div>
+                    <PhoneStatusRow item={entry} />
                   </li>
                 ))}
               </ul>
@@ -382,9 +411,7 @@ const Inventory = () => {
                       </a>
                     </td>
                     <td data-label="Status" className="px-4 py-5">
-                      <span className={`px-2 py-1 rounded text-[11px] font-bold tracking-wider border uppercase ${STATUS_COLORS[item.status] || STATUS_COLORS.PURCHASED}`}>
-                        {recordStatusLabel(item.status)}
-                      </span>
+                      <StatusControl item={item} />
                     </td>
                     <td className="px-4 py-5 text-right">
                       <Link to="/add-sale" state={{ inventoryId: item.id }} aria-label={`Sell ${item.product_name}`} className="page-btn page-btn-secondary page-btn-sm">
@@ -504,9 +531,7 @@ const Inventory = () => {
                         {/* eBay column — empty on child rows */}
                         <td className="px-4 py-3.5" />
                         <td data-label="Status" className="px-4 py-3.5">
-                          <span className={`px-2 py-1 rounded text-[11px] font-bold tracking-wider border uppercase ${STATUS_COLORS[item.status] || STATUS_COLORS.PURCHASED}`}>
-                            {recordStatusLabel(item.status)}
-                          </span>
+                          <StatusControl item={item} />
                         </td>
                         <td className="px-4 py-3.5 text-right">
                           <Link to="/add-sale" state={{ inventoryId: item.id }} aria-label={`Sell ${item.product_name}`} className="page-btn page-btn-secondary page-btn-sm">
