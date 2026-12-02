@@ -133,7 +133,18 @@ const withCurrent = (list, current) => (current && !list.includes(current) ? [..
 const SALE_STATUSES = ['SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
 // The status filter lists what rows show: a purchase's arrival status or Sold,
 // and a sale's step on Statuses.
-const FILTER_STATUSES = [...new Set([...INVENTORY_RECEIVING_STATUSES, 'SOLD', ...SALE_STATUS_ORDER])];
+// The status filter's two groups. A value is "buy:STATUS" or "sale:STATUS",
+// so a status both sides can have (Cancelled, Returned) filters only the
+// side it was picked under. A bare status (passed in from another page)
+// still matches either side.
+const FILTER_STATUS_GROUPS = [
+  { label: 'Purchases', type: 'buy', statuses: [...INVENTORY_RECEIVING_STATUSES, 'SOLD', 'CANCELLED', 'RETURNED'] },
+  { label: 'Sales', type: 'sale', statuses: SALE_STATUS_ORDER },
+];
+const parseStatusFilter = (value) => {
+  const [type, status] = value.includes(':') ? value.split(':') : ['', value];
+  return { type, status };
+};
 
 // The column list, defaults and saved choice live in utils/transactionColumns.
 
@@ -792,7 +803,12 @@ const Transactions = () => {
       if (!row.product.toLowerCase().includes(q) && !row.vendor.toLowerCase().includes(q) && !row.platform.toLowerCase().includes(q))
         return false;
     }
-    if (filterStatus && statusKey(row.displayStatus || row.status) !== statusKey(filterStatus)) return false;
+    if (filterStatus) {
+      const { type, status } = parseStatusFilter(filterStatus);
+      if (type === 'buy' && row.isSale) return false;
+      if (type === 'sale' && !row.isSale) return false;
+      if (statusKey(row.displayStatus || row.status) !== statusKey(status)) return false;
+    }
     if (filterVendorId && row.vendorId !== filterVendorId) return false;
     if (filterPlatformId && row.platformId !== filterPlatformId) return false;
     if (filterPaymentId && row.paymentMethodId !== filterPaymentId) return false;
@@ -1118,7 +1134,11 @@ const Transactions = () => {
               className="bg-[#16181d] border border-white/5 rounded-lg px-3 py-2 text-sm text-gray-300 focus:outline-none focus:border-white/20 appearance-none"
             >
               <option value="">All Statuses</option>
-              {FILTER_STATUSES.map(s => <option key={s} value={s}>{s === 'SOLD' ? 'Sold (none left)' : anyStatusLabel(s)}</option>)}
+              {FILTER_STATUS_GROUPS.map(g => (
+                <optgroup key={g.type} label={g.label}>
+                  {g.statuses.map(s => <option key={s} value={`${g.type}:${s}`}>{s === 'SOLD' ? 'Sold (none left)' : anyStatusLabel(s)}</option>)}
+                </optgroup>
+              ))}
             </select>
             <select
               aria-label="Filter by store"
