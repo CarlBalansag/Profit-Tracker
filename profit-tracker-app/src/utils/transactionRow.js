@@ -1,4 +1,4 @@
-import { allocatedCost, allocatedCashback, effectiveCashbackRate, saleEconomics, isRealizedSale, keptQuantity, heldSaleQuantity } from '../../../shared/finance.mjs';
+import { allocatedCost, allocatedCashback, effectiveCashbackRate, saleEconomics, isRealizedSale, keptQuantity, heldSaleQuantity, countsAsPurchase } from '../../../shared/finance.mjs';
 import { purchaseDisplayStatus, partlySoldText, purchaseArrivalStatus, purchaseEditStatus, saleShownStatus } from './purchaseSold';
 
 // The rows Transactions lists, and that the transaction detail window opens
@@ -16,6 +16,10 @@ export const saleKind = (sale) => {
 // refunds. It stays listed sold or not.
 export function purchaseRow(inv) {
   const keptUnits = keptQuantity(inv);
+  // A cancel you weren't charged for counts in no total (as on the Dashboard);
+  // any cancel shows as Cancelled, whatever arrival status it had.
+  const counts = countsAsPurchase(inv);
+  const cancelled = Boolean(inv.cancelled_at || inv.cancel_kind);
   return {
     id: inv.id + '_unsold',
     rawId: inv.id,
@@ -32,16 +36,16 @@ export function purchaseRow(inv) {
     rawQtyOnHand: inv.qty_on_hand,
     rawQtyPurchased: inv.qty_purchased,
     rawCost: inv.unit_purchase_cost,
-    cost: allocatedCost(inv, keptUnits),
+    cost: counts ? allocatedCost(inv, keptUnits) : 0,
     rawSale: null,
     sale: null,
     profit: null,
-    cashback: allocatedCashback(inv, keptUnits, effectiveCashbackRate(inv)),
+    cashback: counts ? allocatedCashback(inv, keptUnits, effectiveCashbackRate(inv)) : 0,
     payment: inv.payment_method?.name || '',
     paymentMethodId: inv.payment_method_id || '',
     status: inv.status || 'PURCHASED',
     // Shown: the arrival status Statuses uses, or Sold once none are left.
-    displayStatus: purchaseDisplayStatus(inv, purchaseArrivalStatus(inv)),
+    displayStatus: cancelled ? 'CANCELLED' : purchaseDisplayStatus(inv, purchaseArrivalStatus(inv)),
     editStatus: purchaseEditStatus(inv),
     soldText: partlySoldText(inv),
     tax: Number(inv.sales_tax) || 0,
@@ -52,7 +56,7 @@ export function purchaseRow(inv) {
     refundedAmount: Number(inv.refunded_amount) || 0,
     refundedUnits: Number(inv.refunded_qty) || 0,
     orderNumber: inv.order_number || null,
-    cancelled: Boolean(inv.cancelled_at),
+    cancelled,
     notes: inv.notes || null,
   };
 }

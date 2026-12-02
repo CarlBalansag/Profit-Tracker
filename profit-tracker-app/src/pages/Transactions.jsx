@@ -94,7 +94,7 @@ function RowStatus({ row }) {
   return (
     <>
       <StatusBadge status={row.displayStatus || row.status} />
-      {row.cancelled && (
+      {row.cancelled && (row.displayStatus || row.status) !== 'CANCELLED' && (
         <span className="px-1.5 py-0.5 rounded text-[11px] font-semibold border text-red-300 border-red-500/40 bg-red-500/10 whitespace-nowrap">Cancelled</span>
       )}
       {row.soldText && <span className="text-[11px] text-gray-500 whitespace-nowrap">{row.soldText}</span>}
@@ -343,6 +343,14 @@ const Transactions = () => {
   const [visibleCols, setVisibleCols] = useState(() => loadVisibleCols(localStorage));
   const [columnOrder, setColumnOrder] = useState(() => loadColumnOrder(localStorage));
   const [colsOpen, setColsOpen] = useState(false);
+  // The Columns menu opens toward the side with room (the button can sit at
+  // the left edge on a phone).
+  const [colsAlignLeft, setColsAlignLeft] = useState(false);
+  const toggleCols = () => {
+    const rect = colsRef.current?.getBoundingClientRect();
+    if (rect) setColsAlignLeft(rect.right - 224 < 8 && rect.left + 224 <= window.innerWidth - 8);
+    setColsOpen((v) => !v);
+  };
   const colsRef = useRef(null);
   const tableScrollRef = useRef(null);
   const topScrollRef = useRef(null);
@@ -942,13 +950,13 @@ const Transactions = () => {
         <div className="flex items-center gap-2">
           <div ref={colsRef} className="relative">
             <button
-              onClick={() => setColsOpen(v => !v)}
+              onClick={toggleCols}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${colsOpen ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300' : 'border-white/10 bg-white/[0.02] text-gray-300 hover:bg-white/5'}`}
             >
               <Columns className="w-3.5 h-3.5" /> Columns
             </button>
             {colsOpen && (
-              <div className="absolute top-full right-0 mt-1.5 z-50 w-56 max-w-[calc(100vw-2rem)] max-h-[min(70vh,32rem)] overflow-y-auto overscroll-contain rounded-xl bg-[#16181d] border border-white/10 shadow-2xl p-3">
+              <div className={`absolute top-full ${colsAlignLeft ? 'left-0' : 'right-0'} mt-1.5 z-50 w-56 max-w-[calc(100vw-2rem)] max-h-[min(70vh,32rem)] overflow-y-auto overscroll-contain rounded-xl bg-[#16181d] border border-white/10 shadow-2xl p-3`}>
                 <div className="flex items-center justify-between mb-2">
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Toggle Columns</p>
                   <button
