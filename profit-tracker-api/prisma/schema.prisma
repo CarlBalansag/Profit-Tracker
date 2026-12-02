@@ -1422,6 +1422,9 @@ model EmailMessage {
   parser_version   Int?
   extracted_at     DateTime?
   extract_error    String?
+  // A read email that couldn't be fetched again for a newer reader keeps its
+  // earlier read; this is when that last failed (tried again after a week).
+  fetch_failed_at  DateTime?
   attachment_name  String? // a PDF invoice was attached (name only; E6)
   // Where the order ships, as "CITY, ST" only (never the name or street).
   // Read from Amazon emails, where it tells resale (shipped out of state) from personal.

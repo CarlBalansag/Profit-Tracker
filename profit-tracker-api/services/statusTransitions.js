@@ -752,6 +752,10 @@ function legacyStatusEditPatch(existing = {}, legacyStatus) {
 const resolveSaleWorkflow = (preset) =>
   SALE_STATUSES_BY_WORKFLOW[preset] ? preset : DEFAULT_SALE_WORKFLOW;
 
+// The workflow preset a platform of this type starts with: a cashout's sales
+// take the cash-out steps; other types have none (the standard path).
+const presetForType = (type) => (type === 'Cashout' ? 'CASHOUT' : null);
+
 // The legacy sale vocabulary only ever described the standard ship-out path, so
 // a non-standard workflow takes the status at the same position in its own path
 // (legacy SOLD on a DIRECT_LOCAL sale is AWAITING_HANDOFF, not AWAITING_SHIPMENT).
@@ -966,6 +970,7 @@ module.exports = {
   legacySaleStatusPatch,
   legacyWorkflowStatus,
   resolveSaleWorkflow,
+  presetForType,
   trackingAttached,
   // Status Pipeline bucket bridge (display only, see above)
   pipelineBucketOf,

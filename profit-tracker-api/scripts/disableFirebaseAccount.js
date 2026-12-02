@@ -6,6 +6,9 @@ async function disable({ prisma, auth, userId }) {
   if (!userId) throw new Error('Exact user ID required');
   const identity = await prisma.$transaction(async tx => {
     await tx.user.update({ where: { id: userId }, data: { login_disabled: true } });
+    // Its API keys (MCP) are revoked for good: turning the login back on
+    // later doesn't bring them back.
+    await tx.apiKey.updateMany({ where: { user_id: userId, revoked_at: null }, data: { revoked_at: new Date() } });
     const identity = await tx.firebaseIdentity.findUnique({ where: { user_id: userId } });
     if (identity) await tx.firebaseSession.updateMany({ where: { identity_id: identity.id }, data: { revoked: true } });
     return identity;
