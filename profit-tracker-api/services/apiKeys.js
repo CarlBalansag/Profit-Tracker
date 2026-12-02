@@ -59,6 +59,8 @@ async function verifyApiKey(token) {
   if (!token) return null;
   const key = await prisma.apiKey.findUnique({ where: { key_hash: hashToken(token) }, include: { user: true } });
   if (!key || key.revoked_at) return null;
+  // A disabled account's keys stop working too, not just its logins.
+  if (key.user?.login_disabled) return null;
   return key;
 }
 

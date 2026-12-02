@@ -91,3 +91,61 @@ describe('api-keys route (Settings page backend)', () => {
     expect(list.body.some(k => k.id === created.body.id)).toBe(true);
   });
 });
+
+describe('a disabled account', () => {
+  const requireApi = createRequire(import.meta.url);
+  const express = requireApi('express');
+  const { apiKeyAuth } = requireApi('../middleware/apiKeyAuth.js');
+  const mcpRouter = requireApi('../routes/mcp.js');
+  const { disable } = requireApi('../scripts/disableFirebaseAccount.js');
+  const prisma = requireApi('../prisma.js');
+  const userRow = () => harness.db.user.find((u) => u.id === harness.ids.user);
+  const mcpStatus = async (token) => {
+    const app = express();
+    app.use(express.json());
+    app.use('/mcp', apiKeyAuth, mcpRouter);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      return res.status;
+    } finally {
+      server.close();
+    }
+  };
+
+  it("its API keys stop working, even ones that weren't revoked", async () => {
+    const { token } = await createApiKey(harness.ids.user, 'Claude MCP');
+    expect(await mcpStatus(token)).toBe(200);
+    userRow().login_disabled = true;
+    expect(await verifyApiKey(token)).toBeNull();
+    expect(await mcpStatus(token)).toBe(401);
+  });
+
+  it('the disable script revokes the account\'s keys and no one else\'s', async () => {
+    const mine = await createApiKey(harness.ids.user, 'Mine');
+    const theirs = await createApiKey(harness.ids.other, 'Theirs');
+    // The in-memory DB has no Firebase tables; this account has no Firebase login.
+    const fake = {
+      $transaction: (fn) => fn({
+        user: prisma.user,
+        apiKey: prisma.apiKey,
+        firebaseIdentity: { findUnique: async () => null },
+        firebaseSession: { updateMany: async () => ({ count: 0 }) },
+      }),
+    };
+    await disable({ prisma: fake, auth: null, userId: harness.ids.user });
+    expect(userRow().login_disabled).toBe(true);
+    const row = (id) => harness.db.apiKey.find((k) => k.id === id);
+    expect(row(mine.record.id).revoked_at).toBeInstanceOf(Date);
+    expect(row(theirs.record.id).revoked_at ?? null).toBeNull();
+    // Turning the login back on doesn't bring the revoked key back.
+    userRow().login_disabled = false;
+    expect(await verifyApiKey(mine.token)).toBeNull();
+    expect((await verifyApiKey(theirs.token)).id).toBe(theirs.record.id);
+  });
+});
