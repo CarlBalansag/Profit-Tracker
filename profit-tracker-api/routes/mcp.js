@@ -20,6 +20,7 @@ const bookkeeping = require('../services/bookkeeping');
 const { normalizeExternalId, findExpenseByExternalId, duplicateError, isExternalIdConflict } = require('../services/expenseExternalId');
 const { MANUAL_EXPENSE_CATEGORIES, normalizeExpenseCategory } = require('../services/expenseCategories');
 const statusTransitions = require('../services/statusTransitions');
+const { cancelPurchase } = require('../services/cancelPurchase');
 const { saleTaxFields } = require('../services/saleTax');
 const { detectCarrier } = require('../services/tracking');
 const { computeCardDashboard, nextDueDate } = require('../services/cardNetToPay');
@@ -1782,13 +1783,14 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     || String(sale.status || '').toUpperCase() === 'CANCELLED';
 
   server.registerTool('void_purchase', {
-    description: 'Void a mistaken purchase by cancelling it; its sales must be voided first.',
+    description: 'Void a mistaken or cancelled purchase; its sales must be voided first. Set charged true when the store charged the card and refunded it (records the rest of the charge as one refund dated today); leave it out when the order was never charged (it then counts nowhere).',
     inputSchema: z.object({
       purchase_id: z.string().uuid(),
       reason: z.string().trim().min(1).max(500),
+      charged: z.boolean().optional(),
       confirm: confirmFlag,
     }).strict(),
-  }, async ({ purchase_id, reason, confirm }) => {
+  }, async ({ purchase_id, reason, charged, confirm }) => {
     try {
       const updated = await prisma.$transaction(async (tx) => {
         const existing = await tx.inventory.findUnique({ where: { id: purchase_id } });
@@ -1807,7 +1809,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         // either committed (and is seen below) or waits for this to finish.
         const claim = await tx.inventory.updateMany({
           where: { id: purchase_id, user_id: userId, cancelled_at: null },
-          data: { void_reason: reason },
+          data: { qty_on_hand: { increment: 0 } },
         });
         if (claim.count !== 1) throw toolError('Purchase was already cancelled');
 
@@ -1820,21 +1822,22 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           throw toolError(`Purchase still has ${live.length} sale(s) that are not voided or cancelled; void them first: ${live.map((s) => s.id).join(', ')}`);
         }
 
-        const transition = await statusTransitions.applyTransition(tx, 'inventory', existing, 'cancel', { user_id: userId });
-        await activityLog.logStatus(tx, userId, 'inventory', existing,
-          { ...transition, data: { ...transition.data, void_reason: reason } },
-          { source: 'assistant' });
+        const { result: cancelled } = await cancelPurchase(tx, userId, existing, {
+          charged: charged === true, source: 'assistant', voidReason: reason,
+        });
+        const transition = cancelled.transition;
         await recordChanges(tx, userId, 'Inventory', purchase_id, [
           { field: 'voided', oldValue: null, newValue: new Date(transition.record.cancelled_at).toISOString() },
           { field: 'void_reason', oldValue: existing.void_reason ?? null, newValue: reason },
         ]);
         return transition.record;
       });
-      await logWrite(userId, apiKeyId, 'void_purchase', { purchase_id, reason, confirm });
+      await logWrite(userId, apiKeyId, 'void_purchase', { purchase_id, reason, charged, confirm });
       return jsonResult({
         id: updated.id,
         item: updated.product_name,
         cancelled_at: new Date(updated.cancelled_at).toISOString(),
+        cancel_kind: updated.cancel_kind,
         void_reason: updated.void_reason,
       });
     } catch (err) {

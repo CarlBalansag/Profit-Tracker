@@ -10,6 +10,7 @@ const { saleTaxFields } = require('../services/saleTax');
 const { withReceiptLink } = require('../services/privateReceipts');
 const { checkTrackingRateLimit, refreshSharedTracking } = require('../services/tracking');
 const statusTransitions = require('../services/statusTransitions');
+const { cancelPurchase } = require('../services/cancelPurchase');
 const activityLog = require('../services/activityLog');
 const { deletedPurchaseRefs } = require('../services/purchaseRefs');
 const { editTransaction } = require('../services/transactionEdit');
@@ -648,6 +649,11 @@ router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBo
 
     const payload = { ...statusTransitions.actionPayload(action, req.body), user_id: req.user.id };
     const result = await prisma.$transaction(async (tx) => {
+      // Cancel may record a refund too; both go in one Activity entry.
+      if (action === 'cancel') {
+        const { result: cancelled, activity } = await cancelPurchase(tx, req.user.id, existing, { charged: payload.charged });
+        return { record: cancelled.record, activity };
+      }
       const transition = await statusTransitions.applyTransition(tx, 'inventory', existing, action, payload);
       // Logged in the same transaction, so every action shows in Activity and
       // can be undone from there or from the toast (activity_id below).

@@ -338,10 +338,27 @@ const INVENTORY_TRANSITIONS = {
   unlist: () => ({ data: { is_listed: false } }),
   // A cancelled purchase has no receiving status of its own: cancelled_at is
   // the marker, and the receiving status records how far it had got.
-  cancel: (record, payload, now) => ({ data: { cancelled_at: now } }),
+  // cancel_kind says whether the store charged you; either way no stock is
+  // left. Only services/cancelPurchase.js calls this, so a charged cancel's
+  // refund is always written first, in the same transaction.
+  cancel: (record, payload, now) => ({
+    data: {
+      cancelled_at: now,
+      cancel_kind: payload.charged === true ? 'refunded' : 'not_charged',
+      qty_on_hand: 0,
+      ...(payload.void_reason ? { void_reason: payload.void_reason } : {}),
+    },
+    // A charged cancel's refund already took the stock in this transaction.
+    guardQuantity: payload.charged !== true,
+    guard: { cancelled_at: null },
+  }),
   // Manual quantity correction. Guarded on the quantity it was computed from so
   // two people adjusting the same batch cannot both win.
   restore_inventory: (record, payload) => {
+    // Required here, not at the top: decimalFinance requires this module.
+    if (!require('./decimalFinance').countsAsPurchase(record)) {
+      throw transitionError(409, "This purchase was cancelled, so its stock can't be adjusted");
+    }
     const target = Number(payload.qty_on_hand);
     if (!Number.isInteger(target) || target < 0 || target > record.qty_purchased) {
       throw transitionError(400, 'Quantity on hand must be between 0 and the quantity purchased');
@@ -506,6 +523,10 @@ const parseActionDate = (value) => {
 // "now" for nothing. The plan's form field names (paid_date, amount, reference)
 // and the stored column names are both accepted.
 const REQUIRED_ACTION_PAYLOADS = {
+  cancel: (body) => {
+    if (typeof body.charged !== 'boolean') throw transitionError(400, 'Say whether you were charged');
+    return { charged: body.charged };
+  },
   mark_paid: (body) => {
     const paid_at = parseActionDate(body.paid_at ?? body.paid_date);
     if (!paid_at) throw transitionError(400, 'Payment date is required');
@@ -577,7 +598,7 @@ async function applyTransition(tx, kind, record, action, payload = {}) {
   const user_id = ownerOf(kind, record, payload);
   if (!user_id) throw transitionError(400, 'Record owner is required');
 
-  const { data: change, restores, guardQuantity } = build(record, payload, now);
+  const { data: change, restores, guardQuantity, guard } = build(record, payload, now);
   // Dual-write (checkpoint 3): the legacy `status` column is still what every
   // financial screen reads (services/decimalFinance.js, shared/finance.mjs), so
   // a sale transition landing on an exception status that has a legacy
@@ -607,6 +628,7 @@ async function applyTransition(tx, kind, record, action, payload = {}) {
         user_id,
         receiving_status: record.receiving_status ?? null,
         ...(guardQuantity ? { qty_on_hand: record.qty_on_hand } : {}),
+        ...(guard || {}),
       },
       data,
     });

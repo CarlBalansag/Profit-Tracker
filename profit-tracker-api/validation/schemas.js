@@ -309,6 +309,8 @@ const statusActionBody = z.object({
   amount: decimalAmount({ optional: true }),
   paid_reference: optionalString,
   reference: optionalString,
+  // Cancel: did the store charge you? (services/cancelPurchase.js)
+  charged: z.boolean().optional(),
 });
 
 const createExpense = z.object({

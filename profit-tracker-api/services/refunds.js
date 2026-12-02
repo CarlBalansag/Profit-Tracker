@@ -47,8 +47,11 @@ async function recordRefund(userId, { inventory_id, sale_id, amount: rawAmount, 
   return { ...toJson(created), activity_id: activity.id };
 }
 
-async function refundPurchase(userId, inventoryId, amount, quantity, refundData, options) {
-  const raw = await prisma.inventory.findUnique({ where: { id: inventoryId } });
+// The refund write itself, inside the caller's transaction. Logs nothing: the
+// caller writes the Activity entry (a cancel logs the refund and the cancel as
+// one change). Returns { refund, inventory } (inventory as read before).
+async function refundPurchaseInTx(tx, userId, inventoryId, amount, quantity, refundData) {
+  const raw = await tx.inventory.findUnique({ where: { id: inventoryId } });
   if (!raw || raw.user_id !== userId) throw requestError(404, 'Purchase not found or access denied');
   const inv = withExactFields(raw, MAPPINGS.inventory);
   if (quantity > inv.qty_on_hand) {
@@ -59,14 +62,19 @@ async function refundPurchase(userId, inventoryId, amount, quantity, refundData,
   if (refunded.plus(amount).greaterThan(gross)) {
     throw requestError(400, `Refunds can't add up to more than the purchase cost ($${money(gross)}; $${money(refunded)} already refunded)`);
   }
+  const claim = await tx.inventory.updateMany({
+    where: { id: inventoryId, user_id: userId, qty_on_hand: inv.qty_on_hand, refunded_qty: inv.refunded_qty || 0, refunded_amount: raw.refunded_amount ?? 0 },
+    data: { qty_on_hand: { decrement: quantity }, refunded_qty: { increment: quantity }, refunded_amount: { increment: amount.toFixed(2) } },
+  });
+  if (claim.count !== 1) throw requestError(409, 'Purchase changed while saving. Reload and retry.');
+  const refund = await tx.refund.create({ data: { ...refundData, inventory_id: inventoryId } });
+  return { refund, inventory: inv };
+}
+
+async function refundPurchase(userId, inventoryId, amount, quantity, refundData, options) {
   return prisma.$transaction(async (tx) => {
-    const claim = await tx.inventory.updateMany({
-      where: { id: inventoryId, user_id: userId, qty_on_hand: inv.qty_on_hand, refunded_qty: inv.refunded_qty || 0, refunded_amount: raw.refunded_amount ?? 0 },
-      data: { qty_on_hand: { decrement: quantity }, refunded_qty: { increment: quantity }, refunded_amount: { increment: amount.toFixed(2) } },
-    });
-    if (claim.count !== 1) throw requestError(409, 'Purchase changed while saving. Reload and retry.');
-    const refund = await tx.refund.create({ data: { ...refundData, inventory_id: inventoryId } });
-    const activity = await activityLog.logRefund(tx, userId, 'refund.add', refund, { ...options, productName: inv.product_name });
+    const { refund, inventory } = await refundPurchaseInTx(tx, userId, inventoryId, amount, quantity, refundData);
+    const activity = await activityLog.logRefund(tx, userId, 'refund.add', refund, { ...options, productName: inventory.product_name });
     return { refund, activity };
   });
 }
@@ -185,4 +193,4 @@ async function fullRefund(userId, { inventory_id, sale_id }, { keep = false } = 
   return { amount, quantity: keep ? 0 : units, units };
 }
 
-module.exports = { listRefunds, recordRefund, removeRefund, fullRefund };
+module.exports = { listRefunds, recordRefund, removeRefund, fullRefund, refundPurchaseInTx };

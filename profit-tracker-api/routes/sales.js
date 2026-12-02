@@ -14,7 +14,7 @@ const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { markPaidBatch } = require('../validation/schemas');
 const { markSalesPaid, isCompletable } = require('../services/markSalesPaid');
 const { Decimal } = require('../services/money');
-const { saleEconomics } = require('../services/decimalFinance');
+const { saleEconomics, countsAsPurchase } = require('../services/decimalFinance');
 const { z } = require('zod');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const cashoutCommits = require('../services/cashouts/commits');
@@ -138,6 +138,9 @@ function saleCreateFields(body, platform) {
 // Takes `qty` units of a purchase out of stock, or refuses if they are no
 // longer there (a conditional update, so two sales can't oversell).
 async function claimStock(tx, userId, inventoryId, qty) {
+  // A cancelled order has nothing to sell, whatever its stock count says.
+  const inv = await tx.inventory.findUnique({ where: { id: inventoryId } });
+  if (inv && !countsAsPurchase(inv)) throw requestError(400, 'This purchase was cancelled');
   const stockClaim = await tx.inventory.updateMany({
     where: { id: inventoryId, user_id: userId, qty_on_hand: { gte: qty } },
     data: { qty_on_hand: { decrement: qty } },
