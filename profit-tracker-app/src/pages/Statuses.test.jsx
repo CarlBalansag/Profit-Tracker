@@ -888,17 +888,21 @@ describe('Statuses board', () => {
   // follows that precedent rather than inventing a different rule, so an
   // exception status is one select + one apply press away. The dedicated Cancel
   // Sale / Void buttons still carry their full consequence dialogs.
-  it('lets an exception status be picked, matching the existing correction form', async () => {
-    setData({ sales: [saleRecord({ allowed_actions: [CORRECT_WORKFLOW] })] });
+  // Cancelled is an action: picking it opens Cancel Sale with its consequence,
+  // and only confirming sends anything.
+  it('opens Cancel Sale when Cancelled is picked', async () => {
+    const cancelSale = { action: 'cancel_sale', label: 'Cancel Sale', requiresForm: false, destructive: true, secondary: true };
+    setData({ sales: [saleRecord({ allowed_actions: [CORRECT_WORKFLOW, cancelSale] })] });
     renderPage();
 
     fireEvent.change(quick('Outbound', 'sale-sale1'), { target: { value: 'CANCELLED' } });
     fireEvent.click(applyButton('Outbound', 'sale-sale1'));
 
+    const dialog = await screen.findByRole('dialog', { name: 'Cancel Sale' });
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel Sale' }));
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledOnce());
-    expect(JSON.parse(mocks.apiFetch.mock.calls[0][1].body)).toEqual({ workflow_status: 'CANCELLED' });
-    // No consequence dialog on this path, same as the form-based correction.
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.apiFetch.mock.calls[0][0]).toBe('/api/sales/sale1/actions/cancel_sale');
   });
 
   it('puts no dropdown on a record whose allowed actions do not include a correction', () => {
@@ -935,7 +939,7 @@ describe('Statuses board', () => {
     // The form keeps its own placeholder-first option list; the dropdown has not
     // replaced or reshaped it.
     expect(optionValues(screen.getByLabelText('Workflow step'))).toEqual([
-      '', 'AWAITING_HANDOFF', 'HANDED_OVER', 'WAITING_FOR_PAYMENT', 'PAID', ...SALE_EXCEPTIONS,
+      '', 'AWAITING_HANDOFF', 'HANDED_OVER', 'WAITING_FOR_PAYMENT', 'PAID', 'RETURN_IN_PROGRESS', 'AUTHENTICATION_FAILED',
     ]);
     fireEvent.change(screen.getByLabelText('Workflow step'), { target: { value: 'PAID' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));

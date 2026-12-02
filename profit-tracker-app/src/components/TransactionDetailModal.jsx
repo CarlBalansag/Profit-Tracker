@@ -16,8 +16,14 @@ import { recordStatusLabel, anyStatusLabel, correctableSaleStatuses } from '../d
 import { purchaseEditStatus } from '../utils/purchaseSold';
 import { RECEIPT_ACCEPT, MAX_RECEIPT_BYTES, attachInventoryReceipt, readReceiptFile, validateReceiptFile } from '../hooks/receiptUpload';
 import { isExpiringReceiptLink, openReceiptInNewTab } from '../utils/receiptLink';
+import StatusActionDialog from './UI/StatusActionDialog';
+import { isActionStatus } from '../data/statusActions';
 
-const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
+// Returned and Cancelled open the refund form / Cancel instead of saving the
+// label (StatusActionDialog); a purchase can't be disputed.
+const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'CANCELLED'];
+// Keeps a status the record already has (an old Disputed purchase) in its list.
+const withCurrent = (list, current) => (current && !list.includes(current) ? [...list, current] : list);
 // Same list as Add Transaction.
 const CATEGORIES = ['Electronics', 'Apparel', 'Home', 'Grocery', 'Auto', 'Sports', 'Other'];
 const SALE_STATUSES = ['SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
@@ -71,9 +77,10 @@ function DollarInput({ value, onChange, placeholder = '0.00', accentClass = 'foc
 }
 
 // ─── Styled select ─────────────────────────────────────────────────────────────
-function Sel({ value, onChange, options = [], placeholder }) {
+function Sel({ value, onChange, options = [], placeholder, ariaLabel }) {
   return (
     <select
+      aria-label={ariaLabel}
       value={value ?? ''}
       onChange={e => onChange(e.target.value)}
       className="w-full bg-[var(--dp-card-bg)] border border-[color:var(--dp-border)] rounded-lg px-3 py-2 text-sm text-[var(--dp-text-primary)] focus:outline-none focus:border-[var(--dp-accent)] transition-colors appearance-none"
@@ -117,6 +124,11 @@ function toDateInput(val) {
 export default function TransactionDetailModal({ row, onClose, onSaved, platforms = EMPTY_LIST, paymentMethods = EMPTY_LIST, buyers = EMPTY_LIST }) {
   const [form, setForm] = useState(null);
   const [loading, setLoading] = useState(true);
+  // The purchase as the API sent it (with allowed_actions), for the actions a
+  // status pick opens; reloadKey reads it again after one ran.
+  const [detail, setDetail] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [statusAction, setStatusAction] = useState(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const dismiss = () => { if (!savingRef.current) onClose(); };
@@ -191,6 +203,7 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
         const res = await apiFetch(`/api/inventory/${row.rawId}`, { credentials: 'include' });
         if (res.ok) {
           const d = await res.json();
+          setDetail(d);
           const defaultCashbackRate = effectiveCashbackRate({
             ...d,
             payment_method: d.payment_method ?? paymentMethods.find(method => String(method.id) === String(d.payment_method_id)),
@@ -271,7 +284,12 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
       }
     };
     fetchDetail();
-  }, [row.rawId, row.status, paymentMethods, platforms]);
+  }, [row.rawId, row.status, paymentMethods, platforms, reloadKey]);
+
+  // Cancelled/Returned/Disputed open the action that does the work.
+  const openStatusAction = (kind, record, status) => {
+    if (record) setStatusAction({ kind, record, status });
+  };
 
   const set = (key, val) => setForm(prev => ({ ...prev, [key]: val }));
 
@@ -555,7 +573,12 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                   <Sel value={form.vendor_id} onChange={v => { applyCashbackDefault(form.payment_method_id, v); fillVendorReturnDays(v); }} options={vendors} placeholder="Select store…" />
                 </Field>
                 <Field label="Status">
-                  <Sel value={form.status} onChange={v => set('status', v)} options={STATUSES.map(s => ({ id: s, name: recordStatusLabel(s) }))} />
+                  <Sel
+                    ariaLabel="Status"
+                    value={form.status}
+                    onChange={v => (isActionStatus(v) ? openStatusAction('inventory', detail, v) : set('status', v))}
+                    options={withCurrent(STATUSES, form.status).map(s => ({ id: s, name: recordStatusLabel(s) }))}
+                  />
                 </Field>
                 {/* Only when this store has accounts saved in Data Setup; sits
                     under Store, with the empty cell beside it on wide screens. */}
@@ -759,8 +782,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                               <Field label="Sale Status">
                                 {/* The step Statuses shows; a sale from before steps existed edits its old status. */}
                                 <Sel
+                                  ariaLabel="Sale Status"
                                   value={sale.workflow_status || sale.status}
-                                  onChange={v => setSale(i, sale.workflow_status ? 'workflow_status' : 'status', v)}
+                                  onChange={v => (isActionStatus(v)
+                                    ? openStatusAction('sale', detail?.sales?.find(s => s.id === sale.id), v)
+                                    : setSale(i, sale.workflow_status ? 'workflow_status' : 'status', v))}
                                   options={(sale.workflow_status ? correctableSaleStatuses(sale.workflow_type) : SALE_STATUSES).map(s => ({ id: s, name: anyStatusLabel(s) }))}
                                 />
                               </Field>
@@ -1094,6 +1120,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
         </div>
 
       </div>
+      <StatusActionDialog
+        request={statusAction}
+        onClose={() => setStatusAction(null)}
+        onDone={() => { setStatusAction(null); setReloadKey(k => k + 1); onSaved?.(); }}
+      />
     </div>
   );
 }

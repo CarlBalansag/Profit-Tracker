@@ -45,8 +45,8 @@ function Purchase({ record, onOpen }) {
     },
   });
   const busy = pendingAction !== null;
-  const cancel = async () => {
-    await runAction('cancel', {}, { ...record.cancel, label: 'Cancel purchase' });
+  const cancel = async (charged) => {
+    await runAction('cancel', { charged }, { ...record.cancel, label: 'Cancel purchase' });
     setAsking(false);
   };
   return (
@@ -59,9 +59,10 @@ function Purchase({ record, onOpen }) {
       </div>
       {asking ? (
         <div ref={askRef} role="group" aria-label={`Cancel ${record.name}?`} className="space-y-3 rounded-xl bg-[var(--dp-warning-bg)] px-3.5 py-3">
-          <p className="text-sm text-[var(--dp-warning-text)]">{consequenceFor('cancel', 'inventory', record)}</p>
+          <p className="whitespace-pre-line text-sm text-[var(--dp-warning-text)]">{consequenceFor('cancel', 'inventory', record)}</p>
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy} onClick={cancel} className="page-btn page-btn-primary">{busy ? 'Cancelling…' : 'Yes, cancel it'}</button>
+            <button type="button" disabled={busy} onClick={() => cancel(false)} className="page-btn page-btn-primary">{busy ? 'Cancelling…' : "I wasn't charged"}</button>
+            <button type="button" disabled={busy} onClick={() => cancel(true)} className="page-btn page-btn-secondary">I was charged — record the refund</button>
             <button type="button" disabled={busy} onClick={() => setAsking(false)} className="page-btn page-btn-secondary">Go back</button>
           </div>
         </div>

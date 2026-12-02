@@ -1,5 +1,5 @@
 import { formatMoney, formatSignedDollars } from '../utils/money';
-import { allocatedCost, saleEconomics } from '../../../shared/finance.mjs';
+import { allocatedCost, countsAsPurchase, saleEconomics } from '../../../shared/finance.mjs';
 import React, { useState, useRef } from 'react';
 import { toast } from 'sonner';
 import { toastWithUndo } from '../utils/undoToast';
@@ -64,7 +64,8 @@ const AddSale = () => {
   // Phone widths open with the essentials (index.css hides .phone-extra below 768px).
   const isNarrow = useMatchMedia('(max-width: 767px)');
   const isLoading = inventoryLoading || platformsLoading;
-  const inventory = rawInventory.filter(i => i.qty_on_hand > 0);
+  // A cancelled purchase can't be sold, even an old one still holding stock.
+  const inventory = rawInventory.filter(i => i.qty_on_hand > 0 && countsAsPurchase(i));
 
   const location = useLocation();
   const scrollRef = useRef(null);

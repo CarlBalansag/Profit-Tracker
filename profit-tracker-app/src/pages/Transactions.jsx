@@ -26,6 +26,8 @@ import { purchaseDisplayStatus, partlySoldText, purchaseArrivalStatus, purchaseE
 import { formatMoney, formatDollars, formatSignedDollars } from '../utils/money';
 import { csvText, downloadFile } from '../utils/downloads';
 import LoadError from '../components/UI/LoadError';
+import StatusActionDialog from '../components/UI/StatusActionDialog';
+import { isActionStatus } from '../data/statusActions';
 
 // ─── Inline editable cell input ───────────────────────────────────────────────
 function EditInput({ value, onChange, type = 'text', className = '', label }) {
@@ -89,6 +91,9 @@ function RowStatus({ row }) {
   return (
     <>
       <StatusBadge status={row.displayStatus || row.status} />
+      {row.cancelled && (
+        <span className="px-1.5 py-0.5 rounded text-[11px] font-semibold border text-red-300 border-red-500/40 bg-red-500/10 whitespace-nowrap">Cancelled</span>
+      )}
       {row.soldText && <span className="text-[11px] text-gray-500 whitespace-nowrap">{row.soldText}</span>}
     </>
   );
@@ -111,7 +116,12 @@ function EditSelect({ value, onChange, options, placeholder = 'Select...', label
   );
 }
 
-const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
+// Returned and Cancelled open the refund form / Cancel instead of saving the
+// label (StatusActionDialog); a purchase can't be disputed.
+const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'CANCELLED'];
+// The list for one row, keeping a status it already has (an old Disputed
+// purchase) so the dropdown never shows blank and saves it away.
+const withCurrent = (list, current) => (current && !list.includes(current) ? [...list, current] : list);
 // A sale row's status is a narrower post-sale-only subset of the full
 // lifecycle -- offering every status (including inventory-only values like
 // PURCHASED) to a sale row let a user pick one that doesn't belong there
@@ -421,6 +431,20 @@ const Transactions = () => {
 
   const cancelEdit = () => { setEditingId(null); setEditData({}); };
 
+  // Cancelled/Returned/Disputed picked in a row's status: open that action
+  // for the record instead of saving the label.
+  const [statusAction, setStatusAction] = useState(null);
+  const pickStatus = (row, value) => {
+    if (!isActionStatus(value)) {
+      setEditData(d => ({ ...d, status: value }));
+      return;
+    }
+    const inv = transactions.find(t => t.id === row.rawId);
+    const record = row.isSale ? inv?.sales?.find(s => s.id === row.saleId) : inv;
+    if (!record) return;
+    setStatusAction({ kind: row.isSale ? 'sale' : 'inventory', record, status: value });
+  };
+
   // Helper: parse error response and show an informative toast, logging full detail to console
   const handleSaveError = (label, status, resJson) => {
     const details = resJson?.details;
@@ -575,6 +599,7 @@ const Transactions = () => {
         refundedAmount: Number(inv.refunded_amount) || 0,
         refundedUnits: Number(inv.refunded_qty) || 0,
         orderNumber: inv.order_number || null,
+        cancelled: Boolean(inv.cancelled_at),
       });
     }
 
@@ -1498,8 +1523,8 @@ const Transactions = () => {
                             <EditSelect
                               label="Status"
                               value={editData.status}
-                              onChange={v => setEditData(d => ({ ...d, status: v }))}
-                              options={(row.isSale ? (row.editStatus ? correctableSaleStatuses(row.workflowType) : SALE_STATUSES) : STATUSES).map(s => ({ id: s, name: anyStatusLabel(s) }))}
+                              onChange={v => pickStatus(row, v)}
+                              options={withCurrent(row.isSale ? (row.editStatus ? correctableSaleStatuses(row.workflowType) : SALE_STATUSES) : STATUSES, editData.status).map(s => ({ id: s, name: anyStatusLabel(s) }))}
                               placeholder=""
                             />
                           ) : <span className="flex flex-wrap items-center gap-x-2 gap-y-1"><RowStatus row={row} /></span>}
@@ -1635,6 +1660,12 @@ const Transactions = () => {
         </div>
       </div>
     </div>
+
+    <StatusActionDialog
+      request={statusAction}
+      onClose={() => setStatusAction(null)}
+      onDone={() => { setStatusAction(null); cancelEdit(); }}
+    />
 
     {/* Transaction Detail Modal */}
     {expandedRow && (

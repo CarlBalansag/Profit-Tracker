@@ -324,8 +324,8 @@ describe('Clearing to-dos from the Dashboard card', () => {
     expect(runAction).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Go back' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel purchase: Drill' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Yes, cancel it' }));
-    await vi.waitFor(() => expect(runAction).toHaveBeenCalledWith('cancel', {}, expect.objectContaining({ action: 'cancel' })));
+    fireEvent.click(within(dialog).getByRole('button', { name: "I wasn't charged" }));
+    await vi.waitFor(() => expect(runAction).toHaveBeenCalledWith('cancel', { charged: false }, expect.objectContaining({ action: 'cancel' })));
     fireEvent.click(await within(dialog).findByRole('button', { name: 'Open purchase: Drill' }));
     expect(screen.getByTestId('where').textContent).toBe('/transactions {"openTransaction":{"inventoryId":"inv-9","saleId":null}}');
   });

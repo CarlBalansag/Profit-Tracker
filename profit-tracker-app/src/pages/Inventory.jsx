@@ -1,7 +1,7 @@
 import StatCard from '../components/UI/StatCard';
 import { Link } from 'react-router-dom';
 import { csvText, downloadFile } from '../utils/downloads';
-import { allocatedCost, roundCents } from '../../../shared/finance.mjs';
+import { allocatedCost, countsAsPurchase, roundCents } from '../../../shared/finance.mjs';
 import React, { useState } from 'react';
 import { useInventory } from '../hooks/useApi';
 import { PageLoader } from '../components/PageLoader';
@@ -217,7 +217,8 @@ const Inventory = () => {
     }))), 'text/csv');
   };
 
-  const inventory = rawInventory.filter(item => item.qty_on_hand > 0);
+  // Cancelled purchases aren't stock, even an old one that still says it is.
+  const inventory = rawInventory.filter(item => item.qty_on_hand > 0 && countsAsPurchase(item));
 
   const today = new Date();
   const processedInventory = inventory.map(item => {

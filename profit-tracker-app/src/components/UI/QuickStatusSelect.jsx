@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { Check } from 'lucide-react';
 import useRecordActions from '../../hooks/useRecordActions';
 import { displayLabel, isFullyCompleted } from '../../data/statusWorkflow';
-import { QUICK_STATUS_FIELD, quickStatusOptions } from '../../data/statusActions';
+import { QUICK_STATUS_FIELD, isActionStatus, quickStatusOptions } from '../../data/statusActions';
+import StatusActionDialog from './StatusActionDialog';
 
 /**
  * Inline "change this record's status" control for a Statuses board card.
@@ -51,6 +52,8 @@ const QuickStatusSelect = ({ record, kind, onSuccess, className = '' }) => {
   //          yet. Keeps the select showing the new status without re-offering
   //          Apply, so a slow refresh cannot be double-posted.
   const [draft, setDraft] = useState(null);
+  // Cancelled/Returned/Disputed open their action instead of a correction.
+  const [actionRequest, setActionRequest] = useState(null);
   const { runAction, pendingAction } = useRecordActions({ kind, record, onSuccess });
 
   const field = QUICK_STATUS_FIELD[kind];
@@ -91,6 +94,10 @@ const QuickStatusSelect = ({ record, kind, onSuccess, className = '' }) => {
 
   const apply = async () => {
     if (!dirty || busy) return;
+    if (isActionStatus(selected)) {
+      setActionRequest({ kind, record, status: selected });
+      return;
+    }
     // No correction_note on this path: the field is optional server-side, and the
     // form remains the place to record why. No workflow_type either -- the sale's
     // own workflow is what scoped the list, so re-sending it would be noise.
@@ -133,6 +140,12 @@ const QuickStatusSelect = ({ record, kind, onSuccess, className = '' }) => {
           <Check className="w-3.5 h-3.5" />
         </button>
       )}
+
+      <StatusActionDialog
+        request={actionRequest}
+        onClose={() => setActionRequest(null)}
+        onDone={(updated) => { setActionRequest(null); setDraft(null); if (updated) onSuccess?.(updated); }}
+      />
     </div>
   );
 };

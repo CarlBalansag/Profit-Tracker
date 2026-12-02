@@ -78,22 +78,20 @@ describe('ContextualActions', () => {
   });
 
   // ─── Destructive actions ────────────────────────────────────────────────────
-  it('does not fire a destructive action until its consequence is confirmed', async () => {
+  // Cancel asks whether you were charged (cancelDialogs.test.jsx covers the
+  // answers); nothing is sent until one is picked.
+  it('does not fire a destructive action until it is answered', async () => {
     renderActions(purchase, 'inventory');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
     expect(mocks.apiFetch).not.toHaveBeenCalled();
-    const dialog = await screen.findByRole('dialog');
-    // A concrete consequence, not "Are you sure?".
-    expect(dialog.textContent).toContain('drops out of the active receiving queues');
+    const dialog = await screen.findByRole('dialog', { name: 'Cancel purchase' });
     expect(dialog.textContent).not.toMatch(/are you sure/i);
     // The dismiss button must not also read "Cancel" here -- the action's own
     // label is "Cancel", so the dialog uses "Go back" for backing out.
-    expect(screen.getByRole('button', { name: 'Go back' })).toBeTruthy();
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledOnce());
-    expect(mocks.apiFetch.mock.calls[0][0]).toBe('/api/inventory/inv1/actions/cancel');
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
   });
 
   // ─── Form actions ───────────────────────────────────────────────────────────
@@ -221,7 +219,8 @@ describe('ContextualActions', () => {
     expect(Array.from(statusSelect.options).map((o) => o.value)).toEqual([
       '', 'AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER',
       'SCANNED_IN', 'WAITING_FOR_PAYMENT', 'PAID',
-      'CANCELLED', 'RETURN_IN_PROGRESS', 'RETURNED', 'DISPUTED', 'AUTHENTICATION_FAILED',
+      // Cancelled/Returned/Disputed only come from their own actions.
+      'RETURN_IN_PROGRESS', 'AUTHENTICATION_FAILED',
     ]);
     expect(screen.getByRole('button', { name: 'Save' }).disabled).toBe(true);
 

@@ -150,7 +150,8 @@ describe('MoreActionsMenu', () => {
     const options = Array.from(screen.getByLabelText('Workflow step').options).map((o) => o.value);
     expect(options).toEqual([
       '', 'AWAITING_HANDOFF', 'HANDED_OVER', 'WAITING_FOR_PAYMENT', 'PAID',
-      'CANCELLED', 'RETURN_IN_PROGRESS', 'RETURNED', 'DISPUTED', 'AUTHENTICATION_FAILED',
+      // Cancelled/Returned/Disputed only come from their own actions.
+      'RETURN_IN_PROGRESS', 'AUTHENTICATION_FAILED',
     ]);
   });
 
