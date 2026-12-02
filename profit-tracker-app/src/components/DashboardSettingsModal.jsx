@@ -142,10 +142,10 @@ function EyeToggle({ visible, label, onClick, className = 'h-7 w-7' }) {
 // A dashboard part with only an on/off switch (no options of its own).
 function InlineToggle({ label, visible, onToggle }) {
   return (
-    <div className="flex min-w-[200px] flex-1 items-center justify-between gap-4 self-stretch rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-bg)] px-4 py-4 sm:flex-none">
-      <div>
+    <div className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-bg)] py-2 pl-3 pr-1.5 sm:min-w-[200px] sm:gap-4 sm:px-4 sm:py-4">
+      <div className="min-w-0">
         <p className="text-[11px] font-bold uppercase tracking-widest text-[var(--dp-text-label)]">{label}</p>
-        <p className="mt-0.5 text-[11px] text-[var(--dp-text-secondary)]">{visible ? 'Visible on dashboard' : 'Hidden from dashboard'}</p>
+        <p className="mt-0.5 text-[11px] text-[var(--dp-text-secondary)]">{visible ? 'Shown' : 'Hidden'}</p>
       </div>
       <EyeToggle visible={visible} label={label} onClick={onToggle} />
     </div>
@@ -160,7 +160,7 @@ function CardRow({ item, def, onToggle, onMoveUp, onMoveDown, isFirst, isLast })
   const iconStyle = typeof def.color === 'string' && def.color.startsWith('#') ? { color: def.color } : undefined;
 
   return (
-    <div className={`relative flex items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors ${
+    <div className={`relative flex items-center gap-2 rounded-lg border px-2 py-2 sm:gap-3 sm:px-3 sm:py-2.5 transition-colors ${
       item.visible
         ? 'border-[color:var(--dp-border)] bg-[var(--dp-card-bg)]'
         : 'border-transparent bg-transparent'
@@ -184,11 +184,11 @@ function CardRow({ item, def, onToggle, onMoveUp, onMoveDown, isFirst, isLast })
         </button>
       </div>
 
-      <div className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md bg-[var(--dp-bg)]">
+      <div className="hidden h-7 w-7 flex-shrink-0 items-center justify-center rounded-md bg-[var(--dp-bg)] sm:flex">
         <Icon className="h-3.5 w-3.5 text-[var(--dp-text-secondary)]" style={iconStyle} />
       </div>
 
-      <span className={`min-w-0 flex-1 truncate text-sm ${item.visible ? 'text-[var(--dp-text-primary)]' : 'text-[var(--dp-text-secondary)]'}`}>{def.label}</span>
+      <span className={`min-w-0 flex-1 line-clamp-2 text-sm sm:truncate ${item.visible ? 'text-[var(--dp-text-primary)]' : 'text-[var(--dp-text-secondary)]'}`}>{def.label}</span>
 
       {hasInfo && (
         <button
@@ -892,8 +892,8 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
 
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 theme-scrollbar">
           <div className="space-y-5">
-            <div className="flex flex-wrap gap-3">
-              <div className="w-full max-w-xs rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-bg)] p-4">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:gap-3">
+              <div className="col-span-2 w-full sm:max-w-xs rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-bg)] p-4">
                 <p className="mb-2 text-[11px] font-bold uppercase tracking-widest text-[var(--dp-text-label)]">Default Time Frame</p>
                 <select
                   value={local.defaultDateFilter}
