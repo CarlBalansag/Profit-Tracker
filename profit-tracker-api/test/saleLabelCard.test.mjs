@@ -84,7 +84,7 @@ describe('label card on sales: every write path', () => {
   it('POST /api/inventory with a sold section (Add Transaction) stores the card on the new sale', async () => {
     const res = await request('POST', '/api/inventory', {
       product_name: 'Label card item', unit_purchase_cost: 10, qty_purchased: 1, purchase_date: '2026-09-05',
-      sale_price: 30, sale_tab: 'marketplace', marketplace_platform_id: harness.ids.platform, sale_shipping: 4.4,
+      has_sale: true, sale_price: 30, sale_tab: 'marketplace', marketplace_platform_id: harness.ids.platform, sale_shipping: 4.4,
       sale_shipping_payment_method_id: harness.ids.card,
     });
     expect(res.status).toBe(200);
@@ -95,7 +95,7 @@ describe('label card on sales: every write path', () => {
   it('POST /api/inventory rejects another user\'s label card and creates nothing', async () => {
     const counts = [harness.db.inventory.length, harness.db.sales.length];
     const res = await request('POST', '/api/inventory', {
-      product_name: 'Sneaky', unit_purchase_cost: 10, qty_purchased: 1, sale_price: 30, sale_shipping_payment_method_id: FOREIGN_CARD,
+      product_name: 'Sneaky', unit_purchase_cost: 10, qty_purchased: 1, has_sale: true, sale_price: 30, sale_shipping_payment_method_id: FOREIGN_CARD,
     });
     expect(res.status).toBe(404);
     expect([harness.db.inventory.length, harness.db.sales.length]).toEqual(counts);

@@ -21,7 +21,7 @@ const create = async (body) => {
 
 describe('immediate sale inventory creation', () => {
   it('rejects overselling before creating inventory or a sale', async () => {
-    const response = await create({ product_name: 'Oversold', qty_purchased: 1, sale_price: 100, qty_sold: 2 });
+    const response = await create({ product_name: 'Oversold', qty_purchased: 1, has_sale: true, sale_price: 100, qty_sold: 2 });
     expect(response.status).toBe(400);
     expect(harness.db.inventory).toHaveLength(1);
     expect(harness.db.sales).toHaveLength(1);
@@ -29,7 +29,7 @@ describe('immediate sale inventory creation', () => {
 
   it('rolls back inventory when the immediate sale write fails', async () => {
     harness.faults['sales.create'] = true;
-    const response = await create({ product_name: 'Rollback', qty_purchased: 1, sale_price: 100, qty_sold: 1 });
+    const response = await create({ product_name: 'Rollback', qty_purchased: 1, has_sale: true, sale_price: 100, qty_sold: 1 });
     expect(response.status).toBe(500);
     expect(harness.db.inventory).toHaveLength(1);
   });

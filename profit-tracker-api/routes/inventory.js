@@ -20,6 +20,7 @@ const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { ACCOUNT_SELECT, ownAccount } = require('../services/storeAccounts');
 const { checkAmazonOrderNumber, normalizeAmazonOrder } = require('../services/amazonOrderRule');
 const linkLogged = require('../services/email/linkLogged');
+const clientRequest = require('../services/clientRequest');
 
 // A logged purchase links its email order. Never fails the create.
 const linkEmailOrder = (userId, ids) => linkLogged.linkLoggedPurchases(prisma, userId, ids)
@@ -203,22 +204,28 @@ router.post('/batch', isAuthenticated, validateBody(createInventoryBatch), async
     const orderNumber = await checkAmazonOrderNumber(prisma, req.user.id, { vendorId: shared.vendor_id, orderNumber: shared.order_number });
     const rows = items.map((it) => purchaseCreateData(req.user.id, { ...it, order_number: orderNumber }).data);
     const names = [...new Set(rows.map((r) => r.product_name))];
-    const { result: created, activity } = await prisma.$transaction(async (tx) => activityLog.trackChange(tx, req.user.id, {
-      action: 'create',
-      recordType: 'purchase',
-      refs: async (_t, made) => (made ? { inventory: made.map((m) => m.id) } : {}),
-      recordId: (made) => made[0].id,
-      productName: names.length === 1 ? names[0] : `${names[0]} + ${rows.length - 1} more`,
-    }, async () => {
-      const made = [];
-      // One at a time so the rows keep the receipt's order.
-      for (const data of rows) made.push(await tx.inventory.create({ data }));
-      return made;
-    }));
+    // The same receipt sent again with its request_id answers with the first save.
+    const { result: body, repeated } = await clientRequest.runOnce(prisma, req.user.id, req.body.request_id, 'inventory_batch', async (tx) => {
+      const { result: created, activity } = await activityLog.trackChange(tx, req.user.id, {
+        action: 'create',
+        recordType: 'purchase',
+        refs: async (_t, made) => (made ? { inventory: made.map((m) => m.id) } : {}),
+        recordId: (made) => made[0].id,
+        productName: names.length === 1 ? names[0] : `${names[0]} + ${rows.length - 1} more`,
+      }, async () => {
+        const made = [];
+        // One at a time so the rows keep the receipt's order.
+        for (const data of rows) made.push(await tx.inventory.create({ data }));
+        return made;
+      });
+      return { items: created.map((c) => exactInventory(c)), activity_id: activity?.id ?? null };
+    });
 
-    await linkEmailOrder(req.user.id, created.map((c) => c.id));
-    await publishCalendarFeed(req.user.id);
-    res.json({ items: created.map((c) => exactInventory(c)), activity_id: activity?.id ?? null });
+    if (!repeated) {
+      await linkEmailOrder(req.user.id, body.items.map((c) => c.id));
+      await publishCalendarFeed(req.user.id);
+    }
+    res.json(body);
   } catch (err) {
     next(err);
   }
@@ -233,8 +240,10 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
       account_id,
       payment_method_id,
       purchase_date,
-      // optional direct sale posting
-      sale_price,
+      // optional direct sale posting: recorded only when has_sale is true, so
+      // sale fields left over from a switched-off "sold" toggle never make a sale
+      has_sale,
+      sale_price: rawSalePrice,
       payout_date,
       sale_tab,
       cashout_platform_id,
@@ -257,6 +266,7 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
     const orderNumber = await checkAmazonOrderNumber(prisma, req.user.id, { vendorId: vendor_id, orderNumber: req.body.order_number });
     const { qty, statusChangedAt, data: purchaseData } = purchaseCreateData(req.user.id, { ...req.body, order_number: orderNumber });
 
+    const sale_price = has_sale === true && Number(rawSalePrice) > 0 ? rawSalePrice : null;
     const saleQty = sale_price ? (parseInt(qty_sold, 10) || qty) : 0;
     if (saleQty > qty) {
       return res.status(400).json({ error: 'Quantity sold cannot exceed quantity purchased' });
@@ -270,49 +280,55 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
     await requireOwned('paymentMethod', sale_shipping_payment_method_id, req.user.id, 'Shipping label card');
 
     // Logged as one change (the purchase + any sale recorded with it) so the
-    // whole add can be undone.
-    const { result: inventory, activity } = await prisma.$transaction(async (tx) => activityLog.trackChange(tx, req.user.id, {
-      action: 'create',
-      recordType: 'purchase',
-      refs: async (t, made) => (made
-        ? { inventory: [made.id], sales: (await t.sales.findMany({ where: { inventory_id: made.id }, select: { id: true } })).map((s) => s.id) }
-        : {}),
-      recordId: (made) => made.id,
-    }, async () => {
-      const created = await tx.inventory.create({ data: purchaseData });
+    // whole add can be undone. The same request sent again with its
+    // request_id answers with the first save instead of saving another.
+    const { result: body, repeated } = await clientRequest.runOnce(prisma, req.user.id, req.body.request_id, 'inventory', async (tx) => {
+      const { result: inventory, activity } = await activityLog.trackChange(tx, req.user.id, {
+        action: 'create',
+        recordType: 'purchase',
+        refs: async (t, made) => (made
+          ? { inventory: [made.id], sales: (await t.sales.findMany({ where: { inventory_id: made.id }, select: { id: true } })).map((s) => s.id) }
+          : {}),
+        recordId: (made) => made.id,
+      }, async () => {
+        const created = await tx.inventory.create({ data: purchaseData });
 
-      if (sale_price) {
-        await tx.sales.create({
-            data: {
-                inventory_id: created.id,
-                platform_id,
-                buyer_id: buyer_id || null,
-                quantity: saleQty,
-                unit_price: parseFloat(sale_price),
-                commission_fee: parseFloat(commission_fee) || 0,
-                sale_shipping: parseFloat(sale_shipping) || 0,
-                sale_shipping_payment_method_id: sale_shipping_payment_method_id || null,
-                sale_date: parseLocalDate(sale_date || purchase_date) || new Date(),
-                payout_date: payout_date ? parseLocalDate(payout_date) : null,
-                status: 'SOLD',
-                workflow_type: saleWorkflow,
-                workflow_status: statusTransitions.legacyWorkflowStatus('SOLD', saleWorkflow),
-                workflow_status_changed_at: statusChangedAt,
-                ...saleTaxFields(salePlatform, { taxable, customer_tax_exempt, exemption_type }),
-                sale_tax_collected: parseFloat(sale_tax_collected) || 0,
-            }
-        });
-        await tx.inventory.update({
-            where: { id: created.id },
-            data: { qty_on_hand: qty - saleQty }
-        });
-      }
-      return created;
-    }));
+        if (sale_price) {
+          await tx.sales.create({
+              data: {
+                  inventory_id: created.id,
+                  platform_id,
+                  buyer_id: buyer_id || null,
+                  quantity: saleQty,
+                  unit_price: parseFloat(sale_price),
+                  commission_fee: parseFloat(commission_fee) || 0,
+                  sale_shipping: parseFloat(sale_shipping) || 0,
+                  sale_shipping_payment_method_id: sale_shipping_payment_method_id || null,
+                  sale_date: parseLocalDate(sale_date || purchase_date) || new Date(),
+                  payout_date: payout_date ? parseLocalDate(payout_date) : null,
+                  status: 'SOLD',
+                  workflow_type: saleWorkflow,
+                  workflow_status: statusTransitions.legacyWorkflowStatus('SOLD', saleWorkflow),
+                  workflow_status_changed_at: statusChangedAt,
+                  ...saleTaxFields(salePlatform, { taxable, customer_tax_exempt, exemption_type }),
+                  sale_tax_collected: parseFloat(sale_tax_collected) || 0,
+              }
+          });
+          await tx.inventory.update({
+              where: { id: created.id },
+              data: { qty_on_hand: qty - saleQty }
+          });
+        }
+        return created;
+      });
+      return { ...exactInventory(inventory), activity_id: activity?.id ?? null };
+    });
 
-    await linkEmailOrder(req.user.id, [inventory.id]);
-    await publishCalendarFeed(req.user.id);
-    res.json({ ...exactInventory(inventory), activity_id: activity?.id ?? null });
+    if (!repeated) {
+      await linkEmailOrder(req.user.id, [body.id]);
+      await publishCalendarFeed(req.user.id);
+    }
+    res.json(body);
   } catch (err) {
     next(err);
   }

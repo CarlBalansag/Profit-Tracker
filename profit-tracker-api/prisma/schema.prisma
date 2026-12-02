@@ -56,6 +56,7 @@ model User {
   notification_settings  NotificationSettings?
   notifications_sent     NotificationSent[]
   import_batches         ImportBatch[]
+  client_requests        ClientRequest[]
   invites                Invite[]
   tax_year_settings      TaxYearSetting[]
   tax_forms_1099k        TaxForm1099K[]
@@ -1581,4 +1582,21 @@ model ErrorReport {
   notified_count   Int       @default(0)
 
   @@index([last_seen])
+}
+
+// One save per tap: the result of a create sent with a request_id (one per
+// form fill), so the same request sent again (a double tap, a retry after a
+// lost reply) returns the first result instead of saving a second record.
+// result is NULL while a Log Purchase with that id is still running.
+model ClientRequest {
+  id         String   @id @default(uuid())
+  user_id    String
+  user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  request_id String
+  kind       String // 'inventory' | 'inventory_batch' | 'cashout_log_purchase'
+  result     Json?
+  created_at DateTime @default(now())
+
+  @@unique([user_id, request_id])
+  @@index([created_at])
 }
