@@ -181,7 +181,7 @@ function buildWorkflowPipelines(sales = [], stock = [], userId = null, { complet
   const saleEntries = sales
     .filter((sale) => saleStageOf(sale) !== DONE_STAGE || inRange(completedAt(sale), completedFrom, completedTo))
     .map((sale) => ({ kind: kindOf(sale), entry: saleEntry(sale, userId) })).filter((s) => s.entry);
-  const stockEntries = stock.map(stockEntry).filter(Boolean);
+  const stockEntries = stock.map((inventory) => stockEntry(inventory, userId)).filter(Boolean);
 
   const result = {};
   for (const [key, view] of Object.entries(VIEWS)) {

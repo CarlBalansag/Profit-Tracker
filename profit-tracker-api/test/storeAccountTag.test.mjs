@@ -63,6 +63,13 @@ describe('the account on each screen', () => {
     expect(items.find((i) => i.saleId === ids.sale)).toMatchObject({ account: 'Business Prime', storeId: ids.vendor });
   });
 
+  it('unsold stock in the Status Pipeline carries its account too', async () => {
+    inventory().account_id = MINE;
+    const body = await get('/api/analytics/dashboard?mode=All&date=All%20Time');
+    const stock = body.workflowPipelines.all.stages.flatMap((s) => s.items).filter((i) => i.kind === 'stock');
+    expect(stock.find((i) => i.inventoryId === inventory().id)).toMatchObject({ account: 'Business Prime', storeId: ids.vendor });
+  });
+
   it('shows no account name when the purchase\'s account belongs to someone else', async () => {
     inventory().account_id = NOT_MINE;
     const body = await get('/api/analytics/dashboard?mode=All&date=All%20Time');
