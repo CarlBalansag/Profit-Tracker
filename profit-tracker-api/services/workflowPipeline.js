@@ -7,6 +7,7 @@
 // with the unsold stock (Pre-order, Purchased, Inbound, On Hand), worth what it
 // cost, since that stock isn't tied to Cash-out or Marketplace yet.
 const { decimal, keptSaleQuantity, allocatedCost } = require('./decimalFinance');
+const { accountTag } = require('./storeAccounts');
 const {
   SALE_STATUSES_BY_WORKFLOW,
   INVENTORY_RECEIVING_STATUSES,
@@ -67,7 +68,7 @@ const saleStageOf = (sale) => sale.workflow_status || legacyWorkflowStatus(sale.
 const stockStageOf = (inventory) =>
   inventory.receiving_status || LEGACY_TO_RECEIVING_STATUS[inventory.status] || 'PURCHASED';
 
-function saleEntry(sale) {
+function saleEntry(sale, userId) {
   const quantity = keptSaleQuantity(sale);
   if (quantity <= 0) return null;
   const value = decimal(sale.unit_price || 0).times(quantity);
@@ -80,6 +81,7 @@ function saleEntry(sale) {
       saleId: sale.id,
       inventoryId: sale.inventory_id,
       name: sale.inventory?.product_name || 'Item',
+      ...accountTag(sale.inventory, userId),
       party: sale.platform?.name || 'Direct',
       // What the item's status can be changed to on the Dashboard: a cash-out
       // sale gets the cash-out steps even when an older row still carries the
@@ -95,7 +97,7 @@ function saleEntry(sale) {
   };
 }
 
-function stockEntry(inventory) {
+function stockEntry(inventory, userId) {
   const quantity = Number(inventory.qty_on_hand) || 0;
   if (quantity <= 0) return null;
   const value = allocatedCost(inventory, quantity);
@@ -107,6 +109,7 @@ function stockEntry(inventory) {
       id: `inventory-${inventory.id}`,
       inventoryId: inventory.id,
       name: inventory.product_name || 'Item',
+      ...accountTag(inventory, userId),
       party: inventory.vendor?.name || null,
       kind: 'stock',
       quantity,
@@ -121,8 +124,8 @@ function stockEntry(inventory) {
  *   the dashboard is filtered to Cashout or Marketplace, since stock belongs to
  *   neither yet
  */
-function buildWorkflowPipelines(sales = [], stock = []) {
-  const saleEntries = sales.map((sale) => ({ kind: kindOf(sale), entry: saleEntry(sale) })).filter((s) => s.entry);
+function buildWorkflowPipelines(sales = [], stock = [], userId = null) {
+  const saleEntries = sales.map((sale) => ({ kind: kindOf(sale), entry: saleEntry(sale, userId) })).filter((s) => s.entry);
   const stockEntries = stock.map(stockEntry).filter(Boolean);
 
   const result = {};

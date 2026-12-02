@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import SalePicker from './SalePicker';
+
+vi.mock('../../hooks/useApi', () => ({ usePlatforms: () => ({ data: [] }) }));
 import { addDays, localToday } from '../../utils/returnWindow';
 
 afterEach(cleanup);

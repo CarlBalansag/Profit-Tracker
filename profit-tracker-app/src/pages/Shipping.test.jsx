@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../hooks/useApi', () => ({
   useInventory: () => mocks.inventory,
   useSales: () => mocks.sales,
+  // Amazon has two accounts; Best Buy has one.
+  usePlatforms: () => ({ data: [{ id: 'v1', name: 'Store', accounts: [{ id: 'acc1' }, { id: 'acc2' }] }, { id: 'amz', name: 'Amazon', accounts: [{ id: 'a1' }, { id: 'a2' }] }, { id: 'bb', name: 'Best Buy', accounts: [{ id: 'b1' }] }] }),
   apiFetch: mocks.apiFetch,
   useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate }),
 }));
@@ -443,7 +445,7 @@ describe('Outbound store account and Sent to', () => {
 
   it('shows the store account by the item and the platform under Sent to', () => {
     setData({ sales: [shipped({
-      inventory: { product_name: 'Echo Dot', vendor: { name: 'Amazon' }, account: { name: 'CBAmazon' } },
+      inventory: { product_name: 'Echo Dot', vendor_id: 'amz', vendor: { id: 'amz', name: 'Amazon' }, account: { name: 'CBAmazon' } },
       platform: { name: 'EB' },
     })] });
     render(<Shipping />);
@@ -456,6 +458,16 @@ describe('Outbound store account and Sent to', () => {
     expect(cells[2].textContent).toContain('EB');
     // The Inbound section has no Sent to column.
     expect(inSection(INBOUND).queryByRole('columnheader', { name: 'Sent to' })).toBeNull();
+  });
+
+  it('hides the account for a store with one account, and shows it on an inbound purchase from a store with several', () => {
+    setData({
+      inventory: [{ ...purchase({ id: 'in1', product_name: 'Inbound echo', tracking_number: UPS }), vendor_id: 'amz', vendor: { id: 'amz', name: 'Amazon' }, account: { name: 'CBAmazon' } }],
+      sales: [shipped({ inventory: { product_name: 'Best Buy item', vendor_id: 'bb', vendor: { id: 'bb', name: 'Best Buy' }, account: { name: 'Main' } } })],
+    });
+    render(<Shipping />);
+    expect(section(OUTBOUND).querySelector('[data-store-account]')).toBeNull();
+    expect(section(INBOUND).querySelector('[data-store-account]').textContent).toBe(' · CBAmazon');
   });
 
   it('names the buyer for a sale with no platform, and leaves Sent to blank when neither is known', () => {
@@ -473,7 +485,7 @@ describe('Outbound store account and Sent to', () => {
   it('shows no account line when the purchase had none, and the account on the Needs Tracking # tab too', () => {
     setData({ sales: [
       shipped({ inventory: { product_name: 'Plain item', vendor: { name: 'Store' } } }),
-      saleRecord({ id: 'w1', inventory: { product_name: 'Waiting item', vendor: { name: 'Amazon' }, account: { name: 'Second' } } }),
+      saleRecord({ id: 'w1', inventory: { product_name: 'Waiting item', vendor_id: 'amz', vendor: { id: 'amz', name: 'Amazon' }, account: { name: 'Second' } } }),
     ] });
     render(<Shipping />);
     expect(section(OUTBOUND).querySelector('[data-store-account]')).toBeNull();

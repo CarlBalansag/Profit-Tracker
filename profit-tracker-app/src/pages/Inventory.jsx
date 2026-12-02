@@ -136,7 +136,7 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
             <div>
               <div className="min-w-0">
                 <div className="flex items-start justify-between gap-2">
-                  <p className="min-w-0 text-sm font-semibold leading-snug text-gray-200">{isMulti ? group.product_name : <ItemNameButton inventoryId={item.id} lines={0}>{group.product_name}</ItemNameButton>}</p>
+                  <p className="min-w-0 text-sm font-semibold leading-snug text-gray-200">{isMulti ? group.product_name : <ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{group.product_name}</ItemNameButton>}</p>
                   {isMulti
                     ? (statuses.size === 1 ? <StatusBadge status={item.status} /> : <span className="shrink-0 text-xs text-gray-400">Mixed</span>)
                     : !canChangeStatus(item) && <StatusBadge status={item.status} />}
@@ -189,7 +189,7 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
                   <li key={entry.id} className="rounded-lg bg-white/[0.02] px-3 py-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <p className="min-w-0 text-xs text-gray-400">
-                        <ItemNameButton inventoryId={entry.id} lines={0}>{entry.category || 'Uncategorized'} · #{entry.order_number || entry.id.slice(0, 8)}</ItemNameButton>
+                        <ItemNameButton inventoryId={entry.id} lines={0} account={entry.account?.name} storeId={entry.vendor_id}>{entry.category || 'Uncategorized'} · #{entry.order_number || entry.id.slice(0, 8)}</ItemNameButton>
                       </p>
                       <div className="flex shrink-0 items-center gap-2">
                         {!canChangeStatus(entry) && <StatusBadge status={entry.status} />}
@@ -379,7 +379,7 @@ const Inventory = () => {
                     <td className="px-4 py-5">
                       <div className="flex items-center gap-1">
                         <div>
-                          <p className="text-sm font-semibold text-gray-200"><ItemNameButton inventoryId={item.id} lines={0}>{item.product_name}</ItemNameButton></p>
+                          <p className="text-sm font-semibold text-gray-200"><ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{item.product_name}</ItemNameButton></p>
                           <span className="text-[11px] text-gray-400">{item.category || 'Uncategorized'}</span>
                           <div className="flex flex-wrap gap-1"><ReturnWindowBadge item={item} className="mt-1" /><RefundedInFullTag item={item} className="mt-1" /></div>
                         </div>
@@ -505,7 +505,7 @@ const Inventory = () => {
                       <tr key={item.id} className="bg-white/[0.012] hover:bg-white/[0.025] transition-colors group border-l-2 border-white/10">
                         <td className="pl-10 pr-4 py-3.5">
                           <div>
-                            <p className="text-sm text-gray-400"><ItemNameButton inventoryId={item.id} lines={0}>{item.product_name}</ItemNameButton></p>
+                            <p className="text-sm text-gray-400"><ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{item.product_name}</ItemNameButton></p>
                             <span className="text-[11px] text-gray-600">{item.category || 'Uncategorized'} · #{item.order_number || item.id.slice(0, 8)}</span>
                             <div className="flex flex-wrap gap-1"><ReturnWindowBadge item={item} className="mt-1" /><RefundedInFullTag item={item} className="mt-1" /></div>
                           </div>

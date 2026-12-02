@@ -35,6 +35,7 @@ let placeholder = false;
 vi.mock('../hooks/useApi', () => ({
   useDashboard: () => ({ data, isLoading: false, isError: false, refetch: vi.fn(), isPlaceholderData: placeholder }),
   useGoals: () => ({ data: [] }),
+  usePlatforms: () => ({ data: [] }),
   useTodos: () => ({ data: undefined }),
   useTodoCount: () => 0,
   useNavTodos: () => undefined,

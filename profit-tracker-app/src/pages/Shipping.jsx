@@ -7,6 +7,7 @@ import LoadError from '../components/UI/LoadError';
 import ExtraBoxes from '../components/Sales/ExtraBoxes';
 import { NOT_TRACKABLE_MESSAGE } from '../utils/trackingStatus';
 import ItemNameButton from '../components/UI/ItemNameButton';
+import { useShownAccount } from '../hooks/useShownAccount';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────
 function timeAgo(iso) {
@@ -52,9 +53,10 @@ const INBOUND_RECEIVING_STATUSES = ['PRE_ORDER', 'PURCHASED', 'INBOUND'];
 const OUTBOUND_WORKFLOW_STATUSES = ['AWAITING_SHIPMENT', 'OUTBOUND'];
 
 // The store account a sold item was bought on (e.g. which Amazon account),
-// worded like the Statuses page: "from Amazon · CBAmazon". Null without one.
-function storeAccountOf(sale) {
-  const account = sale.inventory?.account?.name;
+// worded like the Statuses page: "from Amazon · CBAmazon". Null without one,
+// or when the store has only one account (shownAccount says which).
+function storeAccountOf(sale, shownAccount) {
+  const account = shownAccount(sale.inventory?.account?.name, sale.inventory?.vendor_id ?? sale.inventory?.vendor?.id);
   if (!account) return null;
   const store = sale.inventory?.vendor?.name;
   return store ? `from ${store} · ${account}` : `from ${account}`;
@@ -102,7 +104,7 @@ function CellLabel({ children }) {
 // was bought on ("from Amazon · CBAmazon"), since where it goes has its own
 // Sent to column; inbound rows show the store it comes from.
 function ItemSubline({ row, showSentTo }) {
-  if (!showSentTo) return <p className="text-xs text-gray-500">{row.counterpart}</p>;
+  if (!showSentTo) return <p className="text-xs text-gray-500 line-clamp-2 break-words">{row.counterpart}{row.storeAccount && <span data-store-account>{` · ${row.storeAccount}`}</span>}</p>;
   if (!row.storeAccount) return null;
   return <p data-store-account className="text-xs text-gray-500 line-clamp-2 break-words">{row.storeAccount}</p>;
 }
@@ -391,8 +393,14 @@ function UntrackedRow({ row, onSave, saving }) {
     <tr className={ROW_CLASS}>
       <td className={CELL_FIRST}>
         <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60"><ItemNameButton inventoryId={row.inventoryId} saleId={row.saleId} lines="md">{row.product}</ItemNameButton></p>
-        <p className="text-xs text-gray-500">{row.counterpart}</p>
-        {row.storeAccount && <p data-store-account className="text-xs text-gray-500 line-clamp-2 break-words">{row.storeAccount}</p>}
+        {row.saleId ? (
+          <>
+            <p className="text-xs text-gray-500">{row.counterpart}</p>
+            {row.storeAccount && <p data-store-account className="text-xs text-gray-500 line-clamp-2 break-words">{row.storeAccount}</p>}
+          </>
+        ) : (
+          <p className="text-xs text-gray-500 line-clamp-2 break-words">{row.counterpart}{row.storeAccount && <span data-store-account>{` · ${row.storeAccount}`}</span>}</p>
+        )}
         {row.shipped && <p className="text-xs text-gray-400">Shipped. Add the tracking number when you have it.</p>}
       </td>
       <td className={CELL_MID}>
@@ -505,6 +513,7 @@ export default function Shipping() {
   const { data: inventory = [], isLoading: loadingInventory, isLoadingError: inventoryFailed, refetch: refetchInventory } = useInventory();
   const { data: sales = [], isLoading: loadingSales, isLoadingError: salesFailed, refetch: refetchSales } = useSales();
   const invalidate = useInvalidate();
+  const shownAccount = useShownAccount();
   const [checkingIds, setCheckingIds] = useState(() => new Set());
   // Extra boxes being checked on their own: sale id -> box number.
   const [checkingBoxes, setCheckingBoxes] = useState(() => new Map());
@@ -536,6 +545,8 @@ export default function Shipping() {
     inventoryId: inv.id,
     product: inv.product_name,
     counterpart: inv.vendor?.name || 'Direct',
+    // Which login at that store, when it has more than one (shown after the store).
+    storeAccount: shownAccount(inv.account?.name, inv.vendor_id),
     date: inv.purchase_date,
     qty: inv.qty_purchased,
     trackingNumber: inv.tracking_number || null,
@@ -551,7 +562,7 @@ export default function Shipping() {
     product: sale.inventory?.product_name || 'Item',
     counterpart: sale.platform?.name || sale.buyer?.name || '—',
     sentTo: sale.platform?.name || sale.buyer?.name || null,
-    storeAccount: storeAccountOf(sale),
+    storeAccount: storeAccountOf(sale, shownAccount),
     date: sale.sale_date,
     qty: sale.quantity,
     trackingNumber: sale.tracking_number || null,

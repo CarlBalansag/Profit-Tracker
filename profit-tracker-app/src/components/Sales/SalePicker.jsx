@@ -8,6 +8,7 @@ import ReturnWindowBadge from '../ReturnWindowBadge';
 import RefundedInFullTag from '../UI/RefundedInFullTag';
 import { inputCls } from '../../utils/formHelpers';
 import { groupByProduct } from '../../utils/saleProducts';
+import { useShownAccount } from '../../hooks/useShownAccount';
 
 const OLD_DAYS = 90;
 const RETURN_SOON_DAYS = 30;
@@ -34,6 +35,12 @@ function AgeBadge({ days }) {
 export default function SalePicker({ inventory, isLoading, onAdd, inSale = new Set(), searchQuery, onSearch }) {
   const [filter, setFilter] = useState('all');
   const today = localToday();
+  const shownAccount = useShownAccount();
+  // "Amazon · Markuz": the store, plus which login when it has several.
+  const storeWithAccount = (item) => {
+    const account = shownAccount(item.account?.name, item.vendor_id);
+    return account ? `${storeName(item)} · ${account}` : storeName(item);
+  };
 
   const stores = useMemo(() => [...new Set(inventory.map(storeName))], [inventory]);
   const filters = [
@@ -110,7 +117,7 @@ export default function SalePicker({ inventory, isLoading, onAdd, inSale = new S
             const lo = Math.min(...costs);
             const hi = Math.max(...costs);
             const oldest = Math.max(...g.batches.map(b => heldDays(b, today)));
-            const groupStores = [...new Set(g.batches.map(storeName))].join(', ');
+            const groupStores = [...new Set(g.batches.map(storeWithAccount))].join(', ');
             const returnItem = g.batches
               .filter(b => returnWindowStatus(b)?.daysLeft >= 0)
               .sort((a, b) => returnWindowStatus(a).daysLeft - returnWindowStatus(b).daysLeft)[0];

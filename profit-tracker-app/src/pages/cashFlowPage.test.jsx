@@ -16,6 +16,7 @@ vi.mock('../hooks/useApi', () => ({
   useCashFlow: () => ({ data: mocks.data, isLoading: false, isFetching: false, isLoadingError: false, refetch: vi.fn() }),
   useCashFlowPeriod: (...args) => { mocks.periodArgs.push(args); return { data: cashFlowPeriodFixture(), isFetching: false, refetch: vi.fn() }; },
   apiFetch: (...args) => mocks.apiFetch(...args),
+  usePlatforms: () => ({ data: [{ id: 'v1', name: 'Store', accounts: [{ id: 'acc1' }, { id: 'acc2' }] }, { id: 'amz', name: 'Amazon', accounts: [{ id: 'a1' }, { id: 'a2' }] }, { id: 'bb', name: 'Best Buy', accounts: [{ id: 'b1' }] }] }),
 }));
 const res = (body, ok = true) => ({ ok, json: async () => structuredClone(body) });
 
@@ -70,7 +71,7 @@ describe('Cash Flow page', () => {
     it('shows the account next to the item name, and nothing extra without one', () => {
       const [group] = cashFlowFixture().owed;
       const [lego, jordan] = group.items;
-      mocks.data = cashFlowFixture({ owed: [{ ...group, items: [{ ...lego, account: 'Business Prime' }, { ...jordan, account: null }] }] });
+      mocks.data = cashFlowFixture({ owed: [{ ...group, items: [{ ...lego, account: 'Business Prime', storeId: 'amz' }, { ...jordan, account: null }] }] });
       const { container } = page();
       fireEvent.click(screen.getByRole('button', { name: /eBay Buyer/ }));
       const rows = [...container.querySelectorAll(phone ? 'li' : 'tbody tr')];
