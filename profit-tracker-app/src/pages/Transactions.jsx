@@ -1,5 +1,5 @@
 import { allocatedCost, allocatedCashback, effectiveCashbackRate, saleEconomics, isRealizedSale, keptQuantity, heldSaleQuantity, roundCents } from '../../../shared/finance.mjs';
-import React, { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useLayoutEffect, useMemo } from 'react';
 import { useInventory, usePlatforms, usePaymentMethods, useBuyers, useInvalidate, apiFetch} from '../hooks/useApi';
 import { PageLoader } from '../components/PageLoader';
 import StatCard from '../components/UI/StatCard';
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { usePhoneList } from '../hooks/usePhoneList';
+import { useMatchMedia } from '../hooks/useMatchMedia';
 import ShowMoreButton from '../components/UI/ShowMoreButton';
 import TransactionDetailModal from '../components/TransactionDetailModal';
 import ConfirmDialog from '../components/UI/ConfirmDialog';
@@ -324,6 +325,9 @@ function columnValue(key, row) {
   }
 }
 
+// Rows the desktop table shows per page.
+const TABLE_PAGE_SIZE = 50;
+
 const Transactions = () => {
   const { user } = useAuth();
   const location = useLocation();
@@ -348,18 +352,24 @@ const Transactions = () => {
   const colsRef = useRef(null);
   const tableScrollRef = useRef(null);
   const topScrollRef = useRef(null);
-  const [tableScrollWidth, setTableScrollWidth] = useState(0);
+  const topScrollInnerRef = useRef(null);
+  // Phones get the card list, larger screens the table: only one is drawn.
+  const isPhone = useMatchMedia('(max-width: 767px)');
 
-  // Keep the top phantom scroll div width in sync with the actual scroll content
+  // Keep the top phantom scroll div as wide as the table. Set on the element
+  // itself: keeping it in state redrew the whole page right after it opened.
   useLayoutEffect(() => {
     const el = tableScrollRef.current;
-    if (!el) return;
-    const update = () => setTableScrollWidth(el.scrollWidth);
+    if (!el) return undefined;
+    const update = () => {
+      if (topScrollInnerRef.current) topScrollInnerRef.current.style.width = `${el.scrollWidth}px`;
+    };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+    // The table only exists once loading is over.
+  }, [isPhone, isLoading]);
 
   // Sync scroll position between top scrollbar and table
   const syncFromTop = useRef(false);
@@ -647,7 +657,8 @@ const Transactions = () => {
     }
   };
 
-  // Build rows
+  // Build rows: only when the data changes, not on every click or keystroke.
+  const rows = useMemo(() => {
   const rows = [];
 
   const getEffectiveCashbackRate = effectiveCashbackRate;
@@ -812,7 +823,11 @@ const Transactions = () => {
       members.forEach((row, i) => { row.receipt = { key: `sale:${id}`, label, index: i + 1, count: members.length }; });
     }
   }
+  return rows;
+  }, [transactions]);
 
+  // ─── Filtered rows: only when the data or a filter changes ───────────────────
+  const filteredRows = useMemo(() => {
   // ─── Dashboard date cutoff ───────────────────────────────────────────────────
   const dashDateFrom = (() => {
     if (!filterDateRange || filterDateRange === 'All Time') return null;
@@ -834,7 +849,7 @@ const Transactions = () => {
   })();
 
   // ─── Apply filters ───────────────────────────────────────────────────────────
-  const filteredRows = rows.filter(row => {
+  return rows.filter(row => {
     if (receiptFilter && row.receipt?.key !== receiptFilter.key) return false;
     if (search) {
       const q = search.toLowerCase();
@@ -875,6 +890,23 @@ const Transactions = () => {
     }
     return true;
   });
+  }, [rows, receiptFilter, search, filterStatus, filterVendorId, filterPlatformId, filterPaymentId,
+    filterDateRange, customRange, dashCardScope, filterTxnType, txnMode, platforms]);
+
+  // ─── Desktop paging ──────────────────────────────────────────────────────────
+  // The table shows a page at a time. A filter change starts again at page 1;
+  // the totals above still count every row the filters leave.
+  const filterKey = JSON.stringify([receiptFilter?.key, search, filterStatus, filterVendorId, filterPlatformId,
+    filterPaymentId, filterDateRange, filterTxnType, txnMode]);
+  const [paging, setPaging] = useState({ key: filterKey, page: 0 });
+  const pageCount = Math.max(1, Math.ceil(filteredRows.length / TABLE_PAGE_SIZE));
+  const page = paging.key === filterKey ? Math.min(paging.page, pageCount - 1) : 0;
+  const pageStart = page * TABLE_PAGE_SIZE;
+  const pagedRows = filteredRows.slice(pageStart, pageStart + TABLE_PAGE_SIZE);
+  const goToPage = (next) => {
+    setPaging({ key: filterKey, page: Math.max(0, Math.min(next, pageCount - 1)) });
+    tableScrollRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+  };
 
   // Every row the filters leave, in the order shown (not just the cards a phone
   // has loaded). Money goes out as plain numbers, so a spreadsheet can add it up
@@ -1291,8 +1323,9 @@ const Transactions = () => {
         </div>
       )}
 
-      {/* Mobile card list — shown only on small screens */}
-      <div className="md:hidden space-y-2 mb-4">
+      {/* Mobile card list — phones only */}
+      {isPhone && (
+      <div className="txn-card-list space-y-2 mb-4">
         {filteredRows.length === 0 && (
           <div className="text-center text-gray-500 text-sm py-8">
             {isLoading ? 'Loading transactions...' : rows.length === 0 ? 'No transactions recorded yet.' : 'No results match your filters.'}
@@ -1414,6 +1447,7 @@ const Transactions = () => {
         ))}
         <ShowMoreButton hiddenCount={phoneRows.hiddenCount} onClick={phoneRows.showMore} />
       </div>
+      )}
 
       <ConfirmDialog
         open={!!deleteTarget}
@@ -1432,18 +1466,19 @@ const Transactions = () => {
         onClose={() => setDeleteTarget(null)}
       />
 
-      {/* Top scrollbar mirror — hidden on mobile, shown md+ */}
+      {!isPhone && (<>
+      {/* Top scrollbar mirror — tablet and up */}
       <div
         ref={topScrollRef}
         onScroll={handleTopScroll}
-        className="hidden md:block overflow-x-auto mb-1 table-scrollbar"
+        className="overflow-x-auto mb-1 table-scrollbar"
         style={{ height: '12px' }}
       >
-        <div style={{ width: tableScrollWidth, height: '1px' }} />
+        <div ref={topScrollInnerRef} style={{ height: '1px' }} />
       </div>
 
-      {/* Table — hidden on mobile, shown md+ */}
-      <div ref={tableScrollRef} onScroll={handleTableScroll} className="hidden md:block card overflow-x-auto bg-[#0f1115] table-scrollbar">
+      {/* Table — tablet and up */}
+      <div ref={tableScrollRef} onScroll={handleTableScroll} className="card overflow-x-auto bg-[#0f1115] table-scrollbar">
         <table className="txn-table w-full text-left whitespace-nowrap">
           <thead>
             <tr className="border-b border-white/[0.06] text-[11px] uppercase font-semibold text-gray-500 tracking-widest">
@@ -1496,7 +1531,7 @@ const Transactions = () => {
                 </td>
               </tr>
             )}
-            {filteredRows.map((row) => {
+            {pagedRows.map((row) => {
               const isEditing = editingId === row.id;
               return (
                 <tr
@@ -1795,20 +1830,25 @@ const Transactions = () => {
       </div>
 
       {/* Footer */}
-      <div className="flex items-center justify-between mt-4 px-2 pb-10">
+      <div className="flex flex-wrap items-center justify-between gap-3 mt-4 px-2 pb-10">
         <div className="text-xs text-gray-500 font-medium">
-          Showing {filteredRows.length}{filteredRows.length !== rows.length ? ` of ${rows.length}` : ''} records
+          {filteredRows.length > TABLE_PAGE_SIZE
+            ? `Showing ${pageStart + 1}–${pageStart + pagedRows.length} of ${filteredRows.length} records`
+            : `Showing ${filteredRows.length}${filteredRows.length !== rows.length ? ` of ${rows.length}` : ''} records`}
         </div>
+        {pageCount > 1 && (
         <div className="flex items-center gap-3">
-          <button type="button" aria-label="Previous page" className="w-7 h-7 flex items-center justify-center rounded border border-white/5 bg-[#16181d] text-gray-500 hover:bg-white/5 transition-colors">
+          <button type="button" aria-label="Previous page" disabled={page === 0} onClick={() => goToPage(page - 1)} className="w-7 h-7 flex items-center justify-center rounded border border-white/5 bg-[#16181d] text-gray-500 hover:bg-white/5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
             <ChevronLeft className="w-4 h-4" />
           </button>
-          <span className="text-xs text-gray-400 font-medium">Page 1 of 1</span>
-          <button type="button" aria-label="Next page" className="w-7 h-7 flex items-center justify-center rounded border border-white/5 bg-[#16181d] text-gray-500 hover:bg-white/5 transition-colors">
+          <span className="text-xs text-gray-400 font-medium">Page {page + 1} of {pageCount}</span>
+          <button type="button" aria-label="Next page" disabled={page >= pageCount - 1} onClick={() => goToPage(page + 1)} className="w-7 h-7 flex items-center justify-center rounded border border-white/5 bg-[#16181d] text-gray-500 hover:bg-white/5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
+        )}
       </div>
+      </>)}
     </div>
 
     <StatusActionDialog
