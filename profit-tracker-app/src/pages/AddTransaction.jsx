@@ -1159,11 +1159,8 @@ const AddTransaction = () => {
                       <option value="PAID">Paid</option>
                       <option value="COMPLETED">Completed</option>
                     </optgroup>
-                    <optgroup label="Problems">
-                      <option value="RETURNED">Returned</option>
-                      <option value="DISPUTED">Disputed</option>
-                      <option value="CANCELLED">Cancelled</option>
-                    </optgroup>
+                    {/* No Returned/Disputed/Cancelled: those are a refund or
+                        Cancel on the saved purchase. */}
                   </select>
                 </Field>
               </div>
