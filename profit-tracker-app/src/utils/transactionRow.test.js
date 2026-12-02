@@ -56,3 +56,20 @@ describe('transaction rows', () => {
     expect(findTransactionRow([inv], {})).toBeNull();
   });
 });
+
+describe('a cancelled purchase on Transactions', () => {
+  const bought = { id: 'c1', product_name: 'Cancelled thing', qty_purchased: 2, qty_on_hand: 0, unit_purchase_cost: 38.05, cashback_rate: 5, status: 'INBOUND', receiving_status: 'INBOUND', sales: [] };
+
+  it('one you were not charged for shows as Cancelled and counts no cost or cashback', () => {
+    const row = purchaseRow({ ...bought, cancelled_at: '2026-12-01T12:00:00Z', cancel_kind: 'not_charged' });
+    expect(row.displayStatus).toBe('CANCELLED');
+    expect(row.cost).toBe(0);
+    expect(row.cashback).toBe(0);
+  });
+
+  it('one you were charged for shows as Cancelled and keeps its cost', () => {
+    const row = purchaseRow({ ...bought, cancelled_at: '2026-12-01T12:00:00Z', cancel_kind: 'refunded' });
+    expect(row.displayStatus).toBe('CANCELLED');
+    expect(row.cost).toBeGreaterThan(0);
+  });
+});

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Eye, EyeOff, ChevronUp, ChevronDown, Info, Plus, Minus } from 'lucide-react';
 import { toast } from 'sonner';
 import { useModalKeyboard } from '../hooks/useModalKeyboard';
@@ -120,7 +121,7 @@ function Choice({ label, options, value, onChange }) {
 }
 
 // Show / hide eye button.
-function EyeToggle({ visible, label, onClick, className = 'h-7 w-7' }) {
+function EyeToggle({ visible, label, onClick, className = 'h-8 w-8' }) {
   return (
     <button
       type="button"
@@ -871,11 +872,12 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
     return null;
   }
 
-  return (
+  // Drawn at the page root so the sidebar can't sit on top of it.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-[var(--dp-modal-backdrop)] backdrop-blur-xs" onClick={onClose} />
 
-      <div ref={modalRef} className="relative flex h-[90vh] sm:h-[80vh] w-full sm:w-[min(1180px,92vw)] flex-col overflow-hidden sm:rounded-2xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] dp-elevated text-[var(--dp-text-primary)]">
+      <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Dashboard Settings" className="relative flex h-[90vh] sm:h-[80vh] w-full sm:w-[min(1180px,92vw)] flex-col overflow-hidden sm:rounded-2xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] dp-elevated text-[var(--dp-text-primary)]">
         <div className="flex shrink-0 items-center justify-between border-b border-[color:var(--dp-border)] px-4 sm:px-6 py-4">
           <div>
             <h2 className="text-base font-semibold text-[var(--dp-text-primary)]">Dashboard Settings</h2>
@@ -969,6 +971,7 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
