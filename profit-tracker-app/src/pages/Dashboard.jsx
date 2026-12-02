@@ -35,7 +35,7 @@ import { useMatchMedia } from '../hooks/useMatchMedia';
 // or one sale workflow's own steps.
 const PIPELINE_VIEWS = [['all', 'All'], ['cashout', 'Cashout'], ['marketplace', 'Marketplace']];
 import { formatMoney, formatWholeMoney, formatWholeDollars } from '../utils/money';
-import { recordStatusLabel } from '../data/statusWorkflow';
+import { anyStatusLabel } from '../data/statusWorkflow';
 import ItemNameButton from '../components/UI/ItemNameButton';
 import { useOpenTransaction } from '../context/TransactionDetailsContext';
 
@@ -550,7 +550,7 @@ const Dashboard = () => {
                     <span className="min-w-0">
                       <span className={isGlass ? "block truncate text-sm font-medium text-gray-200" : "block truncate text-sm font-medium text-[var(--dp-text-primary)]"}>{txn.product}{txn.quantity > 1 && <span className="font-normal text-[var(--dp-text-secondary)]"> ×{txn.quantity}</span>}</span>
                       <span className={isGlass ? "block text-xs text-gray-500" : "block text-xs text-[var(--dp-text-secondary)]"}>
-                        {formatShortDate(txn.date)} · {recordStatusLabel(txn.status || 'SOLD')}<StoreAccountTag name={txn.account} storeId={txn.storeId} />
+                        {formatShortDate(txn.date)} · {anyStatusLabel(txn.status || 'SOLD')}<StoreAccountTag name={txn.account} storeId={txn.storeId} />
                       </span>
                     </span>
                     <span className="shrink-0 text-right">
@@ -631,7 +631,7 @@ const Dashboard = () => {
                           return (
                             <td key={column.id} className="py-3 px-4">
                               <span className={isGlass ? `inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold tracking-wider uppercase border ${cls}` : `inline-flex items-center rounded-full px-2.5 py-[3px] text-[11px] font-semibold uppercase tracking-[0.04em] ${statusToneClass(st)}`}>
-                                {recordStatusLabel(txn.status || 'SOLD')}
+                                {anyStatusLabel(txn.status || 'SOLD')}
                               </span>
                             </td>
                           );
@@ -866,7 +866,7 @@ const Dashboard = () => {
                       </td>
                       <td className="py-3 px-4 text-white/45">${formatMoney(txn.cost ?? 0)}</td>
                       <td className="py-3 px-4 text-[#d8a65a]">${formatMoney(txn.revenue ?? 0)}</td>
-                      <td className="py-3 pl-4 text-[11px] font-bold uppercase tracking-wider text-white/35">{recordStatusLabel(txn.status || 'SOLD')}</td>
+                      <td className="py-3 pl-4 text-[11px] font-bold uppercase tracking-wider text-white/35">{anyStatusLabel(txn.status || 'SOLD')}</td>
                     </tr>
                   ))}
                 </tbody>
