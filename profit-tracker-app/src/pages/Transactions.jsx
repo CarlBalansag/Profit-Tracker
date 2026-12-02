@@ -21,7 +21,7 @@ import ProductNoteButton from '../components/ProductNoteButton';
 import { detectCarrier } from '../utils/carrier';
 import { orderTransactionRows } from '../utils/transactionRowOrder';
 import { isValidRange, rangeLabel } from '../utils/dateRange';
-import { anyStatusLabel, correctableSaleStatuses, INVENTORY_RECEIVING_STATUSES, SALE_STATUS_ORDER } from '../data/statusWorkflow';
+import { anyStatusLabel, correctableSaleStatuses, INVENTORY_RECEIVING_STATUSES, SALE_EXCEPTION_STATUSES, SALE_STATUSES_BY_WORKFLOW } from '../data/statusWorkflow';
 import { purchaseDisplayStatus, partlySoldText, purchaseArrivalStatus, purchaseEditStatus, statusKey, saleShownStatus } from '../utils/purchaseSold';
 import { formatMoney, formatDollars, formatSignedDollars } from '../utils/money';
 import { csvText, downloadFile } from '../utils/downloads';
@@ -133,14 +133,39 @@ const withCurrent = (list, current) => (current && !list.includes(current) ? [..
 const SALE_STATUSES = ['SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
 // The status filter lists what rows show: a purchase's arrival status or Sold,
 // and a sale's step on Statuses.
-// The status filter's two groups. A value is "buy:STATUS" or "sale:STATUS",
-// so a status both sides can have (Cancelled, Returned) filters only the
-// side it was picked under. A bare status (passed in from another page)
-// still matches either side.
+// The status filter's groups: purchases, then sales by kind. A value is
+// "<group>:STATUS", so a status several groups have (Cancelled, Paid) filters
+// only the group it was picked under. "sale:STATUS" matches any sale, and a
+// bare status (passed in from another page) matches any row.
+const uniq = (list) => [...new Set(list)];
 const FILTER_STATUS_GROUPS = [
   { label: 'Purchases', type: 'buy', statuses: [...INVENTORY_RECEIVING_STATUSES, 'SOLD', 'CANCELLED', 'RETURNED'] },
-  { label: 'Sales', type: 'sale', statuses: SALE_STATUS_ORDER },
+  {
+    label: 'Marketplace sales', type: 'sale-marketplace',
+    statuses: uniq([...SALE_STATUSES_BY_WORKFLOW.AUTH_MARKETPLACE, ...SALE_EXCEPTION_STATUSES]),
+  },
+  {
+    label: 'Cashout sales', type: 'sale-cashout',
+    statuses: [...SALE_STATUSES_BY_WORKFLOW.CASHOUT, ...SALE_EXCEPTION_STATUSES.filter((s) => s !== 'AUTHENTICATION_FAILED')],
+  },
+  {
+    label: 'Local sales', type: 'sale-local',
+    statuses: [...SALE_STATUSES_BY_WORKFLOW.DIRECT_LOCAL, 'CANCELLED', 'RETURNED', 'DISPUTED'],
+  },
 ];
+// Which sales group a sale belongs to. A store set up as a cashout counts as
+// one even on an old sale saved before sales had a workflow.
+const saleKind = (sale) => {
+  if (sale.workflow_type === 'CASHOUT' || sale.platform?.type === 'Cashout') return 'cashout';
+  if (sale.workflow_type === 'DIRECT_LOCAL') return 'local';
+  return 'marketplace';
+};
+const rowMatchesGroup = (row, type) => {
+  if (!type) return true;
+  if (type === 'buy') return !row.isSale;
+  if (type === 'sale') return row.isSale;
+  return row.isSale && type === `sale-${row.saleKind}`;
+};
 const parseStatusFilter = (value) => {
   const [type, status] = value.includes(':') ? value.split(':') : ['', value];
   return { type, status };
@@ -711,6 +736,7 @@ const Transactions = () => {
           displayStatus: saleShownStatus(sale),
           editStatus: sale.workflow_status || undefined,
           workflowType: sale.workflow_type || null,
+          saleKind: saleKind(sale),
           tax: allocatedTax,
           shipping: allocatedShipping,
           category: inv.category || null,
@@ -805,8 +831,7 @@ const Transactions = () => {
     }
     if (filterStatus) {
       const { type, status } = parseStatusFilter(filterStatus);
-      if (type === 'buy' && row.isSale) return false;
-      if (type === 'sale' && !row.isSale) return false;
+      if (!rowMatchesGroup(row, type)) return false;
       if (statusKey(row.displayStatus || row.status) !== statusKey(status)) return false;
     }
     if (filterVendorId && row.vendorId !== filterVendorId) return false;

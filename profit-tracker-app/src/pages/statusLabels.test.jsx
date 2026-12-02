@@ -49,21 +49,21 @@ describe('status labels on Transactions', () => {
   it('shows friendly names in the filter while keeping the stored value', () => {
     mountTransactions();
     const option = screen.getByRole('option', { name: 'Inbound' });
-    expect(option.value).toBe('INBOUND');
+    expect(option.value).toBe('buy:INBOUND');
     expect(screen.queryByRole('option', { name: 'INBOUND' })).toBeNull();
   });
 
   it('still filters old Shipped In rows after the rename', () => {
     mountTransactions();
     const select = screen.getByRole('option', { name: 'Inbound' }).closest('select');
-    fireEvent.change(select, { target: { value: 'INBOUND' } });
+    fireEvent.change(select, { target: { value: 'buy:INBOUND' } });
     const card = screen.getByText('Unsold Units').parentElement;
     expect(within(card).getByText('3')).toBeTruthy();
   });
 
   it.each([
-    ['Pre-order', 'PRE_ORDER', '4'],
-    ['On Hand', 'ON_HAND', '1'],
+    ['Pre-order', 'buy:PRE_ORDER', '4'],
+    ['On Hand', 'buy:ON_HAND', '1'],
   ])('filters %s rows, whose stored status is mixed case', (label, value, units) => {
     mountTransactions();
     const select = screen.getByRole('option', { name: label }).closest('select');

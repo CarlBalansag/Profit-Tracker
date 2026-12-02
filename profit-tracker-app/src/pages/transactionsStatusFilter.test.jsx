@@ -48,18 +48,21 @@ describe('Transactions status filter', () => {
     render(<MemoryRouter><Transactions /></MemoryRouter>);
     const select = screen.getByLabelText('Filter by status');
     const groups = within(select).getAllByRole('group');
-    expect(groups.map((g) => g.getAttribute('label'))).toEqual(['Purchases', 'Sales']);
+    expect(groups.map((g) => g.getAttribute('label'))).toEqual(['Purchases', 'Marketplace sales', 'Cashout sales', 'Local sales']);
     const labels = (g) => within(g).getAllByRole('option').map((o) => o.textContent);
     expect(labels(groups[0])).toEqual(expect.arrayContaining(['On Hand', 'Cancelled', 'Returned']));
     expect(labels(groups[0])).not.toContain('Paid');
-    expect(labels(groups[1])).toEqual(expect.arrayContaining(['Paid', 'Cancelled', 'Disputed']));
+    expect(labels(groups[1])).toEqual(expect.arrayContaining(['Outbound', 'Authenticating', 'Paid', 'Cancelled', 'Disputed']));
     expect(labels(groups[1])).not.toContain('On Hand');
+    expect(labels(groups[2])).toEqual(expect.arrayContaining(['Delivered to Provider', 'Scanned In', 'Paid', 'Cancelled']));
+    expect(labels(groups[2])).not.toContain('Authenticating');
+    expect(labels(groups[3])).toEqual(expect.arrayContaining(['Awaiting Handoff', 'Handed Over', 'Paid']));
   });
 
   it('Cancelled under Sales shows only cancelled sales', () => {
     mocks.inventory = [purchase(), purchase({ id: 'p2', product_name: 'Cancelled buy', status: 'CANCELLED', receiving_status: 'CANCELLED', cancelled_at: '2026-11-02', qty_on_hand: 0, sales: [] })];
     render(<MemoryRouter><Transactions /></MemoryRouter>);
-    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'sale:CANCELLED' } });
+    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'sale-marketplace:CANCELLED' } });
     expect(rowsOfType('SALE')).toHaveLength(1);
     expect(rowsOfType('BUY')).toHaveLength(0);
   });
@@ -70,5 +73,26 @@ describe('Transactions status filter', () => {
     fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'buy:CANCELLED' } });
     expect(rowsOfType('SALE')).toHaveLength(0);
     expect(rowsOfType('BUY')).toHaveLength(1);
+  });
+
+  it('Paid under Cashout sales leaves out marketplace sales', () => {
+    const cashout = sale({ id: 'cash', unit_price: 220, workflow_status: 'PAID', workflow_type: 'CASHOUT', platform_id: 'cp', platform: { name: 'Cash Co', type: 'Cashout' }, restored_qty: 0 });
+    const market = sale({ id: 'mkt', workflow_status: 'PAID', restored_qty: 0 });
+    mocks.inventory = [purchase({ qty_purchased: 2, qty_on_hand: 0, sales: [cashout, market] })];
+    render(<MemoryRouter><Transactions /></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'sale-cashout:PAID' } });
+    const rows = rowsOfType('SALE').map((n) => n.closest('tr').textContent);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain('$220.00');
+  });
+
+  it('a cashout-type store counts as cashout even on an old sale with no workflow', () => {
+    const old = sale({ id: 'old', workflow_status: null, workflow_type: null, status: 'PAID', platform_id: 'cp', platform: { name: 'Cash Co', type: 'Cashout' }, restored_qty: 0 });
+    mocks.inventory = [purchase({ qty_on_hand: 0, sales: [old] })];
+    render(<MemoryRouter><Transactions /></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'sale-marketplace:PAID' } });
+    expect(rowsOfType('SALE')).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'sale-cashout:PAID' } });
+    expect(rowsOfType('SALE')).toHaveLength(1);
   });
 });
