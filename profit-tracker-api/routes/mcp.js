@@ -370,6 +370,10 @@ async function updateSaleShipment(tx, userId, existing, { tracking_number, carri
     if (!valid.includes(normalized)) {
       throw Object.assign(new Error(`Invalid status for this sale's workflow. Must be one of: ${valid.join(', ')}`), { toolError: true });
     }
+    const refusal = statusTransitions.exceptionStatusRefusal(normalized, existing.workflow_status);
+    if (refusal) {
+      throw Object.assign(new Error(`${refusal.message}. Use void_sale for a sale that was never real.`), { toolError: true });
+    }
     if (statusTransitions.reopensRestoredSale(existing, { workflow_status: normalized })) {
       throw Object.assign(new Error(statusTransitions.REOPEN_REFUSED_MESSAGE), { toolError: true });
     }
@@ -383,7 +387,7 @@ async function updateSaleShipment(tx, userId, existing, { tracking_number, carri
     if (normalized !== existing.workflow_status) {
       data.workflow_status = normalized;
       data.workflow_status_changed_at = new Date();
-      Object.assign(data, statusTransitions.legacySaleStatusPatch(normalized));
+      Object.assign(data, statusTransitions.legacySaleStatusPatch(normalized), statusTransitions.leaveExceptionPatch(existing, normalized));
       changes.push({ field: 'workflow_status', oldValue: existing.workflow_status, newValue: normalized });
     }
   }

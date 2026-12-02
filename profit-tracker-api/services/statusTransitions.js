@@ -491,6 +491,8 @@ const SALE_TRANSITIONS = {
     if (!valid.includes(payload.workflow_status)) {
       throw transitionError(400, 'A valid workflow status is required');
     }
+    const refusal = exceptionStatusRefusal(payload.workflow_status, record.workflow_status);
+    if (refusal) throw refusal;
     if (reopensRestoredSale(record, { workflow_status: payload.workflow_status })) {
       throw transitionError(409, REOPEN_REFUSED_MESSAGE);
     }
@@ -498,6 +500,7 @@ const SALE_TRANSITIONS = {
       data: {
         workflow_status: payload.workflow_status,
         ...(explicit ? { workflow_type: workflow } : {}),
+        ...leaveExceptionPatch(record, payload.workflow_status),
       },
     };
   },
@@ -776,6 +779,43 @@ function legacySaleStatusPatch(workflowStatus) {
   return status ? { status } : {};
 }
 
+// Cancelled, Returned and Disputed move money and stock, so a sale only gets
+// them through these actions, never by picking a status (Correct Workflow
+// Step, the edit forms, the AI's update_shipment).
+const EXCEPTION_ACTION_FOR = Object.freeze({ CANCELLED: 'cancel_sale', RETURNED: 'mark_returned', DISPUTED: 'report_dispute' });
+const EXCEPTION_ACTION_LABEL = { cancel_sale: 'Cancel Sale', mark_returned: 'Mark Return Received', report_dispute: 'Report Dispute' };
+
+// The error for setting a sale to one of those by hand, or null. Keeping the
+// status a sale already has is fine (an untouched edit form sends it back).
+function exceptionStatusRefusal(target, current) {
+  const key = String(target ?? '').toUpperCase();
+  const action = EXCEPTION_ACTION_FOR[key];
+  if (!action || key === String(current ?? '').toUpperCase()) return null;
+  return transitionError(400, `Use "${EXCEPTION_ACTION_LABEL[action]}" to mark a sale ${key.toLowerCase()}`);
+}
+
+// A purchase can't be set to Cancelled, Returned or Disputed by an edit: Cancel
+// asks whether you were charged, and a return to the store is a refund.
+// Rows that already say so (from before this rule) can still be edited.
+const PURCHASE_EXCEPTION_STATUSES = ['CANCELLED', 'RETURNED', 'DISPUTED'];
+function purchaseStatusRefusal(target, current) {
+  const key = String(target ?? '').toUpperCase();
+  if (!PURCHASE_EXCEPTION_STATUSES.includes(key) || key === String(current ?? '').toUpperCase()) return null;
+  return transitionError(400, key === 'CANCELLED'
+    ? 'Use "Cancel" to cancel a purchase'
+    : 'Record a refund to send a purchase back to the store');
+}
+
+// The old `status` column for a sale moved out of Cancelled/Returned/Disputed
+// to a normal step (a won dispute, a corrected mistake), so it counts again.
+// {} when the sale wasn't in one or is moving to another.
+const WORKFLOW_TO_LEGACY_STEP = { AWAITING_SHIPMENT: 'SOLD', OUTBOUND: 'SHIPPED_OUT', AUTHENTICATING: 'AUTHENTICATION', PAID: 'PAID' };
+function leaveExceptionPatch(record = {}, workflowStatus) {
+  if (!WORKFLOW_TO_LEGACY_SALE_STATUS[String(record.status ?? '').toUpperCase()]) return {};
+  if (WORKFLOW_TO_LEGACY_SALE_STATUS[workflowStatus]) return {};
+  return { status: WORKFLOW_TO_LEGACY_STEP[workflowStatus] || 'SOLD' };
+}
+
 // ---------------------------------------------------------------------------
 // Status Pipeline bucket (Dashboard / CashFlow / CreditCard, display only)
 // ---------------------------------------------------------------------------
@@ -904,6 +944,10 @@ module.exports = {
   // Legacy-column bridge (checkpoint 2, removed with the legacy column)
   LEGACY_TO_RECEIVING_STATUS,
   LEGACY_TO_WORKFLOW_STATUS,
+  EXCEPTION_ACTION_FOR,
+  exceptionStatusRefusal,
+  purchaseStatusRefusal,
+  leaveExceptionPatch,
   WORKFLOW_TO_LEGACY_SALE_STATUS,
   LEGACY_AUTO_SHIP,
   legacyReceivingPatch,

@@ -256,6 +256,8 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
     if (statusTransitions.unitsHeld({ ...existing, quantity: newQty }) < 0) {
       return res.status(400).json({ error: 'Quantity cannot be lower than the units already returned to stock' });
     }
+    const statusRefusal = status !== undefined && statusTransitions.exceptionStatusRefusal(status, existing.status);
+    if (statusRefusal) return res.status(400).json({ error: statusRefusal.message });
     if (statusTransitions.reopensRestoredSale(existing, { status })) {
       return res.status(409).json({ error: statusTransitions.REOPEN_REFUSED_MESSAGE });
     }

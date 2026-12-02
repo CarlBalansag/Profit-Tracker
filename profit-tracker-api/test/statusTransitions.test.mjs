@@ -484,10 +484,14 @@ describe('applyTransition — sale', () => {
       expect(SALE_STATUSES_BY_WORKFLOW[harness.db.sales[0].workflow_type]).toContain(harness.db.sales[0].workflow_status);
     });
 
-    it('accepts an exception status under any chosen workflow, and writes the legacy column with it', async () => {
+    // Cancelled/Returned/Disputed only come from their own actions now
+    // (exceptionStatusGate.test.mjs); the other exception steps still correct.
+    it('accepts a non-money exception status under any chosen workflow, and refuses Cancelled', async () => {
       const record = seedSale({ workflow_type: null, workflow_status: null, status: 'PURCHASED' });
-      expect((await run('sale', record, 'correct_status', { workflow_type: 'DIRECT_LOCAL', workflow_status: 'CANCELLED' })).to).toBe('CANCELLED');
-      expect(harness.db.sales[0]).toMatchObject({ workflow_type: 'DIRECT_LOCAL', workflow_status: 'CANCELLED', status: 'CANCELLED' });
+      await expect(run('sale', record, 'correct_status', { workflow_type: 'DIRECT_LOCAL', workflow_status: 'CANCELLED' }))
+        .rejects.toThrow(/Cancel Sale/);
+      expect((await run('sale', record, 'correct_status', { workflow_type: 'DIRECT_LOCAL', workflow_status: 'AUTHENTICATION_FAILED' })).to).toBe('AUTHENTICATION_FAILED');
+      expect(harness.db.sales[0]).toMatchObject({ workflow_type: 'DIRECT_LOCAL', workflow_status: 'AUTHENTICATION_FAILED' });
     });
 
     it('rejects a workflow type outside the vocabulary rather than falling back to the default', async () => {

@@ -508,6 +508,8 @@ router.put('/:id', isAuthenticated, validateBody(updateInventory), async (req, r
     if (unit_purchase_cost !== undefined)    data.unit_purchase_cost = parseFloat(unit_purchase_cost);
     if (qty_on_hand !== undefined && qty_purchased === undefined) data.qty_on_hand = parseInt(qty_on_hand);
     if (status !== undefined) {
+      const refusal = statusTransitions.purchaseStatusRefusal(status, existing.status);
+      if (refusal) return res.status(400).json({ error: refusal.message });
       data.status = status;
       if (existing.status?.toUpperCase().includes('PRE') && status === 'On Hand') {
         data.received_date = new Date();
