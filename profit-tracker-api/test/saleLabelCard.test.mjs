@@ -194,7 +194,12 @@ describe('label card spend on the Credit Card and Payment Methods pages', () => 
     const before = (await get('/api/analytics/dashboard?mode=All&date=All%20Time')).body.stats;
     sale().sale_shipping_payment_method_id = harness.ids.card;
     const after = (await get('/api/analytics/dashboard?mode=All&date=All%20Time')).body.stats;
-    expect(after).toEqual(before);
+    // Owed to You is the payout still coming: a label paid by card no longer
+    // comes out of it, so only that card moves.
+    const { owedToYou: owedBefore, ...restBefore } = before;
+    const { owedToYou: owedAfter, ...restAfter } = after;
+    expect(restAfter).toEqual(restBefore);
+    expect(owedAfter.value).toBeGreaterThan(owedBefore.value);
   });
 
   it('clears the label card when that payment method is deleted (the label then counts as from the payout)', async () => {

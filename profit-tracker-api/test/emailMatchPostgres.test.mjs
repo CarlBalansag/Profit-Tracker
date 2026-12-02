@@ -271,7 +271,9 @@ describe('email orders and matching on Postgres', () => {
   });
 
   describe('order updates and purchases from email (E5)', () => {
-    const { listTodos } = require('../services/todos.js');
+    // Loaded when called, not here: todos.js pulls in the activity log, which
+    // must see the test database swapped in by beforeAll.
+    const listTodos = (...args) => require('../services/todos.js').listTodos(...args);
     const linkedWalmart = async (extra = {}) => {
       const row = await purchase({ product_name: 'Pokemon Booster Bundle', order_number: '2000123-45678901', unit_purchase_cost: 29.97, qty_purchased: 2, qty_on_hand: 2, sales_tax: 4.8, receiving_status: 'PURCHASED', ...extra });
       await email({ merchant: 'walmart', kind: 'order', order_number: '2000123-45678901', total: '64.74', sent_at: new Date('2026-03-02T16:00:00Z') });
