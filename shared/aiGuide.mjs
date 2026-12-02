@@ -19,7 +19,7 @@
 export const AI_GUIDE_UPDATES = [
   {
     version: '1.65',
-    date: '2026-12-01',
+    date: '2026-12-02',
     notes: [
       'Email automation reads only Amazon for now, and only after the user turns Amazon on in Settings > Email (it starts off). Other stores and Points4Days payout emails are not read.',
       'Once Amazon is on, add_purchase and log_cashout_purchase refuse an Amazon purchase without order_number (3-7-7 digits, e.g. 111-1234567-1234567, from Your Orders > order details). Ask the user for it first. Other stores don’t need one, and edits are never blocked.',
@@ -27,6 +27,11 @@ export const AI_GUIDE_UPDATES = [
       'get_todos has new email items: "New Amazon Purchase" (an Amazon order not logged yet), "Amazon Shipped · Add Tracking Number", and an Amazon order delivered to another state with no cash-out sale logged (log the sale, or mark the purchase received if it’s the user’s). Point the user to the To-Do page, or do it with the usual tools after they confirm.',
       'add_sale to a cash-out or marketplace marked Tax Exempt now saves the sale as tax exempt on its own.',
       'LA deals no longer come from Discord posts: LA and Points4Days deals are checked once a day.',
+      'void_purchase takes charged: true when the store charged the card and refunded it (the rest of the charge is recorded as one refund dated today). Leave it out when the order was never charged: the purchase then counts in no total and is not stock. Ask the user which.',
+      'Cancelled purchases that were never charged are left out of list_inventory and every total. get_todos may list status_review items about old Cancelled, Returned or Disputed records; the user answers those in the app.',
+      'update_shipment no longer sets CANCELLED, RETURNED or DISPUTED, since they move money and stock: use void_sale for a sale that was never real; the user does real cancels, returns and disputes in the app.',
+      'update_purchase: changing qty keeps an on-hand count the user corrected by hand, and a new cost or quantity updates the saved cashback. A cashout added with add_platform gets the cash-out steps.',
+      'Credit card purchase lists now name the store account each purchase was made on.',
     ],
   },
   {
