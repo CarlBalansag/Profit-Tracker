@@ -46,10 +46,15 @@ const showColumns = (keys) => {
 const table = () => document.querySelector('table');
 const bodyRows = () => within(table()).getAllByRole('row').slice(1);
 const rowFor = (type) => bodyRows().find(r => within(r).queryByText(type));
-const cards = () => [...document.querySelectorAll('.md\\:hidden > .card')];
+const cards = () => [...document.querySelectorAll('.txn-card-list > .card')];
 
 beforeEach(() => localStorage.clear());
-afterEach(cleanup);
+afterEach(() => { cleanup(); delete window.matchMedia; });
+
+// Phone-sized screen: the page draws the card list instead of the table.
+const phoneScreen = () => {
+  window.matchMedia = (query) => ({ matches: query === '(max-width: 767px)', addEventListener: () => {}, removeEventListener: () => {} });
+};
 
 describe('Transactions columns', () => {
   it('lists the new columns in the menu, off by default, and renames Retail Price', () => {
@@ -105,6 +110,7 @@ describe('Transactions columns', () => {
 
   it('phone cards show the turned-on columns and leave out empty ones', () => {
     showColumns(NEW_COLUMNS);
+    phoneScreen();
     render(<MemoryRouter><Transactions /></MemoryRouter>);
     const [saleCard, buyCard] = [cards().find(c => within(c).queryByText('SALE')), cards().find(c => within(c).queryByText('BUY'))];
     expect(within(buyCard).getByText('Store Account')).toBeInTheDocument();
@@ -117,6 +123,7 @@ describe('Transactions columns', () => {
   });
 
   it('with the default columns, a card adds only Qty, and only when it is more than one', () => {
+    phoneScreen();
     render(<MemoryRouter><Transactions /></MemoryRouter>);
     const labels = (card) => [...card.querySelectorAll('dt')].map(dt => dt.textContent);
     expect(labels(cards().find(c => within(c).queryByText('BUY')))).toEqual(['Qty']);

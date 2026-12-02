@@ -42,7 +42,12 @@ beforeEach(() => {
   inventory = [item({})];
   vi.clearAllMocks();
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); delete window.matchMedia; });
+
+// Phone-sized screen: the page draws the card list instead of the table.
+const phoneScreen = () => {
+  window.matchMedia = (query) => ({ matches: query === '(max-width: 767px)', addEventListener: () => {}, removeEventListener: () => {} });
+};
 
 describe('Record Sale', () => {
   const mount = (entry = '/add-sale') => render(
@@ -125,7 +130,7 @@ describe('Inventory actions', () => {
 
 describe('Transactions phone cards', () => {
   const sale = { id: 's1', platform: null, platform_id: '', buyer_id: null, quantity: 1, unit_price: 449.74, commission_fee: 71.09, sale_shipping: 0, status: 'SOLD', sale_date: '2026-10-05T12:00:00Z', refunded_amount: 0, refunded_qty: 0, restored_qty: 0 };
-  const mount = () => render(<MemoryRouter>{createElement(Transactions)}</MemoryRouter>);
+  const mount = () => { phoneScreen(); return render(<MemoryRouter>{createElement(Transactions)}</MemoryRouter>); };
 
   beforeEach(() => {
     inventory = [item({ unit_purchase_cost: 425.86, qty_purchased: 1, qty_on_hand: 0, cashback_rate: 1.5, cashback_earned: 6.39, sales: [sale] })];
@@ -133,7 +138,7 @@ describe('Transactions phone cards', () => {
 
   it('shows every number that makes up the profit', () => {
     const { container } = mount();
-    const card = container.querySelector('.md\\:hidden .card');
+    const card = container.querySelector('.txn-card-list .card');
     const text = card.textContent;
     expect(text).toContain('Fees-$71.09');
     expect(text).toContain('Cashback+$6.39');
@@ -143,7 +148,7 @@ describe('Transactions phone cards', () => {
 
   it('explains a delete and only runs it once confirmed', async () => {
     const { container } = mount();
-    const card = container.querySelector('.md\\:hidden .card');
+    const card = container.querySelector('.txn-card-list .card');
     fireEvent.click(within(card).getByRole('button', { name: 'Delete' }));
     expect(apiFetch).not.toHaveBeenCalled();
     expect(screen.getByText(/any units it still holds go back into stock/)).toBeTruthy();
