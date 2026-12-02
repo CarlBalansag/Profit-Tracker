@@ -158,3 +158,14 @@ describe('AddTransaction opened from an email order', () => {
     expect(document.querySelector('select[name="vendor_id"]')).toHaveValue('amz');
   });
 });
+
+// Returned, Disputed and Cancelled are actions on a saved purchase (refund,
+// Cancel), so a new one can't start in them.
+describe('AddTransaction status list', () => {
+  it('offers no Returned, Disputed or Cancelled', () => {
+    open();
+    const values = Array.from(document.querySelector('select[name="status"]').options).map((o) => o.value);
+    expect(values).toContain('PURCHASED');
+    expect(values.filter((v) => ['RETURNED', 'DISPUTED', 'CANCELLED'].includes(v))).toEqual([]);
+  });
+});

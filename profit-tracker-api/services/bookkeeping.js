@@ -7,7 +7,7 @@
 // Money rules are not repeated here -- they come from decimalFinance.js
 // (batchCost, saleEconomics, isRealizedSale), payoutStatus.js and
 // derivedExpenses.js, so these tools always agree with the website.
-const { decimal, batchCost, grossBatchCost, saleEconomics, isRealizedSale } = require('./decimalFinance');
+const { decimal, batchCost, grossBatchCost, saleEconomics, isRealizedSale, countsAsPurchase } = require('./decimalFinance');
 const { payoutStatus } = require('./payoutStatus');
 const { derivedExpenseLines } = require('./derivedExpenses');
 const { needsPayoutBackfill } = require('./markSalesPaid');
@@ -28,9 +28,7 @@ const inRange = (date, from, to) => {
 };
 const normalizeId = (v) => String(v || '').replace(/[\s-]/g, '').toLowerCase();
 
-const isCancelledPurchase = (inv) => Boolean(inv.cancelled_at)
-  || inv.receiving_status === 'CANCELLED'
-  || String(inv.status || '').toUpperCase() === 'CANCELLED';
+const isCancelledPurchase = (inv) => !countsAsPurchase(inv);
 const saleStatus = (s) => s.workflow_status || s.status || null;
 const purchaseStatus = (inv) => (inv.cancelled_at ? 'CANCELLED' : (inv.receiving_status || inv.status || null));
 

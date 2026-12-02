@@ -13,13 +13,14 @@ const prisma = require('../prisma');
 const { decimal } = require('../services/money');
 const { listRefunds, recordRefund, removeRefund, fullRefund } = require('../services/refunds');
 const activityLog = require('../services/activityLog');
-const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, keptSaleQuantity } = require('../services/decimalFinance');
+const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, heldSaleQuantity, countsAsPurchase, COUNTING_PURCHASE_WHERE } = require('../services/decimalFinance');
 const { payoutStatus } = require('../services/payoutStatus');
 const { markSalesPaid } = require('../services/markSalesPaid');
 const bookkeeping = require('../services/bookkeeping');
 const { normalizeExternalId, findExpenseByExternalId, duplicateError, isExternalIdConflict } = require('../services/expenseExternalId');
 const { MANUAL_EXPENSE_CATEGORIES, normalizeExpenseCategory } = require('../services/expenseCategories');
 const statusTransitions = require('../services/statusTransitions');
+const { cancelPurchase } = require('../services/cancelPurchase');
 const { saleTaxFields } = require('../services/saleTax');
 const { detectCarrier } = require('../services/tracking');
 const { computeCardDashboard, nextDueDate } = require('../services/cardNetToPay');
@@ -369,6 +370,10 @@ async function updateSaleShipment(tx, userId, existing, { tracking_number, carri
     if (!valid.includes(normalized)) {
       throw Object.assign(new Error(`Invalid status for this sale's workflow. Must be one of: ${valid.join(', ')}`), { toolError: true });
     }
+    const refusal = statusTransitions.exceptionStatusRefusal(normalized, existing.workflow_status);
+    if (refusal) {
+      throw Object.assign(new Error(`${refusal.message}. Use void_sale for a sale that was never real.`), { toolError: true });
+    }
     if (statusTransitions.reopensRestoredSale(existing, { workflow_status: normalized })) {
       throw Object.assign(new Error(statusTransitions.REOPEN_REFUSED_MESSAGE), { toolError: true });
     }
@@ -382,7 +387,7 @@ async function updateSaleShipment(tx, userId, existing, { tracking_number, carri
     if (normalized !== existing.workflow_status) {
       data.workflow_status = normalized;
       data.workflow_status_changed_at = new Date();
-      Object.assign(data, statusTransitions.legacySaleStatusPatch(normalized));
+      Object.assign(data, statusTransitions.legacySaleStatusPatch(normalized), statusTransitions.leaveExceptionPatch(existing, normalized));
       changes.push({ field: 'workflow_status', oldValue: existing.workflow_status, newValue: normalized });
     }
   }
@@ -556,7 +561,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     },
   }, async ({ status, availability, return_closing_within_days, limit, offset }) => {
     const inventories = await prisma.inventory.findMany({
-      where: { user_id: userId },
+      // A cancel you weren't charged for is not stock (same as the Inventory page).
+      where: { user_id: userId, ...COUNTING_PURCHASE_WHERE },
       include: { vendor: true, account: { select: { name: true } } },
       orderBy: { purchase_date: 'desc' },
     });
@@ -629,19 +635,17 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     description: 'Overall cash-flow snapshot: owed to you (sold but unpaid/short-paid), spend, and on-hand inventory value, broken down by buyer (the sale\'s marketplace/cashout), plus market value and unrealized profit of priced stock.',
     inputSchema: {},
   }, async () => {
-    const [inventories, sales] = await Promise.all([
+    const [allInventories, sales] = await Promise.all([
       prisma.inventory.findMany({ where: { user_id: userId } }),
       prisma.sales.findMany({ where: { inventory: { user_id: userId } }, include: { inventory: true, platform: true } }),
     ]);
+    const inventories = allInventories.filter(countsAsPurchase);
     const spent = inventories.reduce((sum, inv) => sum.plus(batchCost(inv)), decimal(0));
     const onHand = inventories.reduce((sum, inv) => sum.plus(allocatedCost(inv, inv.qty_on_hand)), decimal(0));
 
     // Market-value view over live (not cancelled) stock. Unpriced rows are
     // counted, not valued, so unrealized_profit only compares like with like.
-    const isCancelledPurchase = (inv) => Boolean(inv.cancelled_at)
-      || inv.receiving_status === 'CANCELLED'
-      || String(inv.status || '').toUpperCase() === 'CANCELLED';
-    const liveStock = inventories.filter((inv) => !isCancelledPurchase(inv) && inv.qty_on_hand > 0);
+    const liveStock = inventories.filter((inv) => inv.qty_on_hand > 0);
     const pricedStock = liveStock.filter((inv) => inv.market_value !== null && inv.market_value !== undefined);
     const marketValueOnHand = pricedStock.reduce((sum, inv) => sum.plus(decimal(inv.market_value).times(inv.qty_on_hand)), decimal(0));
     const pricedCostBasis = pricedStock.reduce((sum, inv) => sum.plus(allocatedCost(inv, inv.qty_on_hand)), decimal(0));
@@ -1783,13 +1787,14 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     || String(sale.status || '').toUpperCase() === 'CANCELLED';
 
   server.registerTool('void_purchase', {
-    description: 'Void a mistaken purchase by cancelling it; its sales must be voided first.',
+    description: 'Void a mistaken or cancelled purchase; its sales must be voided first. Set charged true when the store charged the card and refunded it (records the rest of the charge as one refund dated today); leave it out when the order was never charged (it then counts nowhere).',
     inputSchema: z.object({
       purchase_id: z.string().uuid(),
       reason: z.string().trim().min(1).max(500),
+      charged: z.boolean().optional(),
       confirm: confirmFlag,
     }).strict(),
-  }, async ({ purchase_id, reason, confirm }) => {
+  }, async ({ purchase_id, reason, charged, confirm }) => {
     try {
       const updated = await prisma.$transaction(async (tx) => {
         const existing = await tx.inventory.findUnique({ where: { id: purchase_id } });
@@ -1808,7 +1813,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         // either committed (and is seen below) or waits for this to finish.
         const claim = await tx.inventory.updateMany({
           where: { id: purchase_id, user_id: userId, cancelled_at: null },
-          data: { void_reason: reason },
+          data: { qty_on_hand: { increment: 0 } },
         });
         if (claim.count !== 1) throw toolError('Purchase was already cancelled');
 
@@ -1821,21 +1826,22 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           throw toolError(`Purchase still has ${live.length} sale(s) that are not voided or cancelled; void them first: ${live.map((s) => s.id).join(', ')}`);
         }
 
-        const transition = await statusTransitions.applyTransition(tx, 'inventory', existing, 'cancel', { user_id: userId });
-        await activityLog.logStatus(tx, userId, 'inventory', existing,
-          { ...transition, data: { ...transition.data, void_reason: reason } },
-          { source: 'assistant' });
+        const { result: cancelled } = await cancelPurchase(tx, userId, existing, {
+          charged: charged === true, source: 'assistant', voidReason: reason,
+        });
+        const transition = cancelled.transition;
         await recordChanges(tx, userId, 'Inventory', purchase_id, [
           { field: 'voided', oldValue: null, newValue: new Date(transition.record.cancelled_at).toISOString() },
           { field: 'void_reason', oldValue: existing.void_reason ?? null, newValue: reason },
         ]);
         return transition.record;
       });
-      await logWrite(userId, apiKeyId, 'void_purchase', { purchase_id, reason, confirm });
+      await logWrite(userId, apiKeyId, 'void_purchase', { purchase_id, reason, charged, confirm });
       return jsonResult({
         id: updated.id,
         item: updated.product_name,
         cancelled_at: new Date(updated.cancelled_at).toISOString(),
+        cancel_kind: updated.cancel_kind,
         void_reason: updated.void_reason,
       });
     } catch (err) {
@@ -2526,7 +2532,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         const econ = saleEconomics(inv, sale);
         const qty = Number(sale.quantity) || 0;
         // Units the buyer kept, out of the units the batch kept after store returns.
-        const kept = keptSaleQuantity(sale);
+        const kept = heldSaleQuantity(sale);
         const purchased = keptQuantity(inv);
         totals.units_sold += kept;
         totals.cost_of_units_sold = totals.cost_of_units_sold.plus(econ.cost);
@@ -2570,7 +2576,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         const inv = sale.inventory;
         productName = inv.product_name;
         // One sale: its cost is the allocated cost of its own units.
-        const qty = keptSaleQuantity(sale);
+        const qty = heldSaleQuantity(sale);
         totals.units_bought = qty;
         totals.units_on_hand = null;
         totals.total_cost = allocatedCost(inv, qty);

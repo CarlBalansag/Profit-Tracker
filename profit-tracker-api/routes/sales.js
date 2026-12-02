@@ -14,7 +14,8 @@ const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { markPaidBatch } = require('../validation/schemas');
 const { markSalesPaid, isCompletable } = require('../services/markSalesPaid');
 const { Decimal } = require('../services/money');
-const { saleEconomics } = require('../services/decimalFinance');
+const { saleEconomics, countsAsPurchase, decimal } = require('../services/decimalFinance');
+const { refundSaleInTx } = require('../services/refunds');
 const { z } = require('zod');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const cashoutCommits = require('../services/cashouts/commits');
@@ -138,6 +139,9 @@ function saleCreateFields(body, platform) {
 // Takes `qty` units of a purchase out of stock, or refuses if they are no
 // longer there (a conditional update, so two sales can't oversell).
 async function claimStock(tx, userId, inventoryId, qty) {
+  // A cancelled order has nothing to sell, whatever its stock count says.
+  const inv = await tx.inventory.findUnique({ where: { id: inventoryId } });
+  if (inv && !countsAsPurchase(inv)) throw requestError(400, 'This purchase was cancelled');
   const stockClaim = await tx.inventory.updateMany({
     where: { id: inventoryId, user_id: userId, qty_on_hand: { gte: qty } },
     data: { qty_on_hand: { decrement: qty } },
@@ -253,6 +257,8 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
     if (statusTransitions.unitsHeld({ ...existing, quantity: newQty }) < 0) {
       return res.status(400).json({ error: 'Quantity cannot be lower than the units already returned to stock' });
     }
+    const statusRefusal = status !== undefined && statusTransitions.exceptionStatusRefusal(status, existing.status);
+    if (statusRefusal) return res.status(400).json({ error: statusRefusal.message });
     if (statusTransitions.reopensRestoredSale(existing, { status })) {
       return res.status(409).json({ error: statusTransitions.REOPEN_REFUSED_MESSAGE });
     }
@@ -488,6 +494,39 @@ router.post('/mark-paid-batch', isAuthenticated, validateBody(markPaidBatch), as
   }
 });
 
+// Mark Return Received with money given back. Only for a partial return: a
+// full return takes the whole sale out of your totals already, and a sale that
+// counts nowhere takes no refunds (refunds.js). The returned units, the buyer
+// refund and the sale are logged as one change with one Undo.
+async function partialReturn(tx, userId, existing, payload) {
+  const amount = decimal(payload.refund_amount);
+  if (amount.isNegative()) throw requestError(400, 'Refund amount must be zero or more');
+  const held = statusTransitions.unitsHeld(existing);
+  const quantity = payload.quantity === undefined ? held : Number(payload.quantity);
+  if (amount.greaterThan(0) && quantity === held) {
+    throw requestError(400, "A full return already takes the whole sale out of your totals, so there's no refund to record");
+  }
+  const now = new Date();
+  const { result: transition, activity } = await activityLog.trackChange(tx, userId, {
+    action: 'return',
+    recordType: 'sale',
+    recordId: existing.id,
+    refs: async (t) => ({
+      inventory: [existing.inventory_id],
+      sales: [existing.id],
+      refund: (await t.refund.findMany({ where: { sale_id: existing.id }, select: { id: true } })).map((r) => r.id),
+    }),
+  }, async () => {
+    if (amount.greaterThan(0)) {
+      await refundSaleInTx(tx, userId, existing.id, amount, 0, {
+        user_id: userId, amount: amount.toFixed(2), quantity: 0, date: now, note: 'Partial return',
+      });
+    }
+    return statusTransitions.applyTransition(tx, 'sale', existing, 'mark_returned', { ...payload, now });
+  });
+  return { ...transition, activity };
+}
+
 // POST /api/sales/:id/actions/:action - perform one status-workflow action
 router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBody), async (req, res, next) => {
   try {
@@ -517,6 +556,9 @@ router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBo
       })).filter((s) => statusTransitions.isActionAllowed(s, 'sale', action))
       : [];
     const result = await prisma.$transaction(async (tx) => {
+      if (action === 'mark_returned' && payload.refund_amount !== undefined && payload.refund_amount !== null && payload.refund_amount !== '') {
+        return partialReturn(tx, req.user.id, existing, payload);
+      }
       if (siblings.length) {
         const ids = [existing.id, ...siblings.map((s) => s.id)];
         const { result: transition, activity } = await activityLog.trackChange(tx, req.user.id, {

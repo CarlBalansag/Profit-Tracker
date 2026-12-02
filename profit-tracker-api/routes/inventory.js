@@ -10,6 +10,7 @@ const { saleTaxFields } = require('../services/saleTax');
 const { withReceiptLink } = require('../services/privateReceipts');
 const { checkTrackingRateLimit, refreshSharedTracking } = require('../services/tracking');
 const statusTransitions = require('../services/statusTransitions');
+const { cancelPurchase } = require('../services/cancelPurchase');
 const activityLog = require('../services/activityLog');
 const { deletedPurchaseRefs } = require('../services/purchaseRefs');
 const { editTransaction } = require('../services/transactionEdit');
@@ -76,7 +77,7 @@ router.get('/', isAuthenticated, async (req, res, next) => {
         receiving_status: true, receiving_status_changed_at: true, is_listed: true,
         vendor_id: true, account_id: true, payment_method_id: true,
         purchase_date: true, received_date: true, return_by_date: true,
-        refunded_amount: true, refunded_qty: true,
+        refunded_amount: true, refunded_qty: true, cancelled_at: true, cancel_kind: true,
         unit_purchase_cost: true, qty_purchased: true, qty_on_hand: true,
         sales_tax: true, shipping_cost_inbound: true, fees: true,
         cashback_earned: true, cashback_rate: true, gift_card_amount: true,
@@ -507,6 +508,8 @@ router.put('/:id', isAuthenticated, validateBody(updateInventory), async (req, r
     if (unit_purchase_cost !== undefined)    data.unit_purchase_cost = parseFloat(unit_purchase_cost);
     if (qty_on_hand !== undefined && qty_purchased === undefined) data.qty_on_hand = parseInt(qty_on_hand);
     if (status !== undefined) {
+      const refusal = statusTransitions.purchaseStatusRefusal(status, existing.status);
+      if (refusal) return res.status(400).json({ error: refusal.message });
       data.status = status;
       if (existing.status?.toUpperCase().includes('PRE') && status === 'On Hand') {
         data.received_date = new Date();
@@ -648,6 +651,11 @@ router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBo
 
     const payload = { ...statusTransitions.actionPayload(action, req.body), user_id: req.user.id };
     const result = await prisma.$transaction(async (tx) => {
+      // Cancel may record a refund too; both go in one Activity entry.
+      if (action === 'cancel') {
+        const { result: cancelled, activity } = await cancelPurchase(tx, req.user.id, existing, { charged: payload.charged });
+        return { record: cancelled.record, activity };
+      }
       const transition = await statusTransitions.applyTransition(tx, 'inventory', existing, action, payload);
       // Logged in the same transaction, so every action shows in Activity and
       // can be undone from there or from the toast (activity_id below).

@@ -7,6 +7,7 @@ const { z } = require('zod');
 const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
 const { listTodos } = require('../services/todos');
+const { resolveReviewItem } = require('../services/statusReview');
 
 const router = express.Router();
 
@@ -70,6 +71,18 @@ router.post('/state', isAuthenticated, validateBody(stateBody), async (req, res,
       update: data,
     });
     res.json({ key: saved.key, state: saved.state, until: saved.until });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Answer a status-review question (services/statusReview.js).
+const reviewBody = z.object({ choice: z.string().min(1).max(40) }).strict();
+router.post('/status-review/:key', isAuthenticated, validateBody(reviewBody), async (req, res, next) => {
+  try {
+    const { key } = req.params;
+    if (!KEY_RE.test(key) || !key.startsWith('review-')) return res.status(400).json({ error: 'Not a review item.' });
+    res.json({ key, ...(await resolveReviewItem(prisma, req.user.id, key, req.body.choice)) });
   } catch (err) {
     next(err);
   }

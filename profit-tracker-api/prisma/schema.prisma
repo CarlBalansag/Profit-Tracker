@@ -360,6 +360,11 @@ model Inventory {
   is_listed                     Boolean        @default(false)
   received_at                   DateTime?
   cancelled_at                  DateTime?
+  // How a cancel was settled: 'not_charged' (the order never cost anything --
+  // left out of every money total and stock) or 'refunded' (charged, then a
+  // full refund was recorded). NULL on a live purchase, and on an old cancel
+  // still waiting on the owner's review.
+  cancel_kind                   String?
   // Why the purchase was voided (MCP void_purchase). NULL unless voided.
   void_reason                   String?
   correction_note               String?

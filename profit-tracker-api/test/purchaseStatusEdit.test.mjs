@@ -75,12 +75,13 @@ describe('editing a sale status from Transactions', () => {
     expect(sale().workflow_status).toBe('OUTBOUND');
   });
 
-  it('writes the old column too for Cancelled, and leaves an unchanged step alone', async () => {
+  // Cancelled only comes from Cancel Sale now (exceptionStatusGate.test.mjs).
+  it('refuses Cancelled from the edit form, and leaves an unchanged step alone', async () => {
     Object.assign(sale(), { workflow_type: 'STANDARD_MARKETPLACE', workflow_status: 'OUTBOUND', workflow_status_changed_at: null });
     expect((await save({ workflow_status: 'OUTBOUND', status: 'SOLD' })).status).toBe(200);
     expect(sale().workflow_status_changed_at).toBeNull();
-    expect((await save({ workflow_status: 'CANCELLED' })).status).toBe(200);
-    expect(sale()).toMatchObject({ workflow_status: 'CANCELLED', status: 'CANCELLED' });
+    expect((await save({ workflow_status: 'CANCELLED' })).status).toBe(400);
+    expect(sale()).toMatchObject({ workflow_status: 'OUTBOUND', status: 'SOLD' });
   });
 
   it('an old-vocabulary status change moves the step too', async () => {

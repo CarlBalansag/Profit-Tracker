@@ -15,6 +15,8 @@ const dateValue = value => value ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? 
 // correct step); an old-vocabulary `status` change (e.g. SHIPPED_OUT) moves it
 // too. The old column follows for the statuses both share, as on Statuses.
 function saleStatusEdit(existing, sale) {
+  const legacyRefusal = sale.status !== undefined && statusTransitions.exceptionStatusRefusal(sale.status, existing.status);
+  if (legacyRefusal) throw legacyRefusal;
   let target = sale.workflow_status;
   if (target === undefined && sale.status !== undefined && sale.status !== existing.status) {
     target = statusTransitions.legacyWorkflowStatus(sale.status, existing.workflow_type) || undefined;
@@ -23,8 +25,15 @@ function saleStatusEdit(existing, sale) {
   const workflow = statusTransitions.resolveSaleWorkflow(existing.workflow_type);
   const valid = [...statusTransitions.SALE_STATUSES_BY_WORKFLOW[workflow], ...statusTransitions.SALE_EXCEPTION_STATUSES];
   if (!valid.includes(target)) throw fail(400, `That status isn't a step for this sale. Pick one of: ${valid.join(', ')}`);
+  const refusal = statusTransitions.exceptionStatusRefusal(target, existing.workflow_status);
+  if (refusal) throw refusal;
   if (statusTransitions.reopensRestoredSale(existing, { workflow_status: target })) throw fail(409, statusTransitions.REOPEN_REFUSED_MESSAGE);
-  return { workflow_status: target, workflow_status_changed_at: new Date(), ...statusTransitions.legacySaleStatusPatch(target) };
+  return {
+    workflow_status: target,
+    workflow_status_changed_at: new Date(),
+    ...statusTransitions.legacySaleStatusPatch(target),
+    ...statusTransitions.leaveExceptionPatch(existing, target),
+  };
 }
 
 function writable(data, schema) {
@@ -46,6 +55,8 @@ function writable(data, schema) {
 async function editTransaction(prisma, inventoryId, userId, payload, options = {}) {
   const existing = await prisma.inventory.findUnique({ where: { id: inventoryId } });
   if (!existing || existing.user_id !== userId) throw fail(404, 'Inventory not found or access denied');
+  const purchaseRefusal = statusTransitions.purchaseStatusRefusal(payload.inventory?.status, existing.status);
+  if (purchaseRefusal) throw purchaseRefusal;
   const ids = payload.sales.map(sale => sale.id);
   if (new Set(ids).size !== ids.length) throw fail(400, 'A sale can only appear once');
   await requireOwned('platform', payload.inventory.vendor_id, userId, 'Vendor');

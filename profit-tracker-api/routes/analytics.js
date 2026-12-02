@@ -3,7 +3,7 @@ const router = express.Router();
 const prisma = require('../prisma');
 const { validateQuery } = require('../middleware/validate');
 const { analyticsDashboardQuery } = require('../validation/schemas');
-const { Decimal, decimal, isRealizedSale, batchCost, allocatedCost, effectiveCashbackRate, inventoryCashback, saleEconomics, keptQuantity, keptSaleQuantity } = require('../services/decimalFinance');
+const { Decimal, decimal, isRealizedSale, countsAsPurchase, batchCost, allocatedCost, effectiveCashbackRate, inventoryCashback, saleEconomics, keptQuantity, keptSaleQuantity, heldSaleQuantity } = require('../services/decimalFinance');
 const { pipelineBucketOf } = require('../services/statusTransitions');
 const { buildWorkflowPipelines } = require('../services/workflowPipeline');
 const { payoutStatus } = require('../services/payoutStatus');
@@ -135,7 +135,9 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       mode === 'All' ? prisma.expense.findMany({ where: expenseWhere }) : Promise.resolve(null),
     ]);
 
-    const inventories = rawInventories.map(exactInventory);
+    // A cancelled order you weren't charged for counts nowhere (its sales, if
+    // any, still count on their own).
+    const inventories = rawInventories.filter(countsAsPurchase).map(exactInventory);
     const sales = rawSales.map(exactSale);
 
     // Precompute per-sale cost allocation once — avoids repeating the same
@@ -147,7 +149,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       const inv = sale.inventory;
       // Units the buyer kept, over the units the batch kept after store returns.
       const purchased = keptQuantity(inv);
-      const share = purchased > 0 ? new Decimal(keptSaleQuantity(sale)).div(purchased) : zero();
+      const share = purchased > 0 ? new Decimal(heldSaleQuantity(sale)).div(purchased) : zero();
       const allocatedTax      = new Decimal(inv.sales_tax || 0).times(share);
       const allocatedShipping = new Decimal(inv.shipping_cost_inbound || 0).times(share);
       const allocatedFees     = new Decimal(inv.fees || 0).times(share);
@@ -208,7 +210,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     const roi = soldCost.greaterThan(0) ? profit.div(soldCost).times(100) : zero();
 
     // Inventory value: cost of unsold units on hand (always from all inventory regardless of mode/date)
-    const allInventories = allInventoriesFetched?.map(exactInventory) ?? inventories;
+    const allInventories = allInventoriesFetched?.filter(countsAsPurchase).map(exactInventory) ?? inventories;
     const inventoryValue = allInventories.reduce((sum, inv) => sum.plus(allocatedCost(inv, inv.qty_on_hand)), zero());
 
     let inventoryQty = 0;
@@ -224,7 +226,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     });
 
     let unitsSold = 0;
-    saleAlloc.forEach(({ sale }) => { unitsSold += keptSaleQuantity(sale); });
+    saleAlloc.forEach(({ sale }) => { unitsSold += heldSaleQuantity(sale); });
 
     // Sales velocity: sales count ÷ days in filter window
     const windowDays = dateParam === '7 Days' ? 7
@@ -297,7 +299,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       p.cost = p.cost.plus(saleCost);
       p.commission = p.commission.plus(sale.commission_fee || 0);
       p.cashback = p.cashback.plus(saleCashback);
-      p.unitsSold += keptSaleQuantity(sale);
+      p.unitsSold += heldSaleQuantity(sale);
       p.salesCount += 1;
       if (sale.paid_at) {
         const days = (new Date(sale.paid_at) - new Date(sale.sale_date)) / (24 * 60 * 60 * 1000);
@@ -379,7 +381,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     } else {
       saleAlloc.forEach(({ inv, saleCost, sale }) => vendorAndAccount(inv).forEach(v => {
         v.spend = v.spend.plus(saleCost);
-        v.units += keptSaleQuantity(sale);
+        v.units += heldSaleQuantity(sale);
         v.purchases += 1;
       }));
     }
@@ -389,7 +391,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       v.soldCost = v.soldCost.plus(saleCost);
       v.soldRevenue = v.soldRevenue.plus(saleRevenue);
       v.soldProfit = v.soldProfit.plus(saleRevenue.minus(saleCost).plus(saleCashback));
-      v.unitsSold += keptSaleQuantity(sale);
+      v.unitsSold += heldSaleQuantity(sale);
     }));
     const vendorRow = (v) => ({
       id: v.id,
@@ -447,7 +449,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     // item took, from the store it was bought at to where it sold.
     const routeMap = new Map();
     saleAlloc.forEach(({ sale, inv, saleCost, saleRevenue, saleCashback }) => {
-      const units = keptSaleQuantity(sale);
+      const units = heldSaleQuantity(sale);
       const profitHere = saleRevenue.minus(saleCost).plus(saleCashback);
       if (units > 0) {
         const unitCost = saleCost.div(units).toNumber();
@@ -522,7 +524,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       c.revenue = c.revenue.plus(saleRevenue);
       c.cost = c.cost.plus(saleCost);
       c.profit = c.profit.plus(grossProfit).plus(saleCashback);
-      c.unitsSold += keptSaleQuantity(sale);
+      c.unitsSold += heldSaleQuantity(sale);
     });
     const categoryBreakdown = Array.from(categoryMap.values())
       .map(c => ({
@@ -657,7 +659,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       pt.soldCost = pt.soldCost.plus(saleCost);
       pt.grossProfit = pt.grossProfit.plus(grossProfit);
       pt.netProfit = pt.netProfit.plus(grossProfit.plus(saleCashback));
-      pt.unitsSold += keptSaleQuantity(sale);
+      pt.unitsSold += heldSaleQuantity(sale);
     });
 
     const trend = Array.from(trendByBucket.values())
@@ -725,7 +727,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       };
       priorAlloc.forEach(({ sale, cost, revenue, netProfit }) => {
         pRevenue = pRevenue.plus(revenue); pCost = pCost.plus(cost); pProfit = pProfit.plus(netProfit);
-        pUnits += keptSaleQuantity(sale);
+        pUnits += heldSaleQuantity(sale);
         const key = shift(sale.sale_date);
         const b = pBuckets.get(key) || { date: key, totalRevenue: zero(), netProfit: zero(), soldCost: zero() };
         b.totalRevenue = b.totalRevenue.plus(revenue); b.netProfit = b.netProfit.plus(netProfit); b.soldCost = b.soldCost.plus(cost);
@@ -763,12 +765,12 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       const profitHere = saleRevenue.minus(saleCost).plus(saleCashback);
       const d = calendarByDay.get(key) || { date: key, profit: zero(), revenue: zero(), cost: zero(), sales: 0, units: 0, items: [] };
       d.profit = d.profit.plus(profitHere); d.revenue = d.revenue.plus(saleRevenue); d.cost = d.cost.plus(saleCost);
-      d.sales += 1; d.units += keptSaleQuantity(sale);
+      d.sales += 1; d.units += heldSaleQuantity(sale);
       d.items.push({
         id: sale.id,
         product: inv.product_name,
         platform: sale.platform?.name || null,
-        units: keptSaleQuantity(sale),
+        units: heldSaleQuantity(sale),
         revenue: money(saleRevenue),
         cost: money(saleCost),
         profit: money(profitHere),

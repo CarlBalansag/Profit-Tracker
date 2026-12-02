@@ -5,6 +5,7 @@ import { allocatedCost } from '../../../../shared/finance.mjs';
 import { formatMoney } from '../../utils/money';
 import { daysBetween, localToday, returnWindowStatus } from '../../utils/returnWindow';
 import ReturnWindowBadge from '../ReturnWindowBadge';
+import RefundedInFullTag from '../UI/RefundedInFullTag';
 import { inputCls } from '../../utils/formHelpers';
 import { groupByProduct } from '../../utils/saleProducts';
 
@@ -141,6 +142,7 @@ export default function SalePicker({ inventory, isLoading, onAdd, inSale = new S
                     </span>
                     {added && <span className="pt-sale-row-tag">In this sale</span>}
                     {returnItem && <ReturnWindowBadge item={returnItem} />}
+                    <RefundedInFullTag items={g.batches} />
                     <AgeBadge days={oldest} />
                   </span>
                 </button>

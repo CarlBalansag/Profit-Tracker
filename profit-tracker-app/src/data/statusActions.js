@@ -12,15 +12,29 @@ import {
   correctableSaleStatuses,
   workflowLabel,
 } from './statusWorkflow';
-import { isExcludedFromFinancials, isRealizedSale } from '../../../shared/finance.mjs';
+import { isRealizedSale } from '../../../shared/finance.mjs';
 
-// Mirrors statusTransitions.reopensRestoredSale: once a cancel/void/return put
-// a sale's units back in stock (restored_qty), the server refuses any status
-// that counts as a sale, so only Cancelled/Returned/Disputed are offered.
+// Cancelled, Returned and Disputed move money and stock, so they are actions,
+// never a status picked from a list (statusTransitions.exceptionStatusRefusal
+// on the server). A dropdown that still lists one opens its action instead.
+export const ACTION_STATUSES = ['CANCELLED', 'RETURNED', 'DISPUTED'];
+export const isActionStatus = (status) => ACTION_STATUSES.includes(String(status ?? '').toUpperCase());
+
+// Units a sale still holds out of stock (unitsHeld on the server).
+export const heldUnits = (record = {}) => Math.max(0,
+  (Number(record.quantity) || 0) - (Number(record.refunded_qty) || 0) - (Number(record.restored_qty) || 0));
+
+// Mirrors statusTransitions.reopensRestoredSale: once every unit of a sale went
+// back in stock, the server refuses any status that counts as a sale, and the
+// three above only come from their actions, so nothing is left to pick. A
+// partly returned sale still holds units and can still be corrected.
 const saleStatusOptions = (record = {}) => {
   const statuses = correctableSaleStatuses(record.workflow_type);
-  return Number(record.restored_qty) > 0 ? statuses.filter(isExcludedFromFinancials) : statuses;
+  if (Number(record.restored_qty) > 0 && heldUnits(record) === 0) return [];
+  return statuses;
 };
+// The statuses the Correct Workflow Step form offers: no action statuses.
+const correctionOptions = (statuses) => statuses.filter((status) => !isActionStatus(status));
 
 // ─── Form fields ─────────────────────────────────────────────────────────────
 // Derived from what the server actually accepts: validation/schemas.js
@@ -83,7 +97,7 @@ export function fieldsForAction(action, kind, record = {}, descriptor = {}) {
             type: 'select',
             required: true,
             dependsOn: 'workflow_type',
-            optionsFor: (values) => (values.workflow_type ? correctableSaleStatuses(values.workflow_type) : []),
+            optionsFor: (values) => (values.workflow_type ? correctionOptions(correctableSaleStatuses(values.workflow_type)) : []),
             hint: 'Pick the kind of sale first — it decides which statuses apply.',
           },
         ];
@@ -94,7 +108,7 @@ export function fieldsForAction(action, kind, record = {}, descriptor = {}) {
           label: 'Workflow step',
           type: 'select',
           required: true,
-          options: saleStatusOptions(record),
+          options: correctionOptions(saleStatusOptions(record)),
         },
       ];
 
@@ -112,7 +126,11 @@ export function fieldsForAction(action, kind, record = {}, descriptor = {}) {
         { name: 'correction_note', label: 'Why (optional)', type: 'text' },
       ];
 
-    case 'mark_returned':
+    case 'mark_returned': {
+      // Only units the sale still holds can come back. When the buyer keeps
+      // some, the sale stays for those and the money given back is a refund.
+      const held = heldUnits(record);
+      const unitPrice = Number(record.unit_price) || 0;
       return [
         {
           name: 'quantity',
@@ -120,10 +138,26 @@ export function fieldsForAction(action, kind, record = {}, descriptor = {}) {
           type: 'number',
           required: true,
           min: 0,
-          max: Number(record.quantity) || 0,
-          hint: `Between 0 and ${Number(record.quantity) || 0}. These units go back on hand.`,
+          max: held,
+          initial: () => String(held),
+          hint: `Between 0 and ${held}. These units go back on hand.`,
+        },
+        {
+          name: 'refund_amount',
+          label: 'Refund to buyer ($)',
+          type: 'number',
+          step: '0.01',
+          min: 0,
+          dependsOn: 'quantity',
+          derive: (values) => {
+            const back = Number(values.quantity);
+            return Number.isFinite(back) && back > 0 ? String(Math.round(back * unitPrice * 100) / 100) : '0';
+          },
+          showWhen: (values) => values.quantity !== '' && Number(values.quantity) < held,
+          hint: 'What you gave the buyer back. The sale stays for the units they kept.',
         },
       ];
+    }
 
     default:
       // No payload the server would keep (e.g. report_return only stamps
@@ -154,6 +188,8 @@ export const QUICK_STATUS_FIELD = { inventory: 'receiving_status', sale: 'workfl
 //                the sale has no (or an unknown) workflow_type. The quick path
 //                deliberately never sends workflow_type -- changing what kind of
 //                sale something is belongs to the dedicated Set Sale Status form.
+// Cancelled/Returned/Disputed stay in this list on purpose: the dropdown opens
+// their action (StatusActionDialog) instead of sending a correction.
 export const quickStatusOptions = (kind, record = {}) => {
   if (kind === 'inventory') return INVENTORY_RECEIVING_STATUSES;
   if (kind === 'sale') return saleStatusOptions(record);
@@ -170,7 +206,7 @@ export function consequenceFor(action, kind, record = {}) {
   const qty = Number(record.quantity) || 0;
   switch (action) {
     case 'cancel':
-      return 'This purchase is marked cancelled. It keeps the receiving step it reached as a record, and drops out of the active receiving queues.';
+      return "Were you charged for this order?\nNot charged: it leaves every total and your stock, and can't be sold.\nCharged: the rest of the charge is recorded as a refund dated today, so the card shows both.";
     case 'void_sale':
       return `This sale is treated as one that should never have existed. ${units(qty)} will be restored to inventory, and the sale will be excluded from every financial total and report.`;
     case 'cancel_sale':
@@ -184,7 +220,7 @@ export function consequenceFor(action, kind, record = {}) {
     case 'mark_authentication_failed':
       return 'The sale is marked Authentication Failed. No units go back on hand until the returned item physically arrives and you record it as received.';
     case 'mark_returned':
-      return 'The units you enter go back on hand, and the sale is excluded from every financial total.';
+      return 'The units you enter go back on hand. If all of them come back, the sale is excluded from every financial total; if the buyer keeps some, the sale stays for those.';
     case 'restore_inventory':
       return 'This overrides the quantity on hand that sales have calculated. Every total built on it changes to match.';
     default:
@@ -214,9 +250,35 @@ export const refundMenuLabel = (kind) => (kind === 'inventory' ? 'Return / Refun
 
 export const refundableUnits = (kind, record = {}) => {
   if (kind === 'inventory') return Math.max(0, Number(record.qty_on_hand) || 0);
-  const held = (Number(record.quantity) || 0) - (Number(record.refunded_qty) || 0) - (Number(record.restored_qty) || 0);
-  return Math.max(0, held);
+  return heldUnits(record);
 };
+
+// What picking `status` in a dropdown opens, for one of the action statuses:
+//   { refund: true }          the refund form (a purchase sent back)
+//   { descriptor }            that action's own dialog
+//   { unavailable: message }  the record doesn't allow it right now
+// null for any other status (a plain correction).
+export function actionForStatus(kind, record = {}, status) {
+  const key = String(status ?? '').toUpperCase();
+  if (!isActionStatus(key)) return null;
+  const allowed = record.allowed_actions || [];
+  const find = (...names) => names.map((name) => allowed.find((d) => d.action === name)).find(Boolean);
+  if (kind === 'inventory') {
+    if (key === 'CANCELLED') {
+      const cancel = find('cancel');
+      if (cancel) return { descriptor: cancel };
+    }
+    if (key === 'DISPUTED') return { unavailable: "A purchase can't be disputed here." };
+    return { refund: true };
+  }
+  const descriptor = {
+    CANCELLED: find('cancel_sale'),
+    RETURNED: find('mark_returned', 'report_return'),
+    DISPUTED: find('report_dispute'),
+  }[key];
+  if (descriptor) return { descriptor };
+  return { unavailable: `This sale can't be marked ${key.toLowerCase()} from where it is now.` };
+}
 
 // Shared between ContextualActions (primary buttons) and MoreActionsMenu (the
 // secondary dropdown) -- see the file header for why this lives here instead

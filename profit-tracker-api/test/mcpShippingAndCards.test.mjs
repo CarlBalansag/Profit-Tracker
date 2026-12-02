@@ -179,12 +179,16 @@ describe('update_shipment', () => {
     expect(data).toContain('Invalid receiving status');
   });
 
-  it('sets tracking/carrier/status on an outbound sale, dual-writing the legacy status for an exception status', async () => {
+  // Cancelled/Returned/Disputed only come from their own actions now
+  // (exceptionStatusGate.test.mjs); other exception steps still set here.
+  it('sets the status on an outbound sale, and refuses Cancelled', async () => {
     harness.db.sales[0].workflow_status = 'OUTBOUND';
-    const { data } = await callTool('update_shipment', { item_id: harness.ids.sale, status: 'cancelled' });
+    const refused = await callTool('update_shipment', { item_id: harness.ids.sale, status: 'cancelled' });
+    expect(refused.isError).toBe(true);
+    expect(harness.db.sales[0].status).toBe('SOLD');
+    const { data } = await callTool('update_shipment', { item_id: harness.ids.sale, status: 'return_in_progress' });
     expect(data.direction).toBe('outbound');
-    expect(data.status).toBe('CANCELLED');
-    expect(harness.db.sales[0].status).toBe('CANCELLED');
+    expect(data.status).toBe('RETURN_IN_PROGRESS');
   });
 
   it('rejects a workflow status that does not belong to the sale\'s workflow', async () => {

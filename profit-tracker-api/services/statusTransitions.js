@@ -300,7 +300,8 @@ const restoredPatch = (record, restores) => (restores ? { restored_qty: (record.
 // Cancelled/Returned/Disputed, or re-sending the current value, still works.
 const REOPEN_REFUSED_MESSAGE = "This sale's units are already back in stock, so it can't be reopened. Record a new sale instead.";
 function reopensRestoredSale(sale, next = {}) {
-  if (!((sale.restored_qty || 0) > 0)) return false;
+  // A partial return leaves units the buyer kept: that sale is still real.
+  if (!((sale.restored_qty || 0) > 0) || unitsHeld(sale) > 0) return false;
   const reopens = (value, current) =>
     value !== undefined && value !== null && value !== '' && value !== current && !isExcludedFromFinancials(value);
   return reopens(next.workflow_status, sale.workflow_status) || reopens(next.status, sale.status);
@@ -338,10 +339,27 @@ const INVENTORY_TRANSITIONS = {
   unlist: () => ({ data: { is_listed: false } }),
   // A cancelled purchase has no receiving status of its own: cancelled_at is
   // the marker, and the receiving status records how far it had got.
-  cancel: (record, payload, now) => ({ data: { cancelled_at: now } }),
+  // cancel_kind says whether the store charged you; either way no stock is
+  // left. Only services/cancelPurchase.js calls this, so a charged cancel's
+  // refund is always written first, in the same transaction.
+  cancel: (record, payload, now) => ({
+    data: {
+      cancelled_at: now,
+      cancel_kind: payload.charged === true ? 'refunded' : 'not_charged',
+      qty_on_hand: 0,
+      ...(payload.void_reason ? { void_reason: payload.void_reason } : {}),
+    },
+    // A charged cancel's refund already took the stock in this transaction.
+    guardQuantity: payload.charged !== true,
+    guard: { cancelled_at: null },
+  }),
   // Manual quantity correction. Guarded on the quantity it was computed from so
   // two people adjusting the same batch cannot both win.
   restore_inventory: (record, payload) => {
+    // Required here, not at the top: decimalFinance requires this module.
+    if (!require('./decimalFinance').countsAsPurchase(record)) {
+      throw transitionError(409, "This purchase was cancelled, so its stock can't be adjusted");
+    }
     const target = Number(payload.qty_on_hand);
     if (!Number.isInteger(target) || target < 0 || target > record.qty_purchased) {
       throw transitionError(400, 'Quantity on hand must be between 0 and the quantity purchased');
@@ -439,6 +457,9 @@ const SALE_TRANSITIONS = {
     if (!Number.isInteger(quantity) || quantity < 0 || quantity > returnable) {
       throw transitionError(400, 'Returned quantity must be between 0 and the units not already returned');
     }
+    // Fewer than all of them: the buyer kept the rest, so the sale stays a
+    // sale for those and only the returned units go back in stock.
+    if (quantity < returnable) return { data: { ...restoredPatch(record, quantity) }, restores: quantity };
     return { data: { workflow_status: 'RETURNED', returned_at: now, ...restoredPatch(record, quantity) }, restores: quantity };
   },
   // A dispute preserves the current inventory position until it is resolved.
@@ -474,6 +495,8 @@ const SALE_TRANSITIONS = {
     if (!valid.includes(payload.workflow_status)) {
       throw transitionError(400, 'A valid workflow status is required');
     }
+    const refusal = exceptionStatusRefusal(payload.workflow_status, record.workflow_status);
+    if (refusal) throw refusal;
     if (reopensRestoredSale(record, { workflow_status: payload.workflow_status })) {
       throw transitionError(409, REOPEN_REFUSED_MESSAGE);
     }
@@ -481,6 +504,7 @@ const SALE_TRANSITIONS = {
       data: {
         workflow_status: payload.workflow_status,
         ...(explicit ? { workflow_type: workflow } : {}),
+        ...leaveExceptionPatch(record, payload.workflow_status),
       },
     };
   },
@@ -506,6 +530,10 @@ const parseActionDate = (value) => {
 // "now" for nothing. The plan's form field names (paid_date, amount, reference)
 // and the stored column names are both accepted.
 const REQUIRED_ACTION_PAYLOADS = {
+  cancel: (body) => {
+    if (typeof body.charged !== 'boolean') throw transitionError(400, 'Say whether you were charged');
+    return { charged: body.charged };
+  },
   mark_paid: (body) => {
     const paid_at = parseActionDate(body.paid_at ?? body.paid_date);
     if (!paid_at) throw transitionError(400, 'Payment date is required');
@@ -577,7 +605,7 @@ async function applyTransition(tx, kind, record, action, payload = {}) {
   const user_id = ownerOf(kind, record, payload);
   if (!user_id) throw transitionError(400, 'Record owner is required');
 
-  const { data: change, restores, guardQuantity } = build(record, payload, now);
+  const { data: change, restores, guardQuantity, guard } = build(record, payload, now);
   // Dual-write (checkpoint 3): the legacy `status` column is still what every
   // financial screen reads (services/decimalFinance.js, shared/finance.mjs), so
   // a sale transition landing on an exception status that has a legacy
@@ -607,6 +635,7 @@ async function applyTransition(tx, kind, record, action, payload = {}) {
         user_id,
         receiving_status: record.receiving_status ?? null,
         ...(guardQuantity ? { qty_on_hand: record.qty_on_hand } : {}),
+        ...(guard || {}),
       },
       data,
     });
@@ -754,6 +783,43 @@ function legacySaleStatusPatch(workflowStatus) {
   return status ? { status } : {};
 }
 
+// Cancelled, Returned and Disputed move money and stock, so a sale only gets
+// them through these actions, never by picking a status (Correct Workflow
+// Step, the edit forms, the AI's update_shipment).
+const EXCEPTION_ACTION_FOR = Object.freeze({ CANCELLED: 'cancel_sale', RETURNED: 'mark_returned', DISPUTED: 'report_dispute' });
+const EXCEPTION_ACTION_LABEL = { cancel_sale: 'Cancel Sale', mark_returned: 'Mark Return Received', report_dispute: 'Report Dispute' };
+
+// The error for setting a sale to one of those by hand, or null. Keeping the
+// status a sale already has is fine (an untouched edit form sends it back).
+function exceptionStatusRefusal(target, current) {
+  const key = String(target ?? '').toUpperCase();
+  const action = EXCEPTION_ACTION_FOR[key];
+  if (!action || key === String(current ?? '').toUpperCase()) return null;
+  return transitionError(400, `Use "${EXCEPTION_ACTION_LABEL[action]}" to mark a sale ${key.toLowerCase()}`);
+}
+
+// A purchase can't be set to Cancelled, Returned or Disputed by an edit: Cancel
+// asks whether you were charged, and a return to the store is a refund.
+// Rows that already say so (from before this rule) can still be edited.
+const PURCHASE_EXCEPTION_STATUSES = ['CANCELLED', 'RETURNED', 'DISPUTED'];
+function purchaseStatusRefusal(target, current) {
+  const key = String(target ?? '').toUpperCase();
+  if (!PURCHASE_EXCEPTION_STATUSES.includes(key) || key === String(current ?? '').toUpperCase()) return null;
+  return transitionError(400, key === 'CANCELLED'
+    ? 'Use "Cancel" to cancel a purchase'
+    : 'Record a refund to send a purchase back to the store');
+}
+
+// The old `status` column for a sale moved out of Cancelled/Returned/Disputed
+// to a normal step (a won dispute, a corrected mistake), so it counts again.
+// {} when the sale wasn't in one or is moving to another.
+const WORKFLOW_TO_LEGACY_STEP = { AWAITING_SHIPMENT: 'SOLD', OUTBOUND: 'SHIPPED_OUT', AUTHENTICATING: 'AUTHENTICATION', PAID: 'PAID' };
+function leaveExceptionPatch(record = {}, workflowStatus) {
+  if (!WORKFLOW_TO_LEGACY_SALE_STATUS[String(record.status ?? '').toUpperCase()]) return {};
+  if (WORKFLOW_TO_LEGACY_SALE_STATUS[workflowStatus]) return {};
+  return { status: WORKFLOW_TO_LEGACY_STEP[workflowStatus] || 'SOLD' };
+}
+
 // ---------------------------------------------------------------------------
 // Status Pipeline bucket (Dashboard / CashFlow / CreditCard, display only)
 // ---------------------------------------------------------------------------
@@ -882,6 +948,10 @@ module.exports = {
   // Legacy-column bridge (checkpoint 2, removed with the legacy column)
   LEGACY_TO_RECEIVING_STATUS,
   LEGACY_TO_WORKFLOW_STATUS,
+  EXCEPTION_ACTION_FOR,
+  exceptionStatusRefusal,
+  purchaseStatusRefusal,
+  leaveExceptionPatch,
   WORKFLOW_TO_LEGACY_SALE_STATUS,
   LEGACY_AUTO_SHIP,
   legacyReceivingPatch,

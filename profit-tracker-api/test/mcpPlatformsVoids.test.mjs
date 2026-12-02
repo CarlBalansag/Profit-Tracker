@@ -264,11 +264,12 @@ describe('void_purchase', () => {
     const res = await callTool('void_purchase', { purchase_id: ids.inventory, reason: 'Never ordered', confirm: true });
     expect(res.isError).toBe(false);
     expect(res.data).toEqual({
-      id: ids.inventory, item: 'QA Multi-unit Sneaker', cancelled_at: expect.any(String), void_reason: 'Never ordered',
+      id: ids.inventory, item: 'QA Multi-unit Sneaker', cancelled_at: expect.any(String), cancel_kind: 'not_charged', void_reason: 'Never ordered',
     });
     const inv = harness.db.inventory[0];
     expect(inv.cancelled_at).toBeInstanceOf(Date);
-    expect(inv).toMatchObject({ void_reason: 'Never ordered', receiving_status: 'PURCHASED', qty_on_hand: 5 });
+    // Not charged (the default): the order never happened, so no stock is left.
+    expect(inv).toMatchObject({ void_reason: 'Never ordered', receiving_status: 'PURCHASED', qty_on_hand: 0, cancel_kind: 'not_charged' });
     expect(harness.db.inventory).toHaveLength(1);
     expect(harness.db.sales).toHaveLength(1);
 
