@@ -132,7 +132,7 @@ describe('Dashboard KPI cards', () => {
   it('opens the Status Pipeline on All with every step and no second filter of its own', () => {
     mount('premium');
     expect(screen.queryByRole('group', { name: 'Pipeline view' })).not.toBeInTheDocument();
-    expect(screen.getByText(/Unsold stock right now, at cost\. Sold items from this period/)).toBeInTheDocument();
+    expect(screen.getByText(/sales still on the move at sale price, whenever they sold\. Completed shows what was paid in this period/)).toBeInTheDocument();
     const onHand = screen.getByRole('button', { name: /^On Hand/ });
     expect(within(onHand).getByText('1234', { selector: '.sr-only' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Completed/ })).toBeInTheDocument(); // the Paid step

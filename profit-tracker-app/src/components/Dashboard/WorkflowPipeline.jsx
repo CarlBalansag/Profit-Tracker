@@ -38,11 +38,45 @@ const DONE_STATUS = 'PAID';
 const stepLabel = (status) => (status === DONE_STATUS ? 'Completed' : displayLabel(status));
 const DONE_STYLE = { color: 'var(--dp-green-text)' };
 
-const sinceLabel = (since) => {
+// Unsold stock steps: worth what it cost, not waiting on anyone.
+const STOCK_STEPS = new Set(['PRE_ORDER', 'PURCHASED', 'INBOUND', 'ON_HAND']);
+// A sale this many days in one step is flagged: it may need chasing.
+const LONG_WAIT_DAYS = 7;
+// How many items a step lists before "Show all".
+const FIRST_ITEMS = 20;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const daysSince = (since) => {
   if (!since) return null;
-  const date = new Date(since);
-  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const t = new Date(since).getTime();
+  return Number.isNaN(t) ? null : Math.max(0, Math.floor((Date.now() - t) / DAY_MS));
 };
+
+// When: Completed says the day it was paid; every other step says how long the
+// item has been in it, flagged when a sale has waited a long time.
+function itemWhen(item, step) {
+  if (!item.since) return null;
+  if (step === DONE_STATUS) {
+    const date = new Date(item.since);
+    return Number.isNaN(date.getTime()) ? null : { text: `Paid ${date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`, late: false };
+  }
+  const days = daysSince(item.since);
+  if (days === null) return null;
+  return {
+    text: days === 0 ? 'Today' : `${days} ${days === 1 ? 'day' : 'days'}`,
+    late: !STOCK_STEPS.has(step) && days >= LONG_WAIT_DAYS,
+  };
+}
+
+const WhenText = ({ when, className = '' }) => (
+  <span
+    data-pipeline-when
+    className={`${className} ${when.late ? 'font-medium text-[var(--dp-warning-text)]' : 'text-[var(--dp-text-label)]'}`}
+    title={when.late ? `In this step ${when.text}` : undefined}
+  >
+    {when.text}
+  </span>
+);
 
 // Smooth, quick and settling: used for steps appearing and leaving, and the
 // item list opening and closing.
@@ -105,8 +139,13 @@ const PHONE_GRID_CLASS = 'grid grid-cols-2 gap-2 pb-1';
  */
 export default function WorkflowPipeline({ pipeline, pending = false, onNavigate, hideEmpty = false }) {
   const [openStatus, setOpenStatus] = useState(null);
+  // The step whose whole list is showing (not just the first 20).
+  const [allFor, setAllFor] = useState(null);
   const itemsId = useId();
   const isPhone = useMatchMedia('(max-width: 639px)');
+  // Laptop and up: where and how long sit in their own columns. Smaller: on a
+  // line under the name.
+  const isWide = useMatchMedia('(min-width: 1024px)');
   // With hideEmpty (the All tab), only the steps that have something in them,
   // so the strip fits what's actually going on; otherwise every step of the
   // workflow, 0 or not. Always in workflow order.
@@ -222,8 +261,10 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
                     {' '}· {open.count} {open.count === 1 ? 'unit' : 'units'} · {dollars(open.value)}
                   </span>
                 </p>
-                {open.itemCount > open.items.length && (
-                  <span className="text-[11px] text-[var(--dp-text-label)]">Newest {open.items.length} of {open.itemCount}</span>
+                {open.items.length > 1 && (
+                  <span className="text-[11px] text-[var(--dp-text-label)]">
+                    {open.status === DONE_STATUS ? 'Newest first' : 'Longest waiting first'}
+                  </span>
                 )}
               </div>
               {STEP_HELP[open.status] && (
@@ -231,7 +272,9 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
               )}
               <div className="mt-2 divide-y divide-[color:var(--dp-border)]">
                 {open.items.length === 0 && <p className="py-2 text-[12px] text-[var(--dp-text-secondary)]">Nothing in this step.</p>}
-                {open.items.map((item) => (
+                {(allFor === open.status ? open.items : open.items.slice(0, FIRST_ITEMS)).map((item) => {
+                  const when = itemWhen(item, open.status);
+                  return (
                   // Name, where and when, value, then the status dropdown and
                   // its check mark, all on one line. Phones (no room for all
                   // of it) put the dropdown and check mark, full width, under
@@ -240,24 +283,44 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
                     key={`${item.id}:${item.status}`}
                     className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 rounded-md px-1 py-2 text-[13px] hover:bg-[var(--dp-hover-bg)]"
                   >
-                    <span className="flex min-w-0 flex-1 text-[var(--dp-text-primary)]">
-                      <ItemNameButton inventoryId={item.inventoryId} saleId={item.saleId} title={item.name} account={item.account} storeId={item.storeId}>
-                        {item.name}{item.quantity > 1 ? ` ×${item.quantity}` : ''}
-                      </ItemNameButton>
+                    <span className="flex min-w-0 flex-1 flex-col text-[var(--dp-text-primary)]">
+                      <span className="flex min-w-0">
+                        <ItemNameButton inventoryId={item.inventoryId} saleId={item.saleId} title={item.name} account={item.account} storeId={item.storeId}>
+                          {item.name}{item.quantity > 1 ? ` ×${item.quantity}` : ''}
+                        </ItemNameButton>
+                      </span>
+                      {!isWide && (item.party || when) && (
+                        <span className="text-[12px] text-[var(--dp-text-secondary)]">
+                          {item.party}{item.party && when && ' · '}{when && <WhenText when={when} />}
+                        </span>
+                      )}
                     </span>
-                    {item.party && <span className="hidden text-[12px] text-[var(--dp-text-secondary)] lg:inline">{item.party}</span>}
-                    {sinceLabel(item.since) && (
-                      <span className="hidden w-14 text-right text-[12px] text-[var(--dp-text-label)] xl:inline">{sinceLabel(item.since)}</span>
-                    )}
+                    {isWide && item.party && <span className="max-w-[9rem] truncate text-[12px] text-[var(--dp-text-secondary)]">{item.party}</span>}
+                    {isWide && when && <WhenText when={when} className="w-20 shrink-0 text-right text-[12px]" />}
                     <span className="shrink-0 text-right font-semibold tabular-nums text-[var(--dp-text-primary)] sm:w-16">{dollars(item.value)}</span>
                     {item.status && <PipelineStatusPicker item={item} onNavigate={onNavigate} />}
                   </div>
-                ))}
+                  );
+                })}
               </div>
+              {allFor !== open.status && open.items.length > FIRST_ITEMS && (
+                <button
+                  type="button"
+                  onClick={() => setAllFor(open.status)}
+                  className="page-btn page-btn-secondary page-btn-sm mt-2"
+                >
+                  Show all {open.items.length}
+                </button>
+              )}
+              {open.itemCount > open.items.length && (allFor === open.status || open.items.length <= FIRST_ITEMS) && (
+                <p className="mt-2 text-[12px] text-[var(--dp-text-secondary)]">
+                  Showing {open.items.length} of {open.itemCount}. The rest are on Statuses.
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate?.('/statuses')}
-                className="mt-3 inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--dp-accent)] hover:underline"
+                className="mt-3 inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--dp-accent-text)] hover:underline"
               >
                 More actions on Statuses <ArrowRight size={13} />
               </button>
