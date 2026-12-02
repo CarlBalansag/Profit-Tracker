@@ -128,7 +128,9 @@ describe('several Amazon orders in one email', () => {
 
   it('parent marked failed drops its siblings', async () => {
     await run();
-    await prisma.emailMessage.updateMany({ where: { part_of: null }, data: { parser_version: 0 } });
+    // A read parent that is gone keeps its read (emailRereadKeepsPostgres);
+    // one waiting to be read that is gone is marked failed.
+    await prisma.emailMessage.updateMany({ where: { part_of: null }, data: { parser_version: 0, status: 'new' } });
     mailbox.length = 0;
     await run();
     expect(await prisma.emailMessage.count({ where: { NOT: { part_of: null } } })).toBe(0);

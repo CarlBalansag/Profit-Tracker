@@ -229,6 +229,7 @@ async function syncAccount(accountId, deps = {}) {
 
 const READ_BATCH = 20;
 const READ_PER_RUN = 200;
+const UNFETCHABLE_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Reads order details out of emails found earlier (status "new") or read by
 // an older version of a store's reader. Each body is fetched, read in memory
@@ -238,6 +239,8 @@ async function extractPending(prisma, client, account, { started, budgetMs, onRe
   // version of the shared reader or of their store's template. (Asking for the
   // newest 2,000 of all emails left older ones in a big inbox unread forever.)
   const read = { in: ['extracted', 'ignored'] };
+  // A read email that couldn't be fetched again waits a week before the next try.
+  const retry = { OR: [{ fetch_failed_at: null }, { fetch_failed_at: { lt: new Date(Date.now() - UNFETCHABLE_RETRY_MS) } }] };
   const off = storesOff(await getSettings(prisma, account.user_id)); // stores that are off are not read
   const candidates = await prisma.emailMessage.findMany({
     where: {
@@ -247,9 +250,9 @@ async function extractPending(prisma, client, account, { started, budgetMs, onRe
       ...(off.length ? { AND: [{ OR: [{ merchant: null }, { merchant: { notIn: off } }] }] } : {}),
       OR: [
         { status: 'new' },
-        { status: read, parser_version: null },
-        { status: read, parser_version: { lt: GENERIC_VERSION * 1000 } },
-        ...Object.keys(MERCHANTS).map((merchant) => ({ status: read, merchant, parser_version: { lt: parserVersion(merchant) } })),
+        { status: read, parser_version: null, ...retry },
+        { status: read, parser_version: { lt: GENERIC_VERSION * 1000 }, ...retry },
+        ...Object.keys(MERCHANTS).map((merchant) => ({ status: read, merchant, parser_version: { lt: parserVersion(merchant) }, ...retry })),
       ],
     },
     select: { id: true, folder: true, uid: true, uid_validity: true, message_id: true, merchant: true, status: true, parser_version: true, subject: true, order_id: true, order_number: true, tracking_numbers: true, from_address: true },
@@ -345,14 +348,16 @@ async function readDue(prisma, client, account, candidates, stale, { started, bu
   for (const [folder, messages] of byFolder) {
     if (Date.now() - started > budgetMs) return { read, more: true };
     let box;
-    try { box = await client.openReadOnly(folder); } catch { box = null; }
+    // A folder that can't be opened this run is skipped: its emails are left
+    // as they are and tried again next run.
+    try { box = await client.openReadOnly(folder); } catch { continue; }
     // Where the folder was renumbered, look each email up again by Message-ID.
     const located = [];
     for (const m of messages) {
-      if (box && m.uid_validity && m.uid_validity === box.uidValidity) { located.push({ m, uid: m.uid }); continue; }
-      const uid = box ? await client.findUidByMessageId(m.message_id) : null;
+      if (m.uid_validity && m.uid_validity === box.uidValidity) { located.push({ m, uid: m.uid }); continue; }
+      const uid = await client.findUidByMessageId(m.message_id);
       if (uid) located.push({ m, uid });
-      else await markFailed(prisma, m.id, 'This email is no longer in the mailbox.', stale);
+      else await markUnfetchable(prisma, m, stale);
     }
     for (let i = 0; i < located.length; i += READ_BATCH) {
       if (Date.now() - started > budgetMs) return { read, more: true };
@@ -360,7 +365,7 @@ async function readDue(prisma, client, account, candidates, stale, { started, bu
       const sources = new Map((await client.fetchSources(batch.map((b) => b.uid))).map((s) => [s.uid, s.source]));
       for (const { m, uid } of batch) {
         const source = sources.get(uid);
-        if (!source) { await markFailed(prisma, m.id, 'This email is no longer in the mailbox.', stale); continue; }
+        if (!source) { await markUnfetchable(prisma, m, stale); continue; }
         try {
           const parsed = await parseSource(source);
           // A From address can be faked: only email the mail provider confirmed
@@ -369,7 +374,7 @@ async function readDue(prisma, client, account, candidates, stale, { started, bu
           if (!sender.ok) {
             await prisma.emailMessage.update({
               where: { id: m.id },
-              data: { status: 'ignored', kind: 'other', parser_version: parserVersion(m.merchant), uid, uid_validity: box.uidValidity, extracted_at: new Date(), extract_error: UNVERIFIED_MESSAGE, order_id: null },
+              data: { status: 'ignored', kind: 'other', parser_version: parserVersion(m.merchant), uid, uid_validity: box.uidValidity, extracted_at: new Date(), extract_error: UNVERIFIED_MESSAGE, fetch_failed_at: null, order_id: null },
             });
             if (m.order_id) stale.add(m.order_id);
             await dropParts(prisma, m.id, stale);
@@ -394,7 +399,7 @@ async function readDue(prisma, client, account, candidates, stale, { started, bu
           const affected = await prisma.$transaction(async (tx) => {
             const row = await tx.emailMessage.update({
               where: { id: m.id },
-              data: { ...saved, uid, uid_validity: box.uidValidity, extracted_at: new Date(), extract_error: null, ...(leaves ? { order_id: null } : {}) },
+              data: { ...saved, uid, uid_validity: box.uidValidity, extracted_at: new Date(), extract_error: null, fetch_failed_at: null, ...(leaves ? { order_id: null } : {}) },
             });
             return writeParts(tx, row, parts || []);
           });
@@ -448,6 +453,17 @@ async function organize(prisma, userId) {
 async function markFailed(prisma, id, message, stale) {
   await prisma.emailMessage.update({ where: { id }, data: { status: 'failed', extract_error: message, extracted_at: new Date() } });
   await dropParts(prisma, id, stale);
+}
+
+// An email that can't be fetched. One read before (by an older reader) keeps
+// that read, its extra-order rows and its order link; only the failed try is
+// noted, so it waits a week before the next. One never read is marked failed.
+async function markUnfetchable(prisma, m, stale) {
+  if (m.status === 'extracted' || m.status === 'ignored') {
+    await prisma.emailMessage.update({ where: { id: m.id }, data: { fetch_failed_at: new Date() } });
+    return;
+  }
+  await markFailed(prisma, m.id, 'This email is no longer in the mailbox.', stale);
 }
 
 // Keeps syncing one account until it is caught up (a new connection, or Sync
