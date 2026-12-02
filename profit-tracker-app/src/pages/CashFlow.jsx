@@ -11,6 +11,7 @@ import { Rise, RiseItem, SlidingTabs, GrowBar, FlashNumber, Expand, Panel, Empty
 import MoneyMap from '../components/CashFlow/MoneyMap';
 import RangeBar from '../components/CashFlow/RangeBar';
 import { useCashFlowRange } from '../hooks/useCashFlowRange';
+import ItemNameButton from '../components/UI/ItemNameButton';
 
 const fmt = (n) => (n ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const usd = (n) => `${n < 0 ? '−' : ''}$${fmt(Math.abs(n ?? 0))}`;
@@ -97,7 +98,7 @@ function OwedRow({ group, way = false }) {
               <li key={item.id} className="py-2">
                 <div className="flex items-start justify-between gap-3">
                   <span className="min-w-0 break-words text-[var(--dp-text-secondary)]">
-                    {item.product}<ItemAccount name={item.account} />{item.payoutStatus === 'partial' && <span className="text-[var(--dp-warning-text)]"> · short-paid</span>}
+                    <ItemNameButton inventoryId={item.inventoryId} saleId={item.id} lines={0}>{item.product}</ItemNameButton><ItemAccount name={item.account} />{item.payoutStatus === 'partial' && <span className="text-[var(--dp-warning-text)]"> · short-paid</span>}
                   </span>
                   <span className="shrink-0 font-semibold text-[var(--dp-text-primary)]">{usd(item.amount)}</span>
                 </div>
@@ -132,7 +133,7 @@ function OwedRow({ group, way = false }) {
                     {/* A long item name truncates; the account moves to a second line
                         rather than being cut off. */}
                     <span className="flex min-w-0 flex-wrap gap-x-1">
-                      <span className="max-w-full truncate" title={item.product}>{item.product}</span>
+                      <ItemNameButton inventoryId={item.inventoryId} saleId={item.id} title={item.product}>{item.product}</ItemNameButton>
                       {item.account && <span className="max-w-full break-words"><ItemAccount name={item.account} /></span>}
                       {item.payoutStatus === 'partial' && <span className="text-[var(--dp-warning-text)]"> · short-paid</span>}
                     </span>

@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { RefreshCw, ExternalLink, Save, ChevronRight, Pencil } from 'lucide-react';
 import LoadError from '../components/UI/LoadError';
 import ExtraBoxes from '../components/Sales/ExtraBoxes';
+import ItemNameButton from '../components/UI/ItemNameButton';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────
 function timeAgo(iso) {
@@ -141,7 +142,7 @@ function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving, inP
   return (
     <tr className={ROW_CLASS}>
       <td className={CELL_FIRST}>
-        <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60">{row.product}</p>
+        <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60"><ItemNameButton inventoryId={row.inventoryId} saleId={row.saleId} lines="md">{row.product}</ItemNameButton></p>
         <p className="text-xs text-gray-500">{row.counterpart}</p>
       </td>
       <td className={CELL_MID}>
@@ -345,7 +346,7 @@ function UntrackedRow({ row, onSave, saving }) {
   return (
     <tr className={ROW_CLASS}>
       <td className={CELL_FIRST}>
-        <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60">{row.product}</p>
+        <p className="text-sm font-medium text-gray-100 md:truncate md:max-w-40 2xl:max-w-60"><ItemNameButton inventoryId={row.inventoryId} saleId={row.saleId} lines="md">{row.product}</ItemNameButton></p>
         <p className="text-xs text-gray-500">{row.counterpart}</p>
         {row.shipped && <p className="text-xs text-gray-400">Shipped. Add the tracking number when you have it.</p>}
       </td>
@@ -484,6 +485,7 @@ export default function Shipping() {
   const inboundRows = inventory.filter(inv => INBOUND_RECEIVING_STATUSES.includes(inv.receiving_status)
     && Number(inv.qty_on_hand) > 0).map(inv => ({
     id: inv.id,
+    inventoryId: inv.id,
     product: inv.product_name,
     counterpart: inv.vendor?.name || 'Direct',
     date: inv.purchase_date,
@@ -496,6 +498,8 @@ export default function Shipping() {
 
   const outboundRows = sales.filter(sale => OUTBOUND_WORKFLOW_STATUSES.includes(sale.workflow_status)).map(sale => ({
     id: sale.id,
+    inventoryId: sale.inventory_id || sale.inventory?.id || null,
+    saleId: sale.id,
     product: sale.inventory?.product_name || 'Item',
     counterpart: sale.platform?.name || sale.buyer?.name || '—',
     date: sale.sale_date,

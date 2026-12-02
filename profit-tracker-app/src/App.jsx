@@ -6,6 +6,7 @@ import { Toaster } from 'sonner';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import Shell from './components/Layout/Shell';
+import TransactionDetailsProvider from './components/TransactionDetails/TransactionDetailsProvider';
 
 // Pages (lazy, and preloadable by hover/idle prefetch)
 import {
@@ -50,7 +51,9 @@ function App() {
           <Route path="*" element={
             <ProtectedRoute publicHome={<Suspense fallback={null}><Landing /></Suspense>}>
               <Shell>
+              <TransactionDetailsProvider>
               <AppPages />
+              </TransactionDetailsProvider>
           </Shell>
             </ProtectedRoute>
         } />

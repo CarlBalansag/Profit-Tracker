@@ -135,6 +135,8 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
   const modalRef = useModalKeyboard(true, dismiss);
   // track which sale card is expanded (index)
   const [expandedSale, setExpandedSale] = useState(0);
+  // Opened from a sale: that sale's card starts open (once, not on every reload).
+  const saleOpenedRef = useRef(false);
   // sale ids whose Notes panel is open
   const [openSaleNotes, setOpenSaleNotes] = useState(() => new Set());
   const toggleSaleNotes = (id) => setOpenSaleNotes(prev => {
@@ -276,6 +278,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
               _platformName: s.platform?.name || '',
             })),
           });
+          if (!saleOpenedRef.current && row.saleId) {
+            saleOpenedRef.current = true;
+            const index = (d.sales || []).findIndex(s => String(s.id) === String(row.saleId));
+            if (index >= 0) setExpandedSale(index);
+          }
         }
       } catch (err) {
         console.error(err);
@@ -284,7 +291,7 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
       }
     };
     fetchDetail();
-  }, [row.rawId, row.status, paymentMethods, platforms, reloadKey]);
+  }, [row.rawId, row.saleId, row.status, paymentMethods, platforms, reloadKey]);
 
   // Cancelled/Returned/Disputed open the action that does the work.
   const openStatusAction = (kind, record, status) => {
