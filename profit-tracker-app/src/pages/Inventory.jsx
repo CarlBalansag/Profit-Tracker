@@ -8,6 +8,7 @@ import { PageLoader } from '../components/PageLoader';
 import { Columns3, Plus, Search, Package, AlertTriangle, TrendingUp, DollarSign, Clock, ListChecks, ChevronRight, ChevronDown, ExternalLink } from 'lucide-react';
 import ProductNoteButton from '../components/ProductNoteButton';
 import ReturnWindowBadge from '../components/ReturnWindowBadge';
+import RefundedInFullTag from '../components/UI/RefundedInFullTag';
 import { returnWindowStatus } from '../utils/returnWindow';
 import { recordStatusLabel } from '../data/statusWorkflow';
 import LoadError from '../components/UI/LoadError';
@@ -117,7 +118,8 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
                   <span className="truncate">{isMulti ? `${group.entries.length} purchase entries` : (item.category || 'Uncategorized')}</span>
                   <ProductNoteButton productName={group.product_name} />
                 </div>
-                {returnItem && <ReturnWindowBadge item={returnItem} className="mt-1" />}
+                {returnItem && <ReturnWindowBadge item={returnItem} className="mt-1 mr-1" />}
+                <RefundedInFullTag items={group.entries} className="mt-1" />
               </div>
             </div>
 
@@ -165,7 +167,10 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
                         <SellLink item={entry} />
                       </div>
                     </div>
-                    <ReturnWindowBadge item={entry} className="mt-1" />
+                    <div className="flex flex-wrap gap-1">
+                      <ReturnWindowBadge item={entry} className="mt-1" />
+                      <RefundedInFullTag item={entry} className="mt-1" />
+                    </div>
                     <div className="mt-2">
                       <div className={STAT_STRIP}>
                         <PhoneStat label="Qty">{entry.qty_on_hand}</PhoneStat>
@@ -346,7 +351,7 @@ const Inventory = () => {
                         <div>
                           <p className="text-sm font-semibold text-gray-200">{item.product_name}</p>
                           <span className="text-[11px] text-gray-400">{item.category || 'Uncategorized'}</span>
-                          <div><ReturnWindowBadge item={item} className="mt-1" /></div>
+                          <div className="flex flex-wrap gap-1"><ReturnWindowBadge item={item} className="mt-1" /><RefundedInFullTag item={item} className="mt-1" /></div>
                         </div>
                         <ProductNoteButton productName={item.product_name} />
                       </div>
@@ -415,7 +420,10 @@ const Inventory = () => {
                         <div>
                           <p className="text-sm font-semibold text-gray-200">{group.product_name}</p>
                           <span className="text-[11px] text-gray-500">{group.entries.length} purchase entries</span>
-                          {soonestReturnWindow(group.entries) && <div><ReturnWindowBadge item={soonestReturnWindow(group.entries)} className="mt-1" /></div>}
+                          <div className="flex flex-wrap gap-1">
+                            {soonestReturnWindow(group.entries) && <ReturnWindowBadge item={soonestReturnWindow(group.entries)} className="mt-1" />}
+                            <RefundedInFullTag items={group.entries} className="mt-1" />
+                          </div>
                         </div>
                         <div onClick={e => e.stopPropagation()}>
                           <ProductNoteButton productName={group.product_name} />
@@ -471,7 +479,7 @@ const Inventory = () => {
                           <div>
                             <p className="text-sm text-gray-400">{item.product_name}</p>
                             <span className="text-[11px] text-gray-600">{item.category || 'Uncategorized'} · #{item.order_number || item.id.slice(0, 8)}</span>
-                            <div><ReturnWindowBadge item={item} className="mt-1" /></div>
+                            <div className="flex flex-wrap gap-1"><ReturnWindowBadge item={item} className="mt-1" /><RefundedInFullTag item={item} className="mt-1" /></div>
                           </div>
                         </td>
                         <td data-label="Qty" className="px-4 py-3.5 text-center">

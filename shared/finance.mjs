@@ -36,6 +36,12 @@ export function grossBatchCost(inventory = {}) {
 export function batchCost(inventory = {}) {
   return grossBatchCost(inventory) - number(inventory.refunded_amount);
 }
+// The store refunded the whole cost but the item was kept and is still in
+// stock: it sells at $0 cost (and $0 cashback). Shown as a tag, not an error.
+export function isRefundedInFull(inventory = {}) {
+  const gross = grossBatchCost(inventory);
+  return gross > 0 && number(inventory.refunded_amount) >= gross - 0.005 && number(inventory.qty_on_hand) > 0;
+}
 export const keptQuantity = (inventory = {}) => number(inventory.qty_purchased) - number(inventory.refunded_qty);
 export function allocatedCost(inventory = {}, quantity = 0) {
   const kept = keptQuantity(inventory);
