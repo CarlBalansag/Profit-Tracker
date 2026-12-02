@@ -76,7 +76,7 @@ router.get('/', isAuthenticated, async (req, res, next) => {
         receiving_status: true, receiving_status_changed_at: true, is_listed: true,
         vendor_id: true, account_id: true, payment_method_id: true,
         purchase_date: true, received_date: true, return_by_date: true,
-        refunded_amount: true, refunded_qty: true,
+        refunded_amount: true, refunded_qty: true, cancelled_at: true, cancel_kind: true,
         unit_purchase_cost: true, qty_purchased: true, qty_on_hand: true,
         sales_tax: true, shipping_cost_inbound: true, fees: true,
         cashback_earned: true, cashback_rate: true, gift_card_amount: true,

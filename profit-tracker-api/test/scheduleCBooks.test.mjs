@@ -53,7 +53,9 @@ describe('Schedule C books', () => {
   });
 
   it('leaves out cancelled purchases and cancelled, returned or disputed sales', () => {
-    const cancelled = { ...batchB(salesB()), cancelled_at: '2026-02-21T12:00:00Z' };
+    // No sales on the cancelled order: sales of a cancelled purchase still count
+    // (see cancelledPurchaseTotals.test.mjs); only its cost is left out.
+    const cancelled = { ...batchB([]), cancelled_at: '2026-02-21T12:00:00Z' };
     const sales = salesA(); sales[1].status = 'RETURNED';
     const y = scheduleCBooks({ inventories: [batchA(sales), cancelled], year: 2026, worksheet: worksheet() });
     expect(line(y, '1')).toBe('0.00');

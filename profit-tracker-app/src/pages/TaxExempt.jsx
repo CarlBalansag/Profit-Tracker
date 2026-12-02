@@ -3,6 +3,7 @@ import { formatMoney, formatDollars } from '../utils/money';
 import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch } from '../hooks/useApi';
 import { useCacheArrivals, useOptionalQueryClient } from '../hooks/usePageCache';
+import { countsAsPurchase } from '../../../shared/finance.mjs';
 
 // The same cache entries Inventory, Shipping and Statuses fill (useInventory,
 // useSales), so this page can show at once when they're already loaded.
@@ -175,7 +176,8 @@ const TaxExempt = () => {
   // Stats use period-filtered data too
   const periodSales = taxRelatedSales.filter(s => inPeriod(s.sale_date));
   const periodAllSales = sales.filter(s => inPeriod(s.sale_date));
-  const periodItems = items.filter(i => inPeriod(i.purchase_date));
+  // A cancel you weren't charged for is not spend and owes no use tax.
+  const periodItems = items.filter(i => inPeriod(i.purchase_date) && countsAsPurchase(i));
 
   // Stats scoped to the selected period
   const nonTaxableSales = periodSales.filter(s => !s.taxable);

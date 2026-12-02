@@ -3,7 +3,7 @@ const router = express.Router();
 const prisma = require('../prisma');
 const { validateQuery } = require('../middleware/validate');
 const { analyticsDashboardQuery } = require('../validation/schemas');
-const { Decimal, decimal, isRealizedSale, batchCost, allocatedCost, effectiveCashbackRate, inventoryCashback, saleEconomics, keptQuantity, keptSaleQuantity } = require('../services/decimalFinance');
+const { Decimal, decimal, isRealizedSale, countsAsPurchase, batchCost, allocatedCost, effectiveCashbackRate, inventoryCashback, saleEconomics, keptQuantity, keptSaleQuantity } = require('../services/decimalFinance');
 const { pipelineBucketOf } = require('../services/statusTransitions');
 const { buildWorkflowPipelines } = require('../services/workflowPipeline');
 const { payoutStatus } = require('../services/payoutStatus');
@@ -135,7 +135,9 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       mode === 'All' ? prisma.expense.findMany({ where: expenseWhere }) : Promise.resolve(null),
     ]);
 
-    const inventories = rawInventories.map(exactInventory);
+    // A cancelled order you weren't charged for counts nowhere (its sales, if
+    // any, still count on their own).
+    const inventories = rawInventories.filter(countsAsPurchase).map(exactInventory);
     const sales = rawSales.map(exactSale);
 
     // Precompute per-sale cost allocation once — avoids repeating the same
@@ -208,7 +210,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     const roi = soldCost.greaterThan(0) ? profit.div(soldCost).times(100) : zero();
 
     // Inventory value: cost of unsold units on hand (always from all inventory regardless of mode/date)
-    const allInventories = allInventoriesFetched?.map(exactInventory) ?? inventories;
+    const allInventories = allInventoriesFetched?.filter(countsAsPurchase).map(exactInventory) ?? inventories;
     const inventoryValue = allInventories.reduce((sum, inv) => sum.plus(allocatedCost(inv, inv.qty_on_hand)), zero());
 
     let inventoryQty = 0;

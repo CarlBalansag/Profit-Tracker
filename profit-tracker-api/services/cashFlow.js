@@ -16,7 +16,7 @@
 // the payments made to it, so a bill is "what was charged in that statement
 // cycle, less store refunds" (see cardBalances). Cashback is left out of cash in, because the card pays it out on
 // its own schedule.
-const { Decimal, decimal, isRealizedSale, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, allocatedCost, saleEconomics } = require('./decimalFinance');
+const { Decimal, decimal, isRealizedSale, countsAsPurchase, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, allocatedCost, saleEconomics } = require('./decimalFinance');
 const { payoutStatus } = require('./payoutStatus');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const { ACCOUNT_SELECT, ownAccount } = require('./storeAccounts');
@@ -179,7 +179,8 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
     prisma.refund.findMany({ where: { user_id: userId } }),
     prisma.paymentMethod.findMany({ where: { user_id: userId, type: 'Credit' } }),
   ]);
-  const inventories = rawInventories.map(exactInventory);
+  // A cancel you weren't charged for counts nowhere (decimalFinance.countsAsPurchase).
+  const inventories = rawInventories.filter(countsAsPurchase).map(exactInventory);
   const sales = rawSales.map(exactSale);
   const expenses = rawExpenses.map((e) => withExactFields(e, MAPPINGS.expense));
 
@@ -516,7 +517,8 @@ async function computeCashFlowPeriod(prisma, userId, { date = '30 Days', from, t
     prisma.sales.findMany({ where: { inventory: { user_id: userId } }, include: { inventory: true } }),
     prisma.expense.findMany({ where: { user_id: userId } }),
   ]);
-  const inventories = rawInventories.map(exactInventory);
+  // A cancel you weren't charged for counts nowhere (decimalFinance.countsAsPurchase).
+  const inventories = rawInventories.filter(countsAsPurchase).map(exactInventory);
   const sales = rawSales.map(exactSale);
   const expenses = rawExpenses.map((e) => withExactFields(e, MAPPINGS.expense));
   const realized = sales.filter(isRealizedSale).map((sale) => {

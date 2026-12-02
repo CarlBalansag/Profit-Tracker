@@ -8,7 +8,7 @@
 // reach Schedule C Part II or MCP list_expenses): purchase tax, inbound
 // shipping and fees are already part of batchCost(), and sale shipping and
 // commission are already subtracted from sale revenue.
-const { decimal, isRealizedSale } = require('./decimalFinance');
+const { decimal, isRealizedSale, countsAsPurchase } = require('./decimalFinance');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 
 // A gift card reduces what the purchase cost (batchCost subtracts it), so it
@@ -36,7 +36,10 @@ function derivedExpenseLines(inventories = []) {
     const paymentMethod = inv.payment_method
       ? { id: inv.payment_method.id, name: inv.payment_method.name, type: inv.payment_method.type }
       : null;
-    for (const line of PURCHASE_LINES) {
+    // A cancel you weren't charged for had no tax, shipping or fees to deduct.
+    // Its sales (if any were recorded) still had real fees, so those stay.
+    const purchaseLines = countsAsPurchase(inv) ? PURCHASE_LINES : [];
+    for (const line of purchaseLines) {
       const value = money(inv[line.field]);
       if (value <= 0) continue;
       const amount = line.credit ? -value : value;

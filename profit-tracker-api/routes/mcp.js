@@ -13,7 +13,7 @@ const prisma = require('../prisma');
 const { decimal } = require('../services/money');
 const { listRefunds, recordRefund, removeRefund, fullRefund } = require('../services/refunds');
 const activityLog = require('../services/activityLog');
-const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, keptSaleQuantity } = require('../services/decimalFinance');
+const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, keptSaleQuantity, countsAsPurchase, COUNTING_PURCHASE_WHERE } = require('../services/decimalFinance');
 const { payoutStatus } = require('../services/payoutStatus');
 const { markSalesPaid } = require('../services/markSalesPaid');
 const bookkeeping = require('../services/bookkeeping');
@@ -556,7 +556,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     },
   }, async ({ status, availability, return_closing_within_days, limit, offset }) => {
     const inventories = await prisma.inventory.findMany({
-      where: { user_id: userId },
+      // A cancel you weren't charged for is not stock (same as the Inventory page).
+      where: { user_id: userId, ...COUNTING_PURCHASE_WHERE },
       include: { vendor: true, account: { select: { name: true } } },
       orderBy: { purchase_date: 'desc' },
     });
@@ -629,19 +630,17 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     description: 'Overall cash-flow snapshot: owed to you (sold but unpaid/short-paid), spend, and on-hand inventory value, broken down by buyer (the sale\'s marketplace/cashout), plus market value and unrealized profit of priced stock.',
     inputSchema: {},
   }, async () => {
-    const [inventories, sales] = await Promise.all([
+    const [allInventories, sales] = await Promise.all([
       prisma.inventory.findMany({ where: { user_id: userId } }),
       prisma.sales.findMany({ where: { inventory: { user_id: userId } }, include: { inventory: true, platform: true } }),
     ]);
+    const inventories = allInventories.filter(countsAsPurchase);
     const spent = inventories.reduce((sum, inv) => sum.plus(batchCost(inv)), decimal(0));
     const onHand = inventories.reduce((sum, inv) => sum.plus(allocatedCost(inv, inv.qty_on_hand)), decimal(0));
 
     // Market-value view over live (not cancelled) stock. Unpriced rows are
     // counted, not valued, so unrealized_profit only compares like with like.
-    const isCancelledPurchase = (inv) => Boolean(inv.cancelled_at)
-      || inv.receiving_status === 'CANCELLED'
-      || String(inv.status || '').toUpperCase() === 'CANCELLED';
-    const liveStock = inventories.filter((inv) => !isCancelledPurchase(inv) && inv.qty_on_hand > 0);
+    const liveStock = inventories.filter((inv) => inv.qty_on_hand > 0);
     const pricedStock = liveStock.filter((inv) => inv.market_value !== null && inv.market_value !== undefined);
     const marketValueOnHand = pricedStock.reduce((sum, inv) => sum.plus(decimal(inv.market_value).times(inv.qty_on_hand)), decimal(0));
     const pricedCostBasis = pricedStock.reduce((sum, inv) => sum.plus(allocatedCost(inv, inv.qty_on_hand)), decimal(0));

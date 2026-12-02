@@ -45,7 +45,8 @@ describe('analytics totalCost counts every purchase regardless of status/sale (i
     expect(after.body.stats.transactionCount).toBe(before.body.stats.transactionCount + 1);
   });
 
-  it.each(['CANCELLED', 'RETURNED', 'DISPUTED', 'PURCHASED', 'LISTED', 'SOLD'])(
+  // A CANCELLED purchase is left out on purpose: see cancelledPurchaseTotals.test.mjs.
+  it.each(['RETURNED', 'DISPUTED', 'PURCHASED', 'LISTED', 'SOLD'])(
     'includes a %s-status purchase with no sale in totalCost too',
     async (status) => {
       const before = await get('/api/analytics/dashboard?mode=All&date=All%20Time');

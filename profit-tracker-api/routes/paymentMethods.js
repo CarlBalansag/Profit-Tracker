@@ -8,7 +8,7 @@ const linkedCards = require('../services/linkedCards');
 const { publishCalendarFeed } = require('../services/calendarFeed');
 const activityLog = require('../services/activityLog');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
-const { Decimal, batchCost, isRealizedSale } = require('../services/decimalFinance');
+const { Decimal, batchCost, isRealizedSale, COUNTING_PURCHASE_WHERE } = require('../services/decimalFinance');
 
 const isAuthenticated = (req, res, next) => {
   if (req.user) return next();
@@ -40,7 +40,7 @@ router.get('/', isAuthenticated, async (req, res, next) => {
     const [storedMethods, inventories, labelSales] = await Promise.all([
       prisma.paymentMethod.findMany({ where: { user_id: req.user.id } }),
       prisma.inventory.findMany({
-        where: { user_id: req.user.id, payment_method_id: { not: null } },
+        where: { user_id: req.user.id, payment_method_id: { not: null }, ...COUNTING_PURCHASE_WHERE },
         select: {
           payment_method_id: true, unit_purchase_cost: true, qty_purchased: true,
           sales_tax: true, shipping_cost_inbound: true, fees: true, gift_card_amount: true,
