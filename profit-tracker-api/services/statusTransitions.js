@@ -300,7 +300,8 @@ const restoredPatch = (record, restores) => (restores ? { restored_qty: (record.
 // Cancelled/Returned/Disputed, or re-sending the current value, still works.
 const REOPEN_REFUSED_MESSAGE = "This sale's units are already back in stock, so it can't be reopened. Record a new sale instead.";
 function reopensRestoredSale(sale, next = {}) {
-  if (!((sale.restored_qty || 0) > 0)) return false;
+  // A partial return leaves units the buyer kept: that sale is still real.
+  if (!((sale.restored_qty || 0) > 0) || unitsHeld(sale) > 0) return false;
   const reopens = (value, current) =>
     value !== undefined && value !== null && value !== '' && value !== current && !isExcludedFromFinancials(value);
   return reopens(next.workflow_status, sale.workflow_status) || reopens(next.status, sale.status);
@@ -456,6 +457,9 @@ const SALE_TRANSITIONS = {
     if (!Number.isInteger(quantity) || quantity < 0 || quantity > returnable) {
       throw transitionError(400, 'Returned quantity must be between 0 and the units not already returned');
     }
+    // Fewer than all of them: the buyer kept the rest, so the sale stays a
+    // sale for those and only the returned units go back in stock.
+    if (quantity < returnable) return { data: { ...restoredPatch(record, quantity) }, restores: quantity };
     return { data: { workflow_status: 'RETURNED', returned_at: now, ...restoredPatch(record, quantity) }, restores: quantity };
   },
   // A dispute preserves the current inventory position until it is resolved.

@@ -85,18 +85,23 @@ describe('correct_status action', () => {
     expect(onHand()).toBe(5);
   });
 
-  it('refuses reopening a partly returned sale', async () => {
+  // A partial return keeps the sale for the units the buyer kept
+  // (partialReturn.test.mjs), so that sale can still be corrected.
+  it('lets a partly returned sale, which still holds units, be corrected', async () => {
     Object.assign(sale(), { workflow_status: 'RETURN_IN_PROGRESS' });
     expect((await act('mark_returned', { quantity: 1 })).status).toBe(200);
-    expect((await act('correct_status', { workflow_status: 'RETURN_IN_PROGRESS' })).status).toBe(409);
-    expect(sale().workflow_status).toBe('RETURNED');
+    expect(sale().workflow_status).toBe('RETURN_IN_PROGRESS');
+    expect((await act('correct_status', { workflow_status: 'PAID' })).status).toBe(200);
+    expect(sale().workflow_status).toBe('PAID');
   });
 
-  it('still moves between excluded statuses', async () => {
+  // Cancelled/Returned/Disputed only come from their own actions now
+  // (exceptionStatusGate.test.mjs), even between each other.
+  it('no longer moves between excluded statuses by hand', async () => {
     expect((await act('void_sale')).status).toBe(200);
-    expect((await act('correct_status', { workflow_status: 'DISPUTED' })).status).toBe(200);
-    expect((await act('correct_status', { workflow_status: 'RETURNED' })).status).toBe(200);
-    expect(sale().workflow_status).toBe('RETURNED');
+    expect((await act('correct_status', { workflow_status: 'DISPUTED' })).status).toBe(400);
+    expect((await act('correct_status', { workflow_status: 'RETURNED' })).status).toBe(400);
+    expect(sale().workflow_status).toBe('CANCELLED');
     expect(onHand()).toBe(5);
   });
 
@@ -148,9 +153,9 @@ describe('MCP update_shipment', () => {
     expect(sale().workflow_status).toBe('CANCELLED');
   });
 
-  it('still moves a voided sale to another excluded status', async () => {
+  it('no longer moves a voided sale to another excluded status', async () => {
     expect((await act('void_sale')).status).toBe(200);
-    expect((await callTool('update_shipment', { item_id: harness.ids.sale, status: 'DISPUTED' })).isError).toBe(false);
-    expect(sale().workflow_status).toBe('DISPUTED');
+    expect((await callTool('update_shipment', { item_id: harness.ids.sale, status: 'DISPUTED' })).isError).toBe(true);
+    expect(sale().workflow_status).toBe('CANCELLED');
   });
 });

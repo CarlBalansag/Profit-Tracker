@@ -91,7 +91,8 @@ export function roundCents(value) {
   return (Math.sign(amount) * Number(`${cents}e-2`)) || 0;
 }
 export function saleEconomics(inventory = {}, sale = {}, rate = effectiveCashbackRate(inventory)) {
-  const kept = keptSaleQuantity(sale);
+  // Units a partial return put back in stock aren't this sale's cost any more.
+  const kept = heldSaleQuantity(sale);
   const cost = allocatedCost(inventory, kept);
   // Refunds to the buyer come off revenue; fees and the label stay as costs.
   const revenue = number(sale.unit_price) * number(sale.quantity) - number(sale.commission_fee) - number(sale.sale_shipping)

@@ -219,9 +219,11 @@ describe('exception actions write both status columns', () => {
     expect(harness.db.sales[0]).toMatchObject({ workflow_status: 'AUTHENTICATION_FAILED', status: 'SOLD' });
   });
 
-  it('writes the legacy column when a correction lands on an exception status, and not otherwise', async () => {
+  // A correction can't land on Disputed any more (Report Dispute does);
+  // the action writes both columns.
+  it('writes the legacy column when an action lands on an exception status, and not on a normal correction', async () => {
     seedSale();
-    expect((await act(harness.ids.sale, 'correct_status', { workflow_status: 'DISPUTED' })).status).toBe(200);
+    expect((await act(harness.ids.sale, 'report_dispute')).status).toBe(200);
     expect(harness.db.sales[0]).toMatchObject({ workflow_status: 'DISPUTED', status: 'DISPUTED' });
 
     seedSale();

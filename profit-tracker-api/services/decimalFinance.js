@@ -122,8 +122,12 @@ function allocatedCashback(inventory = {}, quantity = 0, rate = effectiveCashbac
     : new Decimal(0);
 }
 
+// Units a sale still keeps out of stock: a partial return puts some back
+// (restored_qty) while the sale keeps counting for the rest.
+const heldSaleQuantity = (sale = {}) => keptSaleQuantity(sale) - number(sale.restored_qty);
+
 function saleEconomics(inventory = {}, sale = {}, rate = effectiveCashbackRate(inventory)) {
-  const kept = keptSaleQuantity(sale);
+  const kept = heldSaleQuantity(sale);
   const cost = allocatedCost(inventory, kept);
   const revenue = decimal(sale.unit_price || 0).times(number(sale.quantity))
     .minus(decimal(sale.commission_fee || 0))
@@ -134,4 +138,4 @@ function saleEconomics(inventory = {}, sale = {}, rate = effectiveCashbackRate(i
   return { cost, revenue, cashback, grossProfit, netProfit: grossProfit.plus(cashback) };
 }
 
-module.exports = { Decimal, decimal, isRealizedSale, countsAsPurchase, isAwaitingCancelReview, COUNTING_PURCHASE_WHERE, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, allocatedCost, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics };
+module.exports = { Decimal, decimal, isRealizedSale, countsAsPurchase, isAwaitingCancelReview, COUNTING_PURCHASE_WHERE, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, heldSaleQuantity, allocatedCost, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics };

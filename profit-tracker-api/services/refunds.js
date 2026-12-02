@@ -79,8 +79,11 @@ async function refundPurchase(userId, inventoryId, amount, quantity, refundData,
   });
 }
 
-async function refundSale(userId, saleId, amount, quantity, refundData, options) {
-  const raw = await prisma.sales.findUnique({ where: { id: saleId }, include: { inventory: true } });
+// The buyer refund write itself, inside the caller's transaction. Logs
+// nothing: the caller writes the Activity entry (a partial return logs the
+// returned units and the refund as one change). Returns { refund, sale }.
+async function refundSaleInTx(tx, userId, saleId, amount, quantity, refundData) {
+  const raw = await tx.sales.findUnique({ where: { id: saleId }, include: { inventory: true } });
   if (!raw || raw.inventory?.user_id !== userId) throw requestError(404, 'Sale not found or access denied');
   if (!isRealizedSale(raw)) throw requestError(409, EXCLUDED_SALE_MESSAGE);
   const sale = withExactFields(raw, MAPPINGS.sales);
@@ -94,24 +97,29 @@ async function refundSale(userId, saleId, amount, quantity, refundData, options)
   if (refunded.plus(amount).greaterThan(salePrice)) {
     throw requestError(400, `Refunds can't add up to more than the sale price ($${money(salePrice)}; $${money(refunded)} already refunded)`);
   }
+  // Inventory before sale: the same lock order as routes/sales.js.
+  const stock = await tx.inventory.updateMany({
+    where: { id: sale.inventory_id, user_id: userId },
+    data: { qty_on_hand: { increment: quantity } },
+  });
+  if (stock.count !== 1) throw requestError(404, 'Purchase not found or access denied');
+  const claim = await tx.sales.updateMany({
+    where: {
+      id: saleId, quantity: sale.quantity, refunded_qty: sale.refunded_qty || 0, refunded_amount: raw.refunded_amount ?? 0,
+      ...(raw.restored_qty !== undefined ? { restored_qty: raw.restored_qty } : {}),
+      inventory: { user_id: userId },
+    },
+    data: { refunded_qty: { increment: quantity }, refunded_amount: { increment: amount.toFixed(2) } },
+  });
+  if (claim.count !== 1) throw requestError(409, 'Sale changed while saving. Reload and retry.');
+  const refund = await tx.refund.create({ data: { ...refundData, sale_id: saleId } });
+  return { refund, sale: raw };
+}
+
+async function refundSale(userId, saleId, amount, quantity, refundData, options) {
   return prisma.$transaction(async (tx) => {
-    // Inventory before sale: the same lock order as routes/sales.js.
-    const stock = await tx.inventory.updateMany({
-      where: { id: sale.inventory_id, user_id: userId },
-      data: { qty_on_hand: { increment: quantity } },
-    });
-    if (stock.count !== 1) throw requestError(404, 'Purchase not found or access denied');
-    const claim = await tx.sales.updateMany({
-      where: {
-        id: saleId, quantity: sale.quantity, refunded_qty: sale.refunded_qty || 0, refunded_amount: raw.refunded_amount ?? 0,
-        ...(raw.restored_qty !== undefined ? { restored_qty: raw.restored_qty } : {}),
-        inventory: { user_id: userId },
-      },
-      data: { refunded_qty: { increment: quantity }, refunded_amount: { increment: amount.toFixed(2) } },
-    });
-    if (claim.count !== 1) throw requestError(409, 'Sale changed while saving. Reload and retry.');
-    const refund = await tx.refund.create({ data: { ...refundData, sale_id: saleId } });
-    const activity = await activityLog.logRefund(tx, userId, 'refund.add', refund, { ...options, productName: raw.inventory?.product_name ?? null });
+    const { refund, sale } = await refundSaleInTx(tx, userId, saleId, amount, quantity, refundData);
+    const activity = await activityLog.logRefund(tx, userId, 'refund.add', refund, { ...options, productName: sale.inventory?.product_name ?? null });
     return { refund, activity };
   });
 }
@@ -193,4 +201,4 @@ async function fullRefund(userId, { inventory_id, sale_id }, { keep = false } = 
   return { amount, quantity: keep ? 0 : units, units };
 }
 
-module.exports = { listRefunds, recordRefund, removeRefund, fullRefund, refundPurchaseInTx };
+module.exports = { listRefunds, recordRefund, removeRefund, fullRefund, refundPurchaseInTx, refundSaleInTx };
