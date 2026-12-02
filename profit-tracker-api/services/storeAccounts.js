@@ -25,4 +25,10 @@ function splitToCents(parts, total) {
   return cents.map((c) => c / 100);
 }
 
-module.exports = { ACCOUNT_SELECT, ownAccount, splitToCents };
+// A purchase's account name and store, for the label next to an item's name.
+// The app shows the name only when that store has two or more accounts.
+function accountTag(inv, userId) {
+  return { account: ownAccount(inv?.account, userId)?.name ?? null, storeId: inv?.vendor_id ?? null };
+}
+
+module.exports = { ACCOUNT_SELECT, ownAccount, accountTag, splitToCents };

@@ -35,3 +35,16 @@ export function commitmentAccountSummary(rows) {
   const title = [...distinct, ...(missing ? ['No account'] : [])].join(', ');
   return { label: distinct.length === 1 ? 'Mixed' : `${distinct.length} accounts`, title, mixed: true };
 }
+
+// Stores with two or more accounts (e.g. several Amazon logins). Only there
+// does an item's account name help tell orders apart; a store with one
+// account (e.g. Best Buy) never shows it.
+export function multiAccountStoreIds(platforms) {
+  return new Set((platforms || []).filter((p) => (p.accounts?.length || 0) >= 2).map((p) => String(p.id)));
+}
+
+// The account name to show next to an item's name, or null.
+export function shownAccountName(name, storeId, multiStores) {
+  if (!name || storeId === null || storeId === undefined) return null;
+  return multiStores.has(String(storeId)) ? name : null;
+}

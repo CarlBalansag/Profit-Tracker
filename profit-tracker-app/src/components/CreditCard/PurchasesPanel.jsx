@@ -70,7 +70,7 @@ function ItemRow({ item, card }) {
         <td style={{ padding: '12px 16px 12px 0' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ color: 'var(--text-primary)', fontSize: 14, fontWeight: 600, maxWidth: 260, minWidth: 0, display: 'flex' }}>
-              <ItemNameButton inventoryId={item.id} saleId={item.saleId}>{item.product}</ItemNameButton>
+              <ItemNameButton inventoryId={item.id} saleId={item.saleId} account={item.account} storeId={item.storeId}>{item.product}</ItemNameButton>
             </span>
             <StatusBadge status={item.status} />
           </div>

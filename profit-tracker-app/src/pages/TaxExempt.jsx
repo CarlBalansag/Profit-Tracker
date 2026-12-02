@@ -357,7 +357,7 @@ const TaxExempt = () => {
               {filteredPurchases.map(item => (
                 <li key={item.id} className="px-4 py-3">
                   <div className="flex items-start justify-between gap-3">
-                    <p className="min-w-0 text-white font-medium leading-snug"><ItemNameButton inventoryId={item.id} lines={0}>{item.product_name}</ItemNameButton></p>
+                    <p className="min-w-0 text-white font-medium leading-snug"><ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{item.product_name}</ItemNameButton></p>
                     <p className="shrink-0 text-right text-white font-semibold tabular-nums">${formatMoney(purchaseTotal(item))}</p>
                   </div>
                   <p className="mt-1 text-xs text-gray-400">
@@ -390,7 +390,7 @@ const TaxExempt = () => {
                     const totalCost = purchaseTotal(item);
                     return (
                       <tr key={item.id} className="hover:bg-white/[0.02] transition-colors">
-                        <td className="px-4 py-3 text-white font-medium"><ItemNameButton inventoryId={item.id} lines={0}>{item.product_name}</ItemNameButton></td>
+                        <td className="px-4 py-3 text-white font-medium"><ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{item.product_name}</ItemNameButton></td>
                         <td className="px-4 py-3 text-gray-400">
                           {new Date(item.purchase_date).toLocaleDateString()}
                         </td>
@@ -427,7 +427,7 @@ const TaxExempt = () => {
               {filteredSales.map(sale => (
                 <li key={sale.id} className="px-4 py-3">
                   <div className="flex items-start justify-between gap-3">
-                    <p className="min-w-0 text-white font-medium leading-snug"><ItemNameButton inventoryId={sale.inventory_id || sale._inv.id} saleId={sale.id} lines={0}>{sale._inv.product_name}</ItemNameButton></p>
+                    <p className="min-w-0 text-white font-medium leading-snug"><ItemNameButton inventoryId={sale.inventory_id || sale._inv.id} saleId={sale.id} lines={0} account={sale._inv.account?.name} storeId={sale._inv.vendor_id}>{sale._inv.product_name}</ItemNameButton></p>
                     <p className="shrink-0 text-right text-green-400 font-semibold tabular-nums">${formatMoney(sale.unit_price * sale.quantity)}</p>
                   </div>
                   <p className="mt-1 text-xs text-gray-400">
@@ -461,7 +461,7 @@ const TaxExempt = () => {
                     const saleTotal = sale.unit_price * sale.quantity;
                     return (
                       <tr key={sale.id} className="hover:bg-white/[0.02] transition-colors">
-                        <td className="px-4 py-3 text-white font-medium"><ItemNameButton inventoryId={sale.inventory_id || sale._inv.id} saleId={sale.id} lines={0}>{sale._inv.product_name}</ItemNameButton></td>
+                        <td className="px-4 py-3 text-white font-medium"><ItemNameButton inventoryId={sale.inventory_id || sale._inv.id} saleId={sale.id} lines={0} account={sale._inv.account?.name} storeId={sale._inv.vendor_id}>{sale._inv.product_name}</ItemNameButton></td>
                         <td className="px-4 py-3 text-gray-400">
                           {new Date(sale.sale_date).toLocaleDateString()}
                         </td>

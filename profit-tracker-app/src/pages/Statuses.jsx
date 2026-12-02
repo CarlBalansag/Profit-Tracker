@@ -27,6 +27,7 @@ import {
 } from '../data/statusWorkflow';
 import { refundOffered } from '../data/statusActions';
 import ItemNameButton from '../components/UI/ItemNameButton';
+import { useShownAccount } from '../hooks/useShownAccount';
 
 // ─── Board columns ───────────────────────────────────────────────────────────
 // A column is purely a filter over the record's *current* stored status. There
@@ -211,10 +212,11 @@ const counterpartOf = (record) => (isInventory(record)
 
 // The store account a purchase was made on (e.g. which Amazon account), shown
 // after the store name. A sale shows its purchase's store and account after
-// the buyer ("from Amazon · CBAmazon"). Without an account nothing extra shows.
-const storeAccountOf = (record) => {
-  if (isInventory(record)) return record.account?.name || null;
-  const account = record.inventory?.account?.name;
+// the buyer ("from Amazon · CBAmazon"). Without an account, or when the store
+// has only one (shownAccount decides), nothing extra shows.
+const storeAccountOf = (record, shownAccount) => {
+  if (isInventory(record)) return shownAccount(record.account?.name, record.vendor_id);
+  const account = shownAccount(record.inventory?.account?.name, record.inventory?.vendor_id ?? record.inventory?.vendor?.id);
   if (!account) return null;
   const store = record.inventory?.vendor?.name;
   return store ? `from ${store} · ${account}` : `from ${account}`;
@@ -384,7 +386,7 @@ function TrackingNumberRow({ record, inPackage = false }) {
 // it: a record under "Not in the workflow yet" has no status to change and no
 // workflow to scope a list from, so it keeps its dedicated Set Status form alone.
 function RecordCard({ record, quickStatus = false, inPackage = false }) {
-  const storeAccount = storeAccountOf(record);
+  const storeAccount = storeAccountOf(record, useShownAccount());
   const statusKey = statusKeyOf(record);
   const visual = statusVisual(statusKey);
   const exception = exceptionTagOf(record);

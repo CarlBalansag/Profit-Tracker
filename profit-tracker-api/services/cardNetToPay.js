@@ -2,6 +2,7 @@
 // Credit Card page) and routes/mcp.js's get_card_net_to_pay tool. Factored out
 // so the two can never drift onto different numbers for the same month --
 // moved here verbatim from routes/creditcard.js, no behavior change.
+const { accountTag, ACCOUNT_SELECT } = require('./storeAccounts');
 const { Decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, batchCost, grossBatchCost, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics, heldSaleQuantity } = require('./decimalFinance');
 
 // The card was charged the full amount in the purchase month; a refund is a
@@ -61,6 +62,7 @@ async function computeCardDashboard(prisma, userId, monthParam) {
     include: {
       payment_method: true,
       vendor: true,
+      account: ACCOUNT_SELECT,
       sales: { include: { platform: true } },
     },
   });
@@ -125,6 +127,7 @@ async function computeCardDashboard(prisma, userId, monthParam) {
           id: inv.id,
           saleId: sale.id,
           product: inv.product_name,
+          ...accountTag(inv, userId),
           cost: money(allocatedCost),
           cashback: money(itemAllocatedCashback),
           status: sale.status || 'SOLD',
@@ -154,6 +157,7 @@ async function computeCardDashboard(prisma, userId, monthParam) {
           id: inv.id,
           saleId: null,
           product: inv.product_name,
+          ...accountTag(inv, userId),
           cost: money(unsoldCost),
           cashback: money(unsoldCashback),
           status: inv.status || 'PURCHASED',
@@ -170,6 +174,7 @@ async function computeCardDashboard(prisma, userId, monthParam) {
         id: inv.id,
         saleId: null,
         product: inv.product_name,
+        ...accountTag(inv, userId),
         cost: money(itemCost),
         cashback: money(itemCashback),
         status: inv.status || 'PURCHASED',

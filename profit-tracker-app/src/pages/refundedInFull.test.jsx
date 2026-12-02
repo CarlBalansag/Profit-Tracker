@@ -12,6 +12,7 @@ import { isRefundedInFull } from '../../../shared/finance.mjs';
 const mocks = vi.hoisted(() => ({ inventory: [] }));
 vi.mock('../hooks/useApi', () => ({
   useInventory: () => ({ data: mocks.inventory, isLoading: false }),
+  usePlatforms: () => ({ data: [] }),
   useProductNote: () => ({ data: null }),
   useProductNoteMutations: () => ({ upsert: { mutate: vi.fn() }, remove: { mutate: vi.fn() } }),
 }));

@@ -24,6 +24,7 @@ import { SwipeArea } from '../components/Analytics/SectionPager';
 import HScrollbar from '../components/UI/HScrollbar';
 import CountUp from '../components/UI/CountUp';
 import WorkflowPipeline from '../components/Dashboard/WorkflowPipeline';
+import StoreAccountTag from '../components/UI/StoreAccountTag';
 import TodoSummary from '../components/Dashboard/TodoSummary';
 import DashboardGoalsCard from '../components/Goals/DashboardGoalsCard';
 import DateRangePicker from '../components/Dashboard/DateRangePicker';
@@ -549,7 +550,7 @@ const Dashboard = () => {
                     <span className="min-w-0">
                       <span className={isGlass ? "block truncate text-sm font-medium text-gray-200" : "block truncate text-sm font-medium text-[var(--dp-text-primary)]"}>{txn.product}{txn.quantity > 1 && <span className="font-normal text-[var(--dp-text-secondary)]"> ×{txn.quantity}</span>}</span>
                       <span className={isGlass ? "block text-xs text-gray-500" : "block text-xs text-[var(--dp-text-secondary)]"}>
-                        {formatShortDate(txn.date)} · {recordStatusLabel(txn.status || 'SOLD')}
+                        {formatShortDate(txn.date)} · {recordStatusLabel(txn.status || 'SOLD')}<StoreAccountTag name={txn.account} storeId={txn.storeId} />
                       </span>
                     </span>
                     <span className="shrink-0 text-right">
@@ -598,6 +599,7 @@ const Dashboard = () => {
                                 <span className="truncate">
                                   {txn.product}
                                   {txn.quantity > 1 && <span className="font-normal text-[var(--dp-text-secondary)]"> ×{txn.quantity}</span>}
+                                  <StoreAccountTag name={txn.account} storeId={txn.storeId} />
                                 </span>
                               </button>
                             </td>
@@ -860,7 +862,7 @@ const Dashboard = () => {
                   {recent.slice(0, 4).map((txn, index) => (
                     <tr key={index}>
                       <td className="py-3 pr-4 font-medium text-[#e8e2d6]">
-                        <ItemNameButton inventoryId={txn.inventory_id} saleId={txn.id}>{txn.product}</ItemNameButton>
+                        <ItemNameButton inventoryId={txn.inventory_id} saleId={txn.id} account={txn.account} storeId={txn.storeId}>{txn.product}</ItemNameButton>
                       </td>
                       <td className="py-3 px-4 text-white/45">${formatMoney(txn.cost ?? 0)}</td>
                       <td className="py-3 px-4 text-[#d8a65a]">${formatMoney(txn.revenue ?? 0)}</td>

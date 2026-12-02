@@ -9,7 +9,7 @@ const { buildWorkflowPipelines } = require('../services/workflowPipeline');
 const { payoutStatus } = require('../services/payoutStatus');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { computeCashFlow, computeCashFlowPeriod } = require('../services/cashFlow');
-const { ACCOUNT_SELECT, ownAccount, splitToCents } = require('../services/storeAccounts');
+const { ACCOUNT_SELECT, ownAccount, accountTag, splitToCents } = require('../services/storeAccounts');
 
 const isAuthenticated = (req, res, next) => {
   if (req.user) return next();
@@ -688,6 +688,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       // The purchase it came from, so the Dashboard can open its details.
       inventory_id: inv.id,
       product: inv.product_name,
+      ...accountTag(inv, userId),
       platform: s.platform?.name || inv.vendor?.name || 'Direct',
       buyer: s.buyer?.name || 'Unknown',
       cost: money(saleCost),
@@ -772,6 +773,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
         id: sale.id,
         inventory_id: inv.id,
         product: inv.product_name,
+        ...accountTag(inv, userId),
         platform: sale.platform?.name || null,
         units: heldSaleQuantity(sale),
         revenue: money(saleRevenue),
@@ -836,7 +838,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       // each step, from the same mode/date-filtered sales as pipelineCounts.
       // The "all" view also counts unsold stock, as the classic pipeline does
       // in All mode; Cashout/Marketplace stock isn't tied to either yet.
-      workflowPipelines: buildWorkflowPipelines(sales, mode === 'All' ? allInventories : []),
+      workflowPipelines: buildWorkflowPipelines(sales, mode === 'All' ? allInventories : [], userId),
       trend,
       trendMeta,
       recentTransactions: cashFlowTransactions.slice(0, 10),

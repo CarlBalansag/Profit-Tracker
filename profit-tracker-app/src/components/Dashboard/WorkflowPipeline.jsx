@@ -241,7 +241,7 @@ export default function WorkflowPipeline({ pipeline, pending = false, onNavigate
                     className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 rounded-md px-1 py-2 text-[13px] hover:bg-[var(--dp-hover-bg)]"
                   >
                     <span className="flex min-w-0 flex-1 text-[var(--dp-text-primary)]">
-                      <ItemNameButton inventoryId={item.inventoryId} saleId={item.saleId} title={item.name}>
+                      <ItemNameButton inventoryId={item.inventoryId} saleId={item.saleId} title={item.name} account={item.account} storeId={item.storeId}>
                         {item.name}{item.quantity > 1 ? ` ×${item.quantity}` : ''}
                       </ItemNameButton>
                     </span>

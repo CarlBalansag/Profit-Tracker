@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../hooks/useApi', () => ({
   useInventory: () => mocks.inventory,
   useSales: () => mocks.sales,
+  // Store v1 and Amazon have two accounts each; Best Buy has one.
+  usePlatforms: () => ({ data: [{ id: 'v1', name: 'Store', accounts: [{ id: 'acc1' }, { id: 'acc2' }] }, { id: 'amz', name: 'Amazon', accounts: [{ id: 'a1' }, { id: 'a2' }] }, { id: 'bb', name: 'Best Buy', accounts: [{ id: 'b1' }] }] }),
   apiFetch: mocks.apiFetch,
   useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate }),
 }));
@@ -23,7 +25,7 @@ const act = (action, label, flags = {}) =>
 
 const purchase = (overrides = {}) => ({
   id: 'inv1', product_name: 'Widget', receiving_status: 'PURCHASED',
-  qty_purchased: 5, qty_on_hand: 5, vendor: { name: 'Store' },
+  qty_purchased: 5, qty_on_hand: 5, vendor_id: 'v1', vendor: { id: 'v1', name: 'Store' },
   allowed_actions: [act('mark_on_hand', 'Mark On Hand')],
   ...overrides,
 });
@@ -227,6 +229,16 @@ describe('Statuses board', () => {
     expect(withAccount.textContent).toBe(' · from Amazon · CBAmazon');
     // A purchase with no store account adds nothing after the buyer.
     expect(column('Outbound').querySelectorAll('[data-store-account]')).toHaveLength(1);
+  });
+
+  it('hides the account when the store has only one', () => {
+    const base = saleRecord();
+    setData({
+      inventory: [purchase({ vendor_id: 'bb', vendor: { id: 'bb', name: 'Best Buy' }, account: { id: 'b1', name: 'Main' } })],
+      sales: [saleRecord({ inventory: { ...base.inventory, vendor_id: 'bb', vendor: { id: 'bb', name: 'Best Buy' }, account: { id: 'b1', name: 'Main' } } })],
+    });
+    renderPage();
+    expect(document.querySelector('[data-store-account]')).toBeNull();
   });
 
   it('ignores an account on the sale itself: only the purchase account counts', () => {

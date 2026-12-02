@@ -156,7 +156,7 @@ function DayPanel({ dayKey, day, onClose }) {
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex min-w-0 text-xs font-semibold text-[var(--dp-text-primary)]"><ItemNameButton inventoryId={item.inventory_id} saleId={item.id} title={item.product}>{item.product}</ItemNameButton></div>
+                    <div className="flex min-w-0 text-xs font-semibold text-[var(--dp-text-primary)]"><ItemNameButton inventoryId={item.inventory_id} saleId={item.id} title={item.product} account={item.account} storeId={item.storeId}>{item.product}</ItemNameButton></div>
                     <div className="text-[10px] text-[var(--dp-text-label)]">
                       {[item.platform, item.units > 1 ? `${item.units} units` : null].filter(Boolean).join(' · ') || 'Direct'}
                     </div>
