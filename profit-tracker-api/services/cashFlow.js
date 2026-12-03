@@ -18,6 +18,7 @@
 // its own schedule.
 const { Decimal, decimal, isRealizedSale, countsAsPurchase, grossBatchCost, batchCost, keptQuantity, heldSaleQuantity, allocatedCost, saleEconomics, expectedPayout } = require('./decimalFinance');
 const { payoutStatus } = require('./payoutStatus');
+const { onTheWayStep } = require('./owed');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const { ACCOUNT_SELECT, ownAccount } = require('./storeAccounts');
 
@@ -139,28 +140,7 @@ function payoutAmountOf(sale) {
   return beforeRefunds.minus(short);
 }
 
-// A sale counts as owed once the buyer or cash-out provider has it and has
-// taken it in: scanned in, authenticated, handed over, or waiting for
-// payment. Before that it is still on the way: waiting to ship, outbound,
-// delivered but not scanned in yet, or at the authenticator. Each step's
-// label is what the Cash Flow page shows for an item on the way.
-const ON_THE_WAY_STEPS = {
-  AWAITING_SHIPMENT: 'Waiting to ship',
-  AWAITING_HANDOFF: 'Waiting for handoff',
-  OUTBOUND: 'Outbound',
-  DELIVERED_TO_PROVIDER: 'Not scanned in yet',
-  DELIVERED_TO_AUTHENTICATOR: 'At authenticator',
-  AUTHENTICATING: 'Authenticating',
-};
-const LEGACY_ON_THE_WAY_STEPS = { SOLD: 'Waiting to ship', SHIPPED_OUT: 'Outbound' };
-// The on-the-way label for a sale, or null when it counts as owed. A sale
-// already part-paid has been taken in.
-const onTheWayStep = (sale, status = payoutStatus(sale)) => {
-  if (status === 'partial') return null;
-  if (sale.workflow_status) return ON_THE_WAY_STEPS[sale.workflow_status] || null;
-  if (sale.delivered_at) return null;
-  return LEGACY_ON_THE_WAY_STEPS[String(sale.status || '').toUpperCase()] || null;
-};
+// onTheWayStep: services/owed.js (shared with the Dashboard's Owed to You).
 // Best guess at when a sale became owed, for the weekly history: the last
 // status change, else the delivery date, else the sale date.
 const owedSinceOf = (sale) => sale.workflow_status_changed_at || sale.delivered_at || sale.sale_date;

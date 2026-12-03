@@ -191,15 +191,19 @@ describe('label card spend on the Credit Card and Payment Methods pages', () => 
   });
 
   it('does not change Dashboard revenue or profit (the label is already subtracted from the sale)', async () => {
+    // Taken in and waiting for its payout, so it counts in Owed to You.
+    sale().workflow_status = 'WAITING_FOR_PAYMENT';
     const before = (await get('/api/analytics/dashboard?mode=All&date=All%20Time')).body.stats;
     sale().sale_shipping_payment_method_id = harness.ids.card;
     const after = (await get('/api/analytics/dashboard?mode=All&date=All%20Time')).body.stats;
-    // Owed to You is the payout still coming: a label paid by card no longer
-    // comes out of it, so only that card moves.
-    const { owedToYou: owedBefore, ...restBefore } = before;
-    const { owedToYou: owedAfter, ...restAfter } = after;
+    // Owed to You, Waiting for Payment and Late Payouts are the payout still coming: a label
+    // paid by card no longer comes out of it, so only those cards move.
+    const { owedToYou: owedBefore, waitingForPayment: waitingBefore, latePayouts: lateBefore, ...restBefore } = before;
+    const { owedToYou: owedAfter, waitingForPayment: waitingAfter, latePayouts: lateAfter, ...restAfter } = after;
     expect(restAfter).toEqual(restBefore);
     expect(owedAfter.value).toBeGreaterThan(owedBefore.value);
+    expect(waitingAfter.value).toBe(owedAfter.value);
+    expect(lateAfter.value).toBe(owedAfter.value);
   });
 
   it('clears the label card when that payment method is deleted (the label then counts as from the payout)', async () => {

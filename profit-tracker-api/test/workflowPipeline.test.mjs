@@ -65,8 +65,10 @@ describe('buildWorkflowPipelines', () => {
       sale({ workflow_status: 'WAITING_FOR_PAYMENT', unit_price: 200, commission_fee: 20, workflow_status_changed_at: '2026-11-22T12:00:00Z' }),
       // Waiting 3 days: not late.
       sale({ workflow_status: 'WAITING_FOR_PAYMENT', quantity: 2, unit_price: 50, workflow_status_changed_at: '2026-11-29T12:00:00Z' }),
-      // Not shipped yet: owed, not waiting for payment.
+      // Not shipped yet: on the way, not owed (as on Cash Flow).
       sale({ workflow_status: 'AWAITING_SHIPMENT', unit_price: 75, platform: ebay }),
+      // Scanned in by the provider: taken in, so owed.
+      sale({ workflow_status: 'SCANNED_IN', unit_price: 60 }),
       // Paid: none of these.
       sale({ workflow_status: 'PAID', paid_at: '2026-11-30T12:00:00Z' }),
     ], [
@@ -76,12 +78,12 @@ describe('buildWorkflowPipelines', () => {
     expect(all.totals).toEqual({
       waitingForPayment: { value: 280, units: 3 },
       latePayouts: { value: 180, units: 1 },
-      owedToYou: { value: 355, units: 4 },
+      owedToYou: { value: 340, units: 4 },
       inbound: { value: 300, units: 2 },
     });
     // A Cash-out view leaves out the marketplace sale. Inbound is stock on its
     // way to you, whatever it will be sold through.
-    expect(cashout.totals.owedToYou).toEqual({ value: 280, units: 3 });
+    expect(cashout.totals.owedToYou).toEqual({ value: 340, units: 4 });
     expect(cashout.totals.inbound).toEqual({ value: 300, units: 2 });
   });
 
