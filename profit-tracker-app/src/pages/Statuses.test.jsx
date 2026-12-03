@@ -1178,6 +1178,23 @@ describe('Statuses board', () => {
       expect(within(group('Outbound', TN)).getByText('2 entries · 3 units')).toBeTruthy();
     });
 
+    it('a sale of several items with no tracking yet is one card in Outbound', () => {
+      setData({
+        sales: [
+          saleRecord({ id: 'sale1', workflow_status: 'AWAITING_SHIPMENT', sale_group_id: 'g1', quantity: 1, inventory: { product_name: 'Echo Dot' }, allowed_actions: [] }),
+          saleRecord({ id: 'sale2', workflow_status: 'AWAITING_SHIPMENT', sale_group_id: 'g1', quantity: 1, inventory: { product_name: 'PS5 Pro' }, allowed_actions: [] }),
+          saleRecord({ id: 'sale3', workflow_status: 'AWAITING_SHIPMENT', sale_group_id: 'g2', quantity: 1, allowed_actions: [] }),
+        ],
+      });
+      renderPage();
+
+      expect(groups('Outbound')).toEqual(['sale-group:g1']);
+      expect(within(group('Outbound', 'sale-group:g1')).getByText('2 items sold to Market')).toBeTruthy();
+      expect(within(group('Outbound', 'sale-group:g1')).queryByText('sale-group:g1')).toBeNull();
+      // A sale group of one item stays a plain card.
+      expect(cardKeys('Outbound')).toEqual(['sale-sale3']);
+    });
+
     // Two records that merely both lack a number are not the same package.
     it('never groups records with no tracking number', () => {
       setData({
