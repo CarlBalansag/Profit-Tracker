@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.66',
+    date: '2026-12-02',
+    notes: "A sale of several items now shows as one card on Statuses, even before it has tracking. The Edit Transaction window saves a sale's tracking together with your other changes, the Dashboard's Owed to You now matches Cash Flow, and store account names next to items stay readable.",
+  },
+  {
     version: '1.65',
     date: '2026-12-02',
     notes: "Email automation now works with Amazon (turn it on in Settings > Email): new orders show on your To-Do ready to log, and shipped ones move to Inbound and ask for tracking. Also new: Cash Flow totals for any date range, the store account next to item names when a store has several accounts, a fuller Edit Transaction window, Dashboard settings you can actually use with new Waiting for Payment, Late Payouts, Owed to You and Inbound cards, a Status Pipeline that keeps sales on the move in every date range, faster Transactions with more columns and filters, and cancelling a purchase now asks whether you were charged.",
