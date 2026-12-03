@@ -174,6 +174,10 @@ const createInventory = z.object({
   tracking_number: optionalString,
   category: optionalString,
   tax_exempt: optionalBoolish,
+  // One per form fill: the same request sent again saves nothing new.
+  request_id: z.string().uuid('request_id must be a UUID').optional(),
+  // A sale is recorded with the purchase only when has_sale is true.
+  has_sale: z.boolean().optional(),
   sale_price: decimalAmount({ optional: true }),
   payout_date: optionalDateString,
   sale_tab: optionalString,
@@ -194,10 +198,11 @@ const createInventory = z.object({
 // card, date and order number.
 const createInventoryBatch = z.object({
   items: z.array(createInventory.omit({
-    sale_price: true, payout_date: true, sale_tab: true, cashout_platform_id: true,
+    request_id: true, has_sale: true, sale_price: true, payout_date: true, sale_tab: true, cashout_platform_id: true,
     marketplace_platform_id: true, buyer_id: true, commission_fee: true, sale_shipping: true,
     sale_shipping_payment_method_id: true, sale_tax_collected: true, sale_date: true, qty_sold: true,
   }).strip()).min(1, 'Add at least one item').max(25, 'One receipt can have at most 25 items'),
+  request_id: z.string().uuid('request_id must be a UUID').optional(),
 });
 
 // Update schemas must not be derived from create schemas with .partial().
@@ -309,6 +314,11 @@ const statusActionBody = z.object({
   amount: decimalAmount({ optional: true }),
   paid_reference: optionalString,
   reference: optionalString,
+  payout_account: optionalString,
+  // Cancel: did the store charge you? (services/cancelPurchase.js)
+  charged: z.boolean().optional(),
+  // Mark Return Received with fewer units than the sale holds: money given back.
+  refund_amount: decimalAmount({ optional: true }),
 });
 
 const createExpense = z.object({

@@ -1,7 +1,7 @@
 import { formatMoney, formatSignedDollars } from '../utils/money';
 import { batchCost, grossBatchCost, effectiveCashbackRate, inventoryCashback, saleEconomics, realizedSummary, isRealizedSale } from '../../../shared/finance.mjs';
 import React, { useState, useEffect, useRef } from 'react';
-import { X, DollarSign, Package, CreditCard, Tag, ChevronDown, ChevronUp, StickyNote, Undo2, MapPin, Paperclip, Hash, Truck } from 'lucide-react';
+import { X, DollarSign, Package, CreditCard, Tag, ChevronDown, ChevronUp, StickyNote, Undo2, MapPin, Paperclip, Hash, Truck, Plus, Trash2 } from 'lucide-react';
 import { useInvalidate, apiFetch} from '../hooks/useApi';
 import { requireSuccessfulResponse } from '../hooks/apiResponse';
 import { useModalKeyboard } from '../hooks/useModalKeyboard';
@@ -12,12 +12,18 @@ import { addDays, daysBetween } from '../utils/returnWindow';
 import { accountsForStore, accountLabel, validAccountId } from '../utils/storeAccounts';
 import TransactionNotesPanel from './TransactionNotesPanel';
 import RefundsPanel from './RefundsPanel';
-import { recordStatusLabel, anyStatusLabel, correctableSaleStatuses } from '../data/statusWorkflow';
+import { recordStatusLabel, anyStatusLabel, correctableSaleStatuses, workflowLabel } from '../data/statusWorkflow';
 import { purchaseEditStatus } from '../utils/purchaseSold';
 import { RECEIPT_ACCEPT, MAX_RECEIPT_BYTES, attachInventoryReceipt, readReceiptFile, validateReceiptFile } from '../hooks/receiptUpload';
 import { isExpiringReceiptLink, openReceiptInNewTab } from '../utils/receiptLink';
+import StatusActionDialog from './UI/StatusActionDialog';
+import { isActionStatus } from '../data/statusActions';
 
-const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
+// Returned and Cancelled open the refund form / Cancel instead of saving the
+// label (StatusActionDialog); a purchase can't be disputed.
+const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'CANCELLED'];
+// Keeps a status the record already has (an old Disputed purchase) in its list.
+const withCurrent = (list, current) => (current && !list.includes(current) ? [...list, current] : list);
 // Same list as Add Transaction.
 const CATEGORIES = ['Electronics', 'Apparel', 'Home', 'Grocery', 'Auto', 'Sports', 'Other'];
 const SALE_STATUSES = ['SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
@@ -71,9 +77,10 @@ function DollarInput({ value, onChange, placeholder = '0.00', accentClass = 'foc
 }
 
 // ─── Styled select ─────────────────────────────────────────────────────────────
-function Sel({ value, onChange, options = [], placeholder }) {
+function Sel({ value, onChange, options = [], placeholder, ariaLabel }) {
   return (
     <select
+      aria-label={ariaLabel}
       value={value ?? ''}
       onChange={e => onChange(e.target.value)}
       className="w-full bg-[var(--dp-card-bg)] border border-[color:var(--dp-border)] rounded-lg px-3 py-2 text-sm text-[var(--dp-text-primary)] focus:outline-none focus:border-[var(--dp-accent)] transition-colors appearance-none"
@@ -114,15 +121,33 @@ function toDateInput(val) {
 }
 
 // ─── Main Modal ────────────────────────────────────────────────────────────────
+// A sale's tracking for the save: its number and extra boxes, only when either
+// changed from what was loaded (an unchanged sale sends neither).
+function saleTrackingChange(sale) {
+  const number = String(sale.tracking_number || '').trim();
+  const boxes = (sale.extra_tracking_numbers || []).map((box) => String(box || '').trim()).filter(Boolean);
+  const unchanged = number === String(sale._savedTracking || '').trim()
+    && JSON.stringify(boxes) === JSON.stringify(sale._savedExtraTracking || []);
+  if (unchanged) return {};
+  return { tracking_number: number || null, extra_tracking_numbers: number ? boxes : [] };
+}
+
 export default function TransactionDetailModal({ row, onClose, onSaved, platforms = EMPTY_LIST, paymentMethods = EMPTY_LIST, buyers = EMPTY_LIST }) {
   const [form, setForm] = useState(null);
   const [loading, setLoading] = useState(true);
+  // The purchase as the API sent it (with allowed_actions), for the actions a
+  // status pick opens; reloadKey reads it again after one ran.
+  const [detail, setDetail] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [statusAction, setStatusAction] = useState(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const dismiss = () => { if (!savingRef.current) onClose(); };
   const modalRef = useModalKeyboard(true, dismiss);
   // track which sale card is expanded (index)
   const [expandedSale, setExpandedSale] = useState(0);
+  // Opened from a sale: that sale's card starts open (once, not on every reload).
+  const saleOpenedRef = useRef(false);
   // sale ids whose Notes panel is open
   const [openSaleNotes, setOpenSaleNotes] = useState(() => new Set());
   const toggleSaleNotes = (id) => setOpenSaleNotes(prev => {
@@ -191,6 +216,7 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
         const res = await apiFetch(`/api/inventory/${row.rawId}`, { credentials: 'include' });
         if (res.ok) {
           const d = await res.json();
+          setDetail(d);
           const defaultCashbackRate = effectiveCashbackRate({
             ...d,
             payment_method: d.payment_method ?? paymentMethods.find(method => String(method.id) === String(d.payment_method_id)),
@@ -255,6 +281,15 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
               sale_tax_collected: s.sale_tax_collected ?? 0,
               customer_tax_exempt: s.customer_tax_exempt ?? false,
               exemption_type:  s.exemption_type ?? '',
+              // Outbound tracking: saved through the sale's own route (see handleSave).
+              tracking_number: s.tracking_number ?? '',
+              extra_tracking_numbers: Array.isArray(s.extra_tracking_numbers) ? s.extra_tracking_numbers : [],
+              _savedTracking:  s.tracking_number ?? '',
+              _savedExtraTracking: Array.isArray(s.extra_tracking_numbers) ? s.extra_tracking_numbers : [],
+              // Payment, shown only: Mark Paid records it.
+              paid_at:         s.paid_at ?? null,
+              paid_amount:     s.paid_amount ?? null,
+              payout_account:  s.payout_account ?? '',
               refunded_amount: Number(s.refunded_amount) || 0,
               refunded_qty:    Number(s.refunded_qty) || 0,
               // Saved quantity: how many units the server lets a refund return.
@@ -263,6 +298,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
               _platformName: s.platform?.name || '',
             })),
           });
+          if (!saleOpenedRef.current && row.saleId) {
+            saleOpenedRef.current = true;
+            const index = (d.sales || []).findIndex(s => String(s.id) === String(row.saleId));
+            if (index >= 0) setExpandedSale(index);
+          }
         }
       } catch (err) {
         console.error(err);
@@ -271,13 +311,37 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
       }
     };
     fetchDetail();
-  }, [row.rawId, row.status, paymentMethods, platforms]);
+  }, [row.rawId, row.saleId, row.status, paymentMethods, platforms, reloadKey]);
+
+  // Cancelled/Returned/Disputed open the action that does the work.
+  const openStatusAction = (kind, record, status) => {
+    if (record) setStatusAction({ kind, record, status });
+  };
 
   const set = (key, val) => setForm(prev => ({ ...prev, [key]: val }));
 
   const setSale = (i, key, val) => setForm(prev => {
     const sales = [...prev._sales];
     sales[i] = { ...sales[i], [key]: val };
+    return { ...prev, _sales: sales };
+  });
+
+  // Extra boxes of a sale's shipment (beyond the main tracking number).
+  const setSaleBox = (i, box, value) => setForm(prev => {
+    const sales = [...prev._sales];
+    const boxes = [...sales[i].extra_tracking_numbers];
+    boxes[box] = value;
+    sales[i] = { ...sales[i], extra_tracking_numbers: boxes };
+    return { ...prev, _sales: sales };
+  });
+  const addSaleBox = (i) => setForm(prev => {
+    const sales = [...prev._sales];
+    sales[i] = { ...sales[i], extra_tracking_numbers: [...sales[i].extra_tracking_numbers, ''] };
+    return { ...prev, _sales: sales };
+  });
+  const removeSaleBox = (i, box) => setForm(prev => {
+    const sales = [...prev._sales];
+    sales[i] = { ...sales[i], extra_tracking_numbers: sales[i].extra_tracking_numbers.filter((_, j) => j !== box) };
     return { ...prev, _sales: sales };
   });
 
@@ -383,6 +447,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
           },
           sales: form._sales.map(s => ({
             id:                 s.id,
+            // Tracking only when it changed. The server applies the sale's
+            // tracking rules: a first number moves a sale awaiting shipment
+            // to Outbound (unless a step is picked here too), and the items
+            // of one sale share their boxes.
+            ...saleTrackingChange(s),
             unit_price:         Number(s.unit_price),
             quantity:           Number(s.quantity),
             commission_fee:     Number(s.commission_fee),
@@ -555,7 +624,12 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                   <Sel value={form.vendor_id} onChange={v => { applyCashbackDefault(form.payment_method_id, v); fillVendorReturnDays(v); }} options={vendors} placeholder="Select store…" />
                 </Field>
                 <Field label="Status">
-                  <Sel value={form.status} onChange={v => set('status', v)} options={STATUSES.map(s => ({ id: s, name: recordStatusLabel(s) }))} />
+                  <Sel
+                    ariaLabel="Status"
+                    value={form.status}
+                    onChange={v => (isActionStatus(v) ? openStatusAction('inventory', detail, v) : set('status', v))}
+                    options={withCurrent(STATUSES, form.status).map(s => ({ id: s, name: recordStatusLabel(s) }))}
+                  />
                 </Field>
                 {/* Only when this store has accounts saved in Data Setup; sits
                     under Store, with the empty cell beside it on wide screens. */}
@@ -759,10 +833,14 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                               <Field label="Sale Status">
                                 {/* The step Statuses shows; a sale from before steps existed edits its old status. */}
                                 <Sel
+                                  ariaLabel="Sale Status"
                                   value={sale.workflow_status || sale.status}
-                                  onChange={v => setSale(i, sale.workflow_status ? 'workflow_status' : 'status', v)}
+                                  onChange={v => (isActionStatus(v)
+                                    ? openStatusAction('sale', detail?.sales?.find(s => s.id === sale.id), v)
+                                    : setSale(i, sale.workflow_status ? 'workflow_status' : 'status', v))}
                                   options={(sale.workflow_status ? correctableSaleStatuses(sale.workflow_type) : SALE_STATUSES).map(s => ({ id: s, name: anyStatusLabel(s) }))}
                                 />
+                                {sale.workflow_type && <p className="text-[11px] text-gray-500 mt-1">{workflowLabel(sale.workflow_type)}</p>}
                               </Field>
                             </div>
 
@@ -787,6 +865,54 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                               </Field>
                             </div>
 
+                            {/* Outbound tracking, and any extra boxes in the same shipment */}
+                            <div>
+                              <Field label="Sale Tracking Number">
+                                <div className="relative">
+                                  <Truck className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
+                                  <Input
+                                    value={sale.tracking_number}
+                                    onChange={v => setSale(i, 'tracking_number', v)}
+                                    placeholder="Where you shipped it"
+                                    ariaLabel="Sale tracking number"
+                                    className="pl-8 focus:border-green-500/60"
+                                  />
+                                </div>
+                              </Field>
+                              {String(sale.tracking_number || '').trim() && (
+                                <div className="mt-2 space-y-2">
+                                  {sale.extra_tracking_numbers.map((box, b) => (
+                                    <div key={b} className="flex items-center gap-2">
+                                      <span className="shrink-0 text-xs text-gray-500 w-12">Box {b + 2}</span>
+                                      <Input
+                                        value={box}
+                                        onChange={v => setSaleBox(i, b, v)}
+                                        ariaLabel={`Box ${b + 2} tracking number`}
+                                        className="flex-1 min-w-0 focus:border-green-500/60"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => removeSaleBox(i, b)}
+                                        aria-label={`Remove box ${b + 2}`}
+                                        className="shrink-0 w-9 h-9 flex items-center justify-center rounded-lg text-gray-500 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                  {sale.extra_tracking_numbers.length < 20 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => addSaleBox(i)}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-[var(--dp-text-secondary)] border border-[color:var(--dp-border)] hover:bg-white/[0.03] transition-colors"
+                                    >
+                                      <Plus className="w-3.5 h-3.5" /> Add another box
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
                             {/* Row 3: Sale Date, Payout Date */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                               <Field label="Sale Date">
@@ -806,6 +932,16 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                                 />
                               </Field>
                             </div>
+
+                            {/* Payment received: recorded by Mark Paid, shown here */}
+                            {sale.paid_at && (
+                              <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs text-[var(--dp-text-secondary)]">
+                                <span className="font-semibold text-emerald-400">Paid</span>
+                                {' '}{new Date(sale.paid_at).toLocaleDateString()}
+                                {sale.paid_amount !== null && sale.paid_amount !== undefined && sale.paid_amount !== '' && <> · ${formatMoney(Number(sale.paid_amount))}</>}
+                                {sale.payout_account && <> · into {sale.payout_account}</>}
+                              </div>
+                            )}
 
                             {/* Row 4: Tax Collected + Taxable toggle */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
@@ -1094,6 +1230,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
         </div>
 
       </div>
+      <StatusActionDialog
+        request={statusAction}
+        onClose={() => setStatusAction(null)}
+        onDone={() => { setStatusAction(null); setReloadKey(k => k + 1); onSaved?.(); }}
+      />
     </div>
   );
 }

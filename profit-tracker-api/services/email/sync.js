@@ -14,8 +14,10 @@ const { openImap, friendlyError } = require('./imap');
 const { parseSource, extractEmail, parserVersion, GENERIC_VERSION } = require('./extract');
 const { MERCHANTS } = require('./extract/merchants');
 const { groupMessages, recompute } = require('./orders');
+const { assignStoreAccounts } = require('./storeAccount');
 const { matchOrders } = require('./match');
-const { getSettings } = require('./settings');
+const { relinkLogged } = require('./linkLogged');
+const { getSettings, storesOff } = require('./settings');
 const { applyRules, customMerchant } = require('./rules');
 const { applyOrderUpdates, repairCashoutDeliveries, applyCashoutReceipts, applyCashoutChecks, namePlaceholderPurchases } = require('./automations');
 const { sortOrders } = require('./sorting');
@@ -25,7 +27,6 @@ const { checkSender, UNVERIFIED_MESSAGE } = require('./senderCheck');
 
 const PRIVATE_ROW = (merchant) => ({ subject: null, status: 'ignored', kind: 'other', parser_version: parserVersion(merchant), extracted_at: new Date() });
 
-const DOMAINS = SENDERS.flatMap((s) => s.domains);
 const BATCH = 50;
 const MAX_PER_RUN = 500; // per account per run; the rest waits for the next run
 const LEASE_MS = 10 * 60 * 1000;
@@ -114,8 +115,14 @@ async function syncAccount(accountId, deps = {}) {
 
     // The user's own trusted senders (subscriptions, tools) join the search.
     const customRules = await prisma.emailMerchantRule.findMany({ where: { user_id: account.user_id, domain: { not: null } }, select: { merchant: true, domain: true } });
-    const domains = [...DOMAINS, ...customRules.map((r) => r.domain)];
-    const merchantOf = (address) => merchantFor(address) || customMerchant(address, customRules);
+    // Stores the user turned off are neither searched nor read. Mail already
+    // saved stays as it is.
+    const off = new Set(storesOff(await getSettings(prisma, account.user_id)));
+    const domains = [...SENDERS.filter((s) => !off.has(s.key)).flatMap((s) => s.domains), ...customRules.map((r) => r.domain)];
+    const merchantOf = (address) => {
+      const built = merchantFor(address);
+      return built ? (off.has(built) ? null : built) : customMerchant(address, customRules);
+    };
 
     let listed = [];
     if (account.include_spam) {
@@ -135,14 +142,17 @@ async function syncAccount(accountId, deps = {}) {
       const renumbered = cursor?.uid_validity && box.uidValidity && cursor.uid_validity !== box.uidValidity;
       let lastUid = cursor && !renumbered ? cursor.last_uid : 0;
 
-      let uids = await client.searchUids({ domains, since: account.sync_since, afterUid: lastUid });
+      // An empty list would mean "all mail" to the mail server, so with every
+      // store off nothing is searched.
+      const search = (args) => (domains.length ? client.searchUids(args) : Promise.resolve([]));
+      let uids = await search({ domains, since: account.sync_since, afterUid: lastUid });
       // Senders added since this folder was last read (a new built-in store)
       // are searched over the whole window once. Emails already saved are
       // skipped by their dedupe key.
       const known = lastUid > 0 && cursor?.domains?.length ? cursor.domains : null;
       const added = lastUid > 0 ? domains.filter((d) => !known || !known.includes(d)) : [];
       if (added.length) {
-        const earlier = (await client.searchUids({ domains: added, since: account.sync_since })).filter((u) => u <= lastUid);
+        const earlier = (await search({ domains: added, since: account.sync_since })).filter((u) => u <= lastUid);
         uids = [...new Set([...earlier, ...uids])].sort((a, b) => a - b);
       }
       const take = uids.slice(0, remaining);
@@ -219,6 +229,7 @@ async function syncAccount(accountId, deps = {}) {
 
 const READ_BATCH = 20;
 const READ_PER_RUN = 200;
+const UNFETCHABLE_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Reads order details out of emails found earlier (status "new") or read by
 // an older version of a store's reader. Each body is fetched, read in memory
@@ -228,14 +239,20 @@ async function extractPending(prisma, client, account, { started, budgetMs, onRe
   // version of the shared reader or of their store's template. (Asking for the
   // newest 2,000 of all emails left older ones in a big inbox unread forever.)
   const read = { in: ['extracted', 'ignored'] };
+  // A read email that couldn't be fetched again waits a week before the next try.
+  const retry = { OR: [{ fetch_failed_at: null }, { fetch_failed_at: { lt: new Date(Date.now() - UNFETCHABLE_RETRY_MS) } }] };
+  const off = storesOff(await getSettings(prisma, account.user_id)); // stores that are off are not read
   const candidates = await prisma.emailMessage.findMany({
     where: {
       account_id: account.id,
+      part_of: null, // extra orders of one email are written with it, never fetched themselves
+      // NOT IN never matches NULL, so mail with no merchant is kept explicitly.
+      ...(off.length ? { AND: [{ OR: [{ merchant: null }, { merchant: { notIn: off } }] }] } : {}),
       OR: [
         { status: 'new' },
-        { status: read, parser_version: null },
-        { status: read, parser_version: { lt: GENERIC_VERSION * 1000 } },
-        ...Object.keys(MERCHANTS).map((merchant) => ({ status: read, merchant, parser_version: { lt: parserVersion(merchant) } })),
+        { status: read, parser_version: null, ...retry },
+        { status: read, parser_version: { lt: GENERIC_VERSION * 1000 }, ...retry },
+        ...Object.keys(MERCHANTS).map((merchant) => ({ status: read, merchant, parser_version: { lt: parserVersion(merchant) }, ...retry })),
       ],
     },
     select: { id: true, folder: true, uid: true, uid_validity: true, message_id: true, merchant: true, status: true, parser_version: true, subject: true, order_id: true, order_number: true, tracking_numbers: true, from_address: true },
@@ -261,11 +278,65 @@ function leavesOrder(m, details) {
   return (m.order_number || null) !== (details.order_number || null) || !same(m.tracking_numbers, details.tracking_numbers);
 }
 
+// An email holding several orders is saved as the first order (the row
+// itself) plus one sibling row per extra order, keyed "<dedupe_key>#p<i>" and
+// pointing back with part_of. A sibling keeps its order while its order number
+// stays the same; siblings whose block is gone are deleted. Returns the order
+// ids that need working out again.
+async function writeParts(prisma, message, parts) {
+  const affected = [];
+  const keep = [];
+  const fields = ['account_id', 'folder', 'uid', 'uid_validity', 'message_id', 'from_address', 'from_name', 'subject', 'sent_at', 'merchant', 'kind', 'parser_version', 'currency', 'recipient'];
+  for (let i = 1; i < parts.length; i += 1) {
+    const part = parts[i];
+    const dedupe_key = `${message.dedupe_key}#p${i}`;
+    keep.push(dedupe_key);
+    const data = {
+      ...Object.fromEntries(fields.map((f) => [f, message[f]])),
+      part_of: message.id, status: 'extracted', extracted_at: new Date(), extract_error: null,
+      order_number: part.order_number || null,
+      items: part.items?.length ? part.items : null,
+      ship_name: part.ship_name || null,
+      ship_to: part.ship_to || null,
+      arriving: part.arriving || null,
+      total: part.total ?? null,
+    };
+    const existing = await prisma.emailMessage.findUnique({ where: { user_id_dedupe_key: { user_id: message.user_id, dedupe_key } }, select: { id: true, order_id: true, order_number: true } });
+    if (existing) {
+      const leaves = existing.order_id && (existing.order_number || null) !== data.order_number;
+      await prisma.emailMessage.update({ where: { id: existing.id }, data: { ...data, ...(leaves ? { order_id: null } : {}) } });
+      if (existing.order_id) affected.push(existing.order_id);
+    } else {
+      await prisma.emailMessage.create({ data: { ...data, user_id: message.user_id, dedupe_key } });
+    }
+  }
+  const gone = await prisma.emailMessage.findMany({
+    where: { part_of: message.id, dedupe_key: { notIn: keep } },
+    select: { id: true, order_id: true },
+  });
+  if (gone.length) {
+    await prisma.emailMessage.deleteMany({ where: { id: { in: gone.map((g) => g.id) } } });
+    for (const g of gone) if (g.order_id) affected.push(g.order_id);
+  }
+  return affected;
+}
+
+// A parent that is no longer read as an order email (private, failed, not
+// verified) takes its extra-order rows with it. Their orders are worked out
+// again through `stale`.
+async function dropParts(prisma, parentId, stale) {
+  const gone = await prisma.emailMessage.findMany({ where: { part_of: parentId }, select: { id: true, order_id: true } });
+  if (!gone.length) return;
+  await prisma.emailMessage.deleteMany({ where: { id: { in: gone.map((g) => g.id) } } });
+  for (const g of gone) if (g.order_id && stale) stale.add(g.order_id);
+}
+
 async function readDue(prisma, client, account, candidates, stale, { started, budgetMs, onRead }) {
   // Saved before this check existed: drop the subject without reading the email.
   const hidden = candidates.filter((m) => m.subject && looksPrivate(m.subject));
   for (const m of hidden) {
     await prisma.emailMessage.update({ where: { id: m.id }, data: { ...PRIVATE_ROW(m.merchant), order_id: null } });
+    await dropParts(prisma, m.id, stale);
     if (m.order_id) stale.add(m.order_id);
   }
   for (const m of hidden) { m.status = 'ignored'; m.parser_version = parserVersion(m.merchant); }
@@ -277,14 +348,16 @@ async function readDue(prisma, client, account, candidates, stale, { started, bu
   for (const [folder, messages] of byFolder) {
     if (Date.now() - started > budgetMs) return { read, more: true };
     let box;
-    try { box = await client.openReadOnly(folder); } catch { box = null; }
+    // A folder that can't be opened this run is skipped: its emails are left
+    // as they are and tried again next run.
+    try { box = await client.openReadOnly(folder); } catch { continue; }
     // Where the folder was renumbered, look each email up again by Message-ID.
     const located = [];
     for (const m of messages) {
-      if (box && m.uid_validity && m.uid_validity === box.uidValidity) { located.push({ m, uid: m.uid }); continue; }
-      const uid = box ? await client.findUidByMessageId(m.message_id) : null;
+      if (m.uid_validity && m.uid_validity === box.uidValidity) { located.push({ m, uid: m.uid }); continue; }
+      const uid = await client.findUidByMessageId(m.message_id);
       if (uid) located.push({ m, uid });
-      else await markFailed(prisma, m.id, 'This email is no longer in the mailbox.');
+      else await markUnfetchable(prisma, m, stale);
     }
     for (let i = 0; i < located.length; i += READ_BATCH) {
       if (Date.now() - started > budgetMs) return { read, more: true };
@@ -292,7 +365,7 @@ async function readDue(prisma, client, account, candidates, stale, { started, bu
       const sources = new Map((await client.fetchSources(batch.map((b) => b.uid))).map((s) => [s.uid, s.source]));
       for (const { m, uid } of batch) {
         const source = sources.get(uid);
-        if (!source) { await markFailed(prisma, m.id, 'This email is no longer in the mailbox.'); continue; }
+        if (!source) { await markUnfetchable(prisma, m, stale); continue; }
         try {
           const parsed = await parseSource(source);
           // A From address can be faked: only email the mail provider confirmed
@@ -301,9 +374,10 @@ async function readDue(prisma, client, account, candidates, stale, { started, bu
           if (!sender.ok) {
             await prisma.emailMessage.update({
               where: { id: m.id },
-              data: { status: 'ignored', kind: 'other', parser_version: parserVersion(m.merchant), uid, uid_validity: box.uidValidity, extracted_at: new Date(), extract_error: UNVERIFIED_MESSAGE, order_id: null },
+              data: { status: 'ignored', kind: 'other', parser_version: parserVersion(m.merchant), uid, uid_validity: box.uidValidity, extracted_at: new Date(), extract_error: UNVERIFIED_MESSAGE, fetch_failed_at: null, order_id: null },
             });
             if (m.order_id) stale.add(m.order_id);
+            await dropParts(prisma, m.id, stale);
             console.error(`[email] sender not verified for message ${m.id}: ${sender.reason}`);
             read += 1;
             continue;
@@ -318,16 +392,24 @@ async function readDue(prisma, client, account, candidates, stale, { started, bu
             details.attachment_name = String(pdf.filename || 'invoice.pdf').slice(0, 200);
           }
           const leaves = m.order_id && leavesOrder(m, details);
-          await prisma.emailMessage.update({
-            where: { id: m.id },
-            data: { ...details, uid, uid_validity: box.uidValidity, extracted_at: new Date(), extract_error: null, ...(leaves ? { order_id: null } : {}) },
+          // `parts` is not a column: the extra orders are written as sibling rows.
+          const { parts, ...saved } = details;
+          // One transaction: a crash never leaves the parent at the new reader
+          // version with extra-order rows from the old read.
+          const affected = await prisma.$transaction(async (tx) => {
+            const row = await tx.emailMessage.update({
+              where: { id: m.id },
+              data: { ...saved, uid, uid_validity: box.uidValidity, extracted_at: new Date(), extract_error: null, fetch_failed_at: null, ...(leaves ? { order_id: null } : {}) },
+            });
+            return writeParts(tx, row, parts || []);
           });
           if (m.order_id) stale.add(m.order_id);
+          for (const id of affected) stale.add(id);
           if (onRead) await onRead({ message: m, parsed, details });
           read += 1;
         } catch (err) {
           console.error(`[email] could not read message ${m.id}: ${err?.code || 'parse'}`);
-          await markFailed(prisma, m.id, 'This email could not be read.');
+          await markFailed(prisma, m.id, 'This email could not be read.', stale);
         }
       }
     }
@@ -345,6 +427,10 @@ async function organize(prisma, userId) {
       where: { user_id: userId, match_state: { in: ['unmatched', 'review'] }, last_seen: { gte: new Date(Date.now() - 60 * 86400000) }, id: { notIn: changed } },
       select: { id: true }, orderBy: { last_seen: 'desc' }, take: 100,
     });
+    // Which store account each order came from; a failure here never stops matching.
+    await assignStoreAccounts(prisma, userId, [...changed, ...open.map((o) => o.id)]).catch((err) => console.error('[email] store account assignment skipped:', err?.code || err?.message));
+    // Purchases the user logged whose order is still unlinked or set aside.
+    await relinkLogged(prisma, userId).catch((err) => console.error('[email] relinking logged purchases skipped:', err?.code || err?.message));
     const settings = await getSettings(prisma, userId);
     const matched = await matchOrders(prisma, userId, [...changed, ...open.map((o) => o.id)], { autoLink: settings.linkMatches });
     // Nothing that adds money records runs on its own: new purchases,
@@ -364,9 +450,21 @@ async function organize(prisma, userId) {
   }
 }
 
-const markFailed = (prisma, id, message) => prisma.emailMessage.update({
-  where: { id }, data: { status: 'failed', extract_error: message, extracted_at: new Date() },
-});
+async function markFailed(prisma, id, message, stale) {
+  await prisma.emailMessage.update({ where: { id }, data: { status: 'failed', extract_error: message, extracted_at: new Date() } });
+  await dropParts(prisma, id, stale);
+}
+
+// An email that can't be fetched. One read before (by an older reader) keeps
+// that read, its extra-order rows and its order link; only the failed try is
+// noted, so it waits a week before the next. One never read is marked failed.
+async function markUnfetchable(prisma, m, stale) {
+  if (m.status === 'extracted' || m.status === 'ignored') {
+    await prisma.emailMessage.update({ where: { id: m.id }, data: { fetch_failed_at: new Date() } });
+    return;
+  }
+  await markFailed(prisma, m.id, 'This email is no longer in the mailbox.', stale);
+}
 
 // Keeps syncing one account until it is caught up (a new connection, or Sync
 // now on a big inbox), instead of leaving the rest for the cron's next runs.
@@ -453,4 +551,4 @@ function verifySyncSecret(authHeader) {
   return { ok: true };
 }
 
-module.exports = { startScheduledEmailSync, openAccount, organize, extractPending, syncAccount, catchUp, catchingUp, runScheduledEmailSync, testConnection, verifySyncSecret, dedupeKey, foldersToRead, MAX_PER_RUN };
+module.exports = { writeParts, startScheduledEmailSync, openAccount, organize, extractPending, syncAccount, catchUp, catchingUp, runScheduledEmailSync, testConnection, verifySyncSecret, dedupeKey, foldersToRead, MAX_PER_RUN };

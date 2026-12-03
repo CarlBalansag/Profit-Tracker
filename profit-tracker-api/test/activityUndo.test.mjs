@@ -268,7 +268,7 @@ describe('activity log: edits and adds (part 2)', () => {
   });
 
   it('undoes an added purchase together with the sale recorded with it', async () => {
-    const res = await request('POST', '/api/inventory', { product_name: 'Drill Kit', unit_purchase_cost: 99, qty_purchased: 2, sale_price: 150, qty_sold: 1 });
+    const res = await request('POST', '/api/inventory', { product_name: 'Drill Kit', unit_purchase_cost: 99, qty_purchased: 2, has_sale: true, sale_price: 150, qty_sold: 1 });
     expect(res.status).toBe(200);
     const [entry] = await entries();
     expect(entry).toMatchObject({ record_type: 'purchase', record_id: res.body.id });

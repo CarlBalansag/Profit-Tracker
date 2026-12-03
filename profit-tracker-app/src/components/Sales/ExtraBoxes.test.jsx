@@ -48,3 +48,22 @@ describe('More boxes on a sale', () => {
     expect(container).toBeEmptyDOMElement();
   });
 });
+
+describe('checking a box on its own', () => {
+  it('offers a check per box only when the page gives one, and passes the box number', () => {
+    const onCheckBox = vi.fn();
+    const { unmount } = render(<ExtraBoxes sale={sale({ extra_tracking_numbers: ['1Z2'] })} />);
+    expect(screen.queryByRole('button', { name: 'Check status of box 2' })).toBeNull();
+    unmount();
+    render(<ExtraBoxes sale={sale({ extra_tracking_numbers: ['1Z2', '1Z3'] })} onCheckBox={onCheckBox} checkingBox="1Z3" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Check status of box 2' }));
+    expect(onCheckBox).toHaveBeenCalledWith('1Z2');
+    // The box being checked can't be pressed again meanwhile.
+    expect(screen.getByRole('button', { name: 'Check status of box 3' })).toBeDisabled();
+  });
+
+  it('says why a box could not be checked instead of Not checked yet', () => {
+    render(<ExtraBoxes sale={sale({ extra_tracking_numbers: ['TBA1'], extra_tracking_info: { TBA1: { trackable: false, reason: 'not_configured' } } })} />);
+    expect(screen.getByText('· Carrier API not set up')).toBeInTheDocument();
+  });
+});

@@ -87,7 +87,7 @@ describe('currency migration Task 5: sales flow decimal validation', () => {
       vendor_id: harness.ids.vendor,
       qty_purchased: 1,
       unit_purchase_cost: '10.00',
-      sale_price: '25.00',
+      has_sale: true, sale_price: '25.00',
       sale_shipping: '3.999', // over-precision -- previously passed straight through unchecked
       qty_sold: 1,
     });
@@ -100,7 +100,7 @@ describe('currency migration Task 5: sales flow decimal validation', () => {
       vendor_id: harness.ids.vendor,
       qty_purchased: 1,
       unit_purchase_cost: '10.00',
-      sale_price: '25.00',
+      has_sale: true, sale_price: '25.00',
       commission_fee: '2.50',
       sale_shipping: '4.00',
       sale_tax_collected: '1.75',

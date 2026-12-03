@@ -1,15 +1,18 @@
 import React, { useState } from 'react';
-import { Package, Pencil, Plus, X, Check } from 'lucide-react';
+import { Package, Pencil, Plus, X, Check, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiFetch, useInvalidate } from '../../hooks/useApi';
 import { detectCarrier, carrierTrackingUrl } from '../../utils/carrier';
 import { inputCls } from '../../utils/formHelpers';
+import { trackingResultText } from '../../utils/trackingStatus';
 
 // A sale shipped in more than one box: the boxes beyond its first tracking
 // number, each with what its last carrier check said, and a way to add,
 // change or remove them. The sale counts as delivered once every box is.
 // Saving on one item of a sale changes the boxes on every item of it.
-export default function ExtraBoxes({ sale }) {
+// With onCheckBox (the Shipping page) each box gets its own Check Status;
+// checkingBox is the number being checked right now.
+export default function ExtraBoxes({ sale, onCheckBox, checkingBox = null, checkDisabled = false }) {
   const extras = sale.extra_tracking_numbers || [];
   const info = sale.extra_tracking_info || {};
   const [editing, setEditing] = useState(false);
@@ -120,6 +123,7 @@ export default function ExtraBoxes({ sale }) {
           const chip = detectCarrier(n);
           const url = carrierTrackingUrl(info[n]?.carrier || chip?.label, n);
           const status = info[n]?.trackable ? info[n].status : null;
+          const checking = checkingBox === n;
           return (
             <li key={n} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
               <span className="text-gray-500">Box {i + 2}</span>
@@ -128,7 +132,19 @@ export default function ExtraBoxes({ sale }) {
               ) : (
                 <span className="text-gray-300 tabular-nums break-all">{n}</span>
               )}
-              <span className={status === 'Delivered' ? 'pt-gain' : 'text-gray-500'}>· {status || 'Not checked yet'}</span>
+              <span className={status === 'Delivered' ? 'pt-gain' : 'text-gray-500'}>· {trackingResultText(info[n])}</span>
+              {onCheckBox && (
+                <button
+                  type="button"
+                  aria-label={`Check status of box ${i + 2}`}
+                  title={checkDisabled ? 'Tracking check limit reached — try again later' : `Check status of box ${i + 2}`}
+                  disabled={checking || checkDisabled}
+                  onClick={() => onCheckBox(n)}
+                  className="p-1 rounded text-gray-500 hover:text-white hover:bg-white/10 disabled:opacity-50 shrink-0"
+                >
+                  <RefreshCw className={`w-3 h-3 ${checking ? 'animate-spin' : ''}`} aria-hidden="true" />
+                </button>
+              )}
             </li>
           );
         })}

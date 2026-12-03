@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -147,12 +147,15 @@ describe('listing, editing and deleting', () => {
     expect(harness.db.reminder[0].title).toBe('Call Amex about the credit');
   });
 
-  it('republishes the phone calendar feed after each change', async () => {
+  it('republishes the phone calendar feed after changes, in the background', async () => {
+    const uploads = () => harness.calls.filter((c) => c.model === 'cloudinary' && c.op === 'upload');
     const made = await create({});
     await request('PATCH', `/api/reminders/${made.body.id}`, { title: 'x' });
     await request('POST', `/api/reminders/${made.body.id}/complete`, { today: TODAY });
     await request('DELETE', `/api/reminders/${made.body.id}`);
-    expect(harness.calls.filter((c) => c.model === 'cloudinary' && c.op === 'upload')).toHaveLength(4);
+    // The saves answered without waiting on it; changes close together share one publish.
+    expect(uploads()).toHaveLength(0);
+    await vi.waitFor(() => expect(uploads()).toHaveLength(1), { timeout: 4000, interval: 100 });
   });
 });
 

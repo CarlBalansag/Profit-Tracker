@@ -222,7 +222,11 @@ describe('splitToCents', () => {
 });
 
 describe('Owed to you', () => {
-  const owedItem = async (id) => (await get('/api/analytics/cashflow')).owed.flatMap((g) => g.items).find((i) => i.product === id);
+  // An unpaid item is listed under Owed to you once taken in, else On the way.
+  const owedItem = async (id) => {
+    const body = await get('/api/analytics/cashflow');
+    return [...body.owed, ...body.onTheWay].flatMap((g) => g.items).find((i) => i.product === id);
+  };
 
   it('names the store account each owed item was bought on, and nothing else about it', async () => {
     const id = buy({ account: BUSINESS });

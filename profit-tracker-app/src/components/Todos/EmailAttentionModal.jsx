@@ -14,11 +14,13 @@ import { money } from './todoMeta';
 const SAID = {
   cancelled: 'The store emailed that this order was cancelled.',
   refund: 'The store emailed that this order was refunded or returned.',
+  delivered_away: 'The store emailed that this order was delivered to another state, and no cash-out sale is logged for it.',
   deposit_check: 'A check is waiting for you. It can only be printed once, so print it when you are ready to deposit it, then mark this done.',
 };
 const STEP = {
   cancelled: 'It is not marked cancelled in your records yet.',
   refund: 'Open your purchase and record the refund so your totals stay right.',
+  delivered_away: 'If it went to a cash-out, open the purchase and log the sale. If it’s yours, mark it received. Or mark this done.',
 };
 const NO_RECORD = 'It is not linked to a purchase in your records, so there is nothing to change. Mark it done when you have seen it.';
 
@@ -43,8 +45,8 @@ function Purchase({ record, onOpen }) {
     },
   });
   const busy = pendingAction !== null;
-  const cancel = async () => {
-    await runAction('cancel', {}, { ...record.cancel, label: 'Cancel purchase' });
+  const cancel = async (charged) => {
+    await runAction('cancel', { charged }, { ...record.cancel, label: 'Cancel purchase' });
     setAsking(false);
   };
   return (
@@ -57,9 +59,10 @@ function Purchase({ record, onOpen }) {
       </div>
       {asking ? (
         <div ref={askRef} role="group" aria-label={`Cancel ${record.name}?`} className="space-y-3 rounded-xl bg-[var(--dp-warning-bg)] px-3.5 py-3">
-          <p className="text-sm text-[var(--dp-warning-text)]">{consequenceFor('cancel', 'inventory', record)}</p>
+          <p className="whitespace-pre-line text-sm text-[var(--dp-warning-text)]">{consequenceFor('cancel', 'inventory', record)}</p>
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy} onClick={cancel} className="page-btn page-btn-primary">{busy ? 'Cancelling…' : 'Yes, cancel it'}</button>
+            <button type="button" disabled={busy} onClick={() => cancel(false)} className="page-btn page-btn-primary">{busy ? 'Cancelling…' : "I wasn't charged"}</button>
+            <button type="button" disabled={busy} onClick={() => cancel(true)} className="page-btn page-btn-secondary">I was charged — record the refund</button>
             <button type="button" disabled={busy} onClick={() => setAsking(false)} className="page-btn page-btn-secondary">Go back</button>
           </div>
         </div>

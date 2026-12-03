@@ -13,7 +13,7 @@ function foldSummary(row) {
     const noun = SALE_TYPES.has(row.type) ? 'sales' : 'items';
     return `${row.items.length} ${noun} · ${row.items[0].detail}`;
   }
-  return row.items.map((entry) => entry.detail.split(' · ')[0]).join(', ');
+  return row.items.map((entry) => entry.ref || entry.headline || entry.detail.split(' · ')[0]).join(', ');
 }
 
 // Several items as one row that opens to show each. Later on the row hides

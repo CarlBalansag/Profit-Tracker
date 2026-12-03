@@ -30,7 +30,7 @@ describe('immediate sale buyer_id (POST /api/inventory with sale_price)', () => 
   it('attaches an owned buyer to the created sale', async () => {
     const created = await post({
       product_name: 'Immediate sale item', unit_purchase_cost: 10, qty_purchased: 1,
-      sale_price: 25, qty_sold: 1, marketplace_platform_id: harness.ids.platform, sale_tab: 'marketplace',
+      has_sale: true, sale_price: 25, qty_sold: 1, marketplace_platform_id: harness.ids.platform, sale_tab: 'marketplace',
       buyer_id: buyerId,
     });
     expect(created.status).toBe(200);
@@ -41,7 +41,7 @@ describe('immediate sale buyer_id (POST /api/inventory with sale_price)', () => 
   it('still creates the sale with no buyer at all', async () => {
     const created = await post({
       product_name: 'No buyer', unit_purchase_cost: 10, qty_purchased: 1,
-      sale_price: 25, qty_sold: 1, marketplace_platform_id: harness.ids.platform, sale_tab: 'marketplace',
+      has_sale: true, sale_price: 25, qty_sold: 1, marketplace_platform_id: harness.ids.platform, sale_tab: 'marketplace',
     });
     expect(created.status).toBe(200);
     const sale = harness.db.sales.find(s => s.inventory_id === created.body.id);
@@ -54,7 +54,7 @@ describe('immediate sale buyer_id (POST /api/inventory with sale_price)', () => 
     const beforeSales = structuredClone(harness.db.sales);
     const created = await post({
       product_name: 'Should not be created', unit_purchase_cost: 10, qty_purchased: 1,
-      sale_price: 25, qty_sold: 1, marketplace_platform_id: harness.ids.platform, sale_tab: 'marketplace',
+      has_sale: true, sale_price: 25, qty_sold: 1, marketplace_platform_id: harness.ids.platform, sale_tab: 'marketplace',
       buyer_id: buyerId,
     });
     expect(created.status).toBe(404);

@@ -65,12 +65,15 @@ export const repeatText = (repeat) => REPEAT_TEXT[repeat] || null;
 // never fold.
 const FOLD_AT = 3;
 const ALIKE_AT = 2;
-const alikeId = (entry) => `${entry.type}|${entry.title}|${entry.detail}`;
+const alikeId = (entry) => `${entry.type}|${entry.title}|${entry.headline || ''}|${entry.detail}`;
+// Some kinds fold by more than their type (fold_key): New Amazon Purchase
+// apart from another store's orders.
+const foldKey = (entry) => entry.fold_key || entry.type;
 export function foldByType(items) {
   const byType = {};
   const byAlike = {};
   for (const entry of items) {
-    byType[entry.type] = (byType[entry.type] || 0) + 1;
+    byType[foldKey(entry)] = (byType[foldKey(entry)] || 0) + 1;
     byAlike[alikeId(entry)] = (byAlike[alikeId(entry)] || 0) + 1;
   }
   const rows = [];
@@ -78,7 +81,7 @@ export function foldByType(items) {
   for (const entry of items) {
     let id = null;
     if (entry.type !== 'reminder') {
-      if (byType[entry.type] >= FOLD_AT) id = `type:${entry.type}`;
+      if (byType[foldKey(entry)] >= FOLD_AT) id = `type:${foldKey(entry)}`;
       else if (byAlike[alikeId(entry)] >= ALIKE_AT) id = `alike:${alikeId(entry)}`;
     }
     if (!id) { rows.push(entry); continue; }
@@ -95,6 +98,7 @@ const FOLD_TITLES = {
   aging_stock: 'Not listed for 30+ days',
   email_cancelled: 'Orders the store cancelled',
   email_refund: 'Orders refunded or returned',
+  email_delivered_away: 'Delivered out of state, no sale logged',
 };
 
 // A folded row's title: the items' shared title ("Ship it"), a set name for

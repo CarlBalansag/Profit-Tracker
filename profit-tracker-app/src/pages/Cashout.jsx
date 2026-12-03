@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
@@ -23,7 +23,7 @@ import {
   Truck,
   BellRing,
 } from 'lucide-react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { toastWithUndo } from '../utils/undoToast';
 import {
@@ -43,6 +43,10 @@ import { batchCost, effectiveCashbackRate } from '../../../shared/finance.mjs';
 import { displayLabel, statusVisual } from '../data/statusWorkflow';
 import { useMatchMedia } from '../hooks/useMatchMedia';
 import { useModalKeyboard } from '../hooks/useModalKeyboard';
+import { useAmazonOrderRule, isAmazonStore } from '../hooks/useAmazonOrderRule';
+import { localToday } from '../utils/returnWindow';
+import AutoFilledMark from '../components/AutoFilledMark';
+import EmailDealSearch from '../components/Cashout/EmailDealSearch';
 import { offerPendingCommit, offerTrackingSend } from '../utils/pendingCashoutCommit';
 import {
   bestCardForDeal,
@@ -69,6 +73,7 @@ import LoadError from '../components/UI/LoadError';
 import NewDeals from '../components/Cashout/NewDeals';
 import GroupRow, { StorePill } from '../components/Cashout/GroupRow';
 import CardPicker from '../components/Cashout/CardPicker';
+import { newRequestId } from '../utils/requestId';
 
 // API keys are managed only in Data Setup.
 const DATA_SETUP_STATE = { tab: 'datasetup', view: 'Cashouts' };
@@ -1843,7 +1848,66 @@ function ItemFacts({ item }) {
   return <p className="mt-1.5 text-[11px] text-[var(--dp-text-secondary)]">{facts.join(' · ')}</p>;
 }
 
-function LogPurchaseModal({ product, onClose }) {
+// Opened from the To-Do for an Amazon order going to a cash-out (emailOrder: the
+// order's prefill). Amazon doesn't name the item, so it starts with a product
+// name box that searches this cash-out's deals; picking one opens the regular
+// form with what the email knew already filled in.
+export function LogPurchaseModal({ product, emailOrder, onClose }) {
+  const [picked, setPicked] = useState(null);
+  if (product) return <LogPurchaseForm product={product} emailOrder={emailOrder} onClose={onClose} />;
+  if (emailOrder && picked) {
+    return <LogPurchaseForm product={picked.deal} initialItemId={picked.item?.id} emailOrder={emailOrder} onChangeProduct={() => setPicked(null)} onClose={onClose} />;
+  }
+  return <EmailDealPicker emailOrder={emailOrder} onPick={(deal, item) => setPicked({ deal, item })} onClose={onClose} />;
+}
+
+function RegularFormLink({ emailOrder }) {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => navigate('/add-transaction', { state: { emailPrefill: emailOrder } })}
+      className="min-h-[44px] self-start text-xs font-medium text-[var(--dp-accent-text)] underline underline-offset-2">
+      Use the regular form instead
+    </button>
+  );
+}
+
+function EmailDealPicker({ emailOrder, onPick, onClose }) {
+  // The search box gets focus when the window opens (not the close button).
+  const searchRef = useRef(null);
+  const modalRef = useModalKeyboard(true, onClose, searchRef);
+  return (
+    <ModalLayer>
+      <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Log Purchase"
+        className="w-full max-w-xl rounded-2xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] shadow-xl max-h-[90vh] flex flex-col">
+        <div className="flex items-start justify-between gap-4 px-5 pt-5 pb-4 border-b border-[color:var(--dp-border)]">
+          <div className="min-w-0">
+            <h3 className="font-bold text-base text-[var(--dp-text-primary)]">Log Purchase</h3>
+            <p className="text-xs text-[var(--dp-text-secondary)] mt-0.5">
+              Amazon order {emailOrder.order_number}
+              <AutoFilledMark />
+            </p>
+          </div>
+          <button type="button" aria-label="Close" onClick={onClose} className="shrink-0 text-[var(--dp-text-label)] hover:text-[var(--dp-text-primary)]">
+            <X size={18} />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+          <LpField id="lp-deal-search" label={emailOrder.cashout_name ? `Which product did you buy for ${emailOrder.cashout_name}?` : 'Which product did you buy?'}>
+            <EmailDealSearch autoFocus inputRef={searchRef} connectionId={emailOrder.cashout_connection_id}
+              total={emailOrder.total != null ? Number(emailOrder.total) : null}
+              qty={emailOrder.qty != null ? Number(emailOrder.qty) : null} onPick={onPick} />
+          </LpField>
+          <p className="text-[11px] text-[var(--dp-text-label)]">
+            {'Amazon’s email doesn’t name the item. Pick its deal and the order number, account, quantity and date are filled in from the email.'}
+          </p>
+          <RegularFormLink emailOrder={emailOrder} />
+        </div>
+      </div>
+    </ModalLayer>
+  );
+}
+
+function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, onClose }) {
   const offers = product.offers || [product];
   // Starts on the best group still taking units, which is listed first. (A
   // product no group is taking has no Log Purchase.)
@@ -1853,6 +1917,9 @@ function LogPurchaseModal({ product, onClose }) {
   const { data: paymentMethods = [] } = usePaymentMethods();
   const { logPurchase } = useCashoutMutations();
   const { data: allCommitments = [] } = useCashoutCommitments();
+  // One per opened form: a second tap or a retry of a save the server already
+  // made answers with that save instead of logging (and committing) again.
+  const [requestId] = useState(newRequestId);
   const vendors = useMemo(() => platforms.filter((p) => p.type === 'Vendor'), [platforms]);
   const cashoutGroups = useMemo(() => platforms.filter((p) => p.type === 'Cashout'), [platforms]);
   // LA and Points4Days can't take a commitment from here yet, so this only saves
@@ -1865,6 +1932,8 @@ function LogPurchaseModal({ product, onClose }) {
   // store and group are worked out on each render until the user picks one.
   const [pickedSaleTo, setSaleToId] = useState(null);
   const saleToId = pickedSaleTo ?? (() => {
+    // From an Amazon email: the group the server matched to the order's cash-out.
+    if (emailOrder?.cashout_platform_id && cashoutGroups.some((g) => g.id === emailOrder.cashout_platform_id)) return emailOrder.cashout_platform_id;
     // The cashout's name first ("Points4Days"), then its short id ("p4d").
     for (const name of [deal.connectionName, deal.connectionProvider].map(nameKey).filter(Boolean)) {
       const match = cashoutGroups.find((g) => nameKey(g.name) === name);
@@ -1879,7 +1948,7 @@ function LogPurchaseModal({ product, onClose }) {
   // picked: each is its own commitment with EB, so the right one has to be a
   // choice, not whatever EB happens to list first.
   const onlyItemId = (list) => (list?.length === 1 ? list[0].id : '');
-  const [itemId, setItemId] = useState(() => onlyItemId(items));
+  const [itemId, setItemId] = useState(() => (initialItemId && items.some((i) => i.id === initialItemId) ? initialItemId : onlyItemId(items)));
   // Another cashout's deal has its own items and its own group to sell to.
   const pickCashout = (index) => {
     setOfferIndex(index);
@@ -1887,20 +1956,38 @@ function LogPurchaseModal({ product, onClose }) {
     setSaleToId(null);
     setError(null);
   };
-  const [quantity, setQuantity] = useState(1);
-  const [pickedVendor, setVendorId] = useState(null);
+  const [quantity, setQuantity] = useState(() => (Number(emailOrder?.qty) >= 1 ? Math.floor(Number(emailOrder.qty)) : 1));
+  const [orderNumber, setOrderNumber] = useState(emailOrder?.order_number || '');
+  // The fields the email filled in; each loses its mark when the person changes it.
+  const [fromEmail, setFromEmail] = useState(() => new Set([
+    emailOrder?.order_number && 'order_number', emailOrder?.qty && 'quantity', emailOrder?.vendor_id && 'vendor_id',
+    emailOrder?.account_id && 'account_id', (emailOrder?.first_seen || emailOrder?.purchase_date) && 'purchase_date',
+  ].filter(Boolean)));
+  const edited = (name) => setFromEmail((prev) => (prev.has(name) ? new Set([...prev].filter((n) => n !== name)) : prev));
+  // What the email says was paid, as a per-unit price. Only offered, never filled
+  // in: the total can include tax.
+  const emailTotal = Number(emailOrder?.total);
+  const emailQty = Number(emailOrder?.qty);
+  const emailUnit = emailTotal > 0 && emailQty > 0 ? Math.round((emailTotal / emailQty) * 100) / 100 : null;
+  const mark = (name, text) => (fromEmail.has(name) ? <>{text}<AutoFilledMark /></> : text);
+  const [pickedVendor, setVendorId] = useState(emailOrder?.vendor_id || null);
   // null until picked: then the last account used at the store is preselected.
-  const [pickedAccountId, setAccountId] = useState(null);
+  const [pickedAccountId, setAccountId] = useState(emailOrder?.account_id || null);
   const vendorId = pickedVendor ?? (vendors.find((v) => dealStores.map(nameKey).includes(nameKey(v.name)))?.id || '');
   const [paymentMethodId, setPaymentMethodId] = useState('');
   const [unitCost, setUnitCost] = useState(product.retail || deal.retail || 0);
   const [salesTax, setSalesTax] = useState(0);
   const [trackingNumber, setTrackingNumber] = useState('');
   const [insuredValue, setInsuredValue] = useState('');
-  const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [purchaseDate, setPurchaseDate] = useState(() => {
+    if (emailOrder?.first_seen) return localToday(new Date(emailOrder.first_seen));
+    return emailOrder?.purchase_date || new Date().toISOString().slice(0, 10);
+  });
   const [error, setError] = useState(null);
 
   const selectedVendor = vendors.find((v) => v.id === vendorId);
+  // Same rule as Add Transaction: a new Amazon purchase needs its order number.
+  const orderRequired = useAmazonOrderRule(isAmazonStore(selectedVendor?.name));
   // Optional login at that store (Data Setup > Accounts). Only one of the
   // picked store's accounts is ever sent.
   const storeAccounts = useMemo(() => vendors.find((v) => v.id === vendorId)?.accounts || [], [vendors, vendorId]);
@@ -1965,6 +2052,7 @@ function LogPurchaseModal({ product, onClose }) {
     if (!itemId) return 'Pick the exact item you bought (color, size or model).';
     if (!vendorId) return 'Pick the store you bought it from.';
     if (!paymentMethodId) return 'Pick the card or account you paid with.';
+    if (orderRequired && !orderNumber.trim()) return 'Enter the Amazon order number.';
     if (needsSaleTo && !saleToId) return 'Pick which cashout group you sold it to.';
     return null;
   };
@@ -1992,6 +2080,8 @@ function LogPurchaseModal({ product, onClose }) {
         cashback_earned: cashbackEarned || undefined,
         unit_payout: deal.payout,
         purchase_date: purchaseDate,
+        order_number: orderNumber.trim() || undefined,
+        request_id: requestId,
       });
       if (recordOnly) {
         setStage('saved');
@@ -2157,7 +2247,13 @@ function LogPurchaseModal({ product, onClose }) {
         <div className="flex items-start justify-between gap-4 px-5 pt-5 pb-4 border-b border-[color:var(--dp-border)]">
           <div className="min-w-0">
             <h3 className="font-bold text-base text-[var(--dp-text-primary)]">Log Purchase</h3>
-            <p className="text-xs text-[var(--dp-text-secondary)] mt-0.5 truncate" title={product.name}>{product.name}</p>
+            <p className="text-xs text-[var(--dp-text-secondary)] mt-0.5 line-clamp-2" title={product.name}>{product.name}</p>
+            {onChangeProduct && (
+              <button type="button" onClick={onChangeProduct}
+                className="min-h-[44px] -mb-2 text-xs font-medium text-[var(--dp-accent-text)] underline underline-offset-2">
+                Change product
+              </button>
+            )}
           </div>
           <button type="button" aria-label="Close" onClick={onClose} className="shrink-0 text-[var(--dp-text-label)] hover:text-[var(--dp-text-primary)]">
             <X size={18} />
@@ -2206,12 +2302,22 @@ function LogPurchaseModal({ product, onClose }) {
           </LpSection>
 
           <LpSection icon={ShoppingCart} title="Purchase Details" tone="text-blue-400">
-            <div className="grid grid-cols-2 gap-4">
-              <LpField id="lp-cost" label="Unit cost (what you paid)">
-                <DollarInput id="lp-cost" value={unitCost} onChange={(e) => setUnitCost(e.target.value)} />
+            {/* One column on phones: a date field in half of a 375px dialog cuts its date off. */}
+            <div className="grid grid-cols-1 min-[440px]:grid-cols-2 gap-4">
+              <LpField id="lp-cost" label={mark('unit_cost', 'Unit cost (what you paid)')}>
+                <DollarInput id="lp-cost" value={unitCost} onChange={(e) => { edited('unit_cost'); setUnitCost(e.target.value); }} />
+                {emailUnit !== null && (
+                  <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--dp-text-secondary)]">
+                    <span className="tabular-nums">Email: ${formatMoney(emailTotal)} for {emailQty} = ${formatMoney(emailUnit)} each</span>
+                    <button type="button" onClick={() => { setUnitCost(emailUnit); setFromEmail((prev) => new Set([...prev, 'unit_cost'])); }}
+                      className="min-h-[44px] font-medium text-[var(--dp-accent-text)] underline underline-offset-2">
+                      Use this
+                    </button>
+                  </p>
+                )}
               </LpField>
-              <LpField id="lp-qty" label="Quantity">
-                <input id="lp-qty" type="number" inputMode="decimal" min="1" value={quantity} onChange={(e) => setQuantity(Math.max(1, parseInt(e.target.value, 10) || 1))} className={LP_INPUT} />
+              <LpField id="lp-qty" label={mark('quantity', 'Quantity')}>
+                <input id="lp-qty" type="number" inputMode="decimal" min="1" value={quantity} onChange={(e) => { edited('quantity'); setQuantity(Math.max(1, parseInt(e.target.value, 10) || 1)); }} className={LP_INPUT} />
               </LpField>
               <LpField id="lp-tax" label="Sales tax">
                 {taxExempt ? (
@@ -2220,24 +2326,29 @@ function LogPurchaseModal({ product, onClose }) {
                   <DollarInput id="lp-tax" value={salesTax} onChange={(e) => setSalesTax(e.target.value)} />
                 )}
               </LpField>
-              <LpField id="lp-date" label="Purchase date">
-                <input id="lp-date" type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} className={LP_INPUT} />
+              <LpField id="lp-date" label={mark('purchase_date', 'Purchase date')}>
+                <input id="lp-date" type="date" value={purchaseDate} onChange={(e) => { edited('purchase_date'); setPurchaseDate(e.target.value); }} className={LP_INPUT} />
+              </LpField>
+              <LpField id="lp-order" className="min-[440px]:col-span-2"
+                label={<span className="inline-flex flex-wrap items-center gap-x-2">{orderRequired ? 'Order number' : 'Order number (optional)'}{orderRequired && <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--dp-accent-text)]">Required</span>}{fromEmail.has('order_number') && <AutoFilledMark />}</span>}>
+                <input id="lp-order" type="text" value={orderNumber} onChange={(e) => { edited('order_number'); setOrderNumber(e.target.value); }}
+                  placeholder="e.g. 111-1234567-1234567" aria-required={orderRequired} className={LP_INPUT} />
               </LpField>
             </div>
           </LpSection>
 
           <LpSection icon={CreditCard} title="Store & Payment" tone="text-pink-400">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <LpField id="lp-store" label="Store">
-                <select id="lp-store" value={vendorId} onChange={(e) => { setVendorId(e.target.value); setAccountId(null); }} className={LP_INPUT}>
+              <LpField id="lp-store" label={mark('vendor_id', 'Store')}>
+                <select id="lp-store" value={vendorId} onChange={(e) => { edited('vendor_id'); edited('account_id'); setVendorId(e.target.value); setAccountId(null); }} className={LP_INPUT}>
                   <option value="">Select a store…</option>
                   {vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
                 </select>
               </LpField>
               {/* Only when the store has accounts; under Store on every width. */}
               {storeAccounts.length > 0 && (
-                <LpField id="lp-account" label="Account (optional)" className="sm:order-last">
-                  <select id="lp-account" value={accountId} onChange={(e) => setAccountId(e.target.value)} className={LP_INPUT}>
+                <LpField id="lp-account" label={mark('account_id', 'Account (optional)')} className="sm:order-last">
+                  <select id="lp-account" value={accountId} onChange={(e) => { edited('account_id'); setAccountId(e.target.value); }} className={LP_INPUT}>
                     <option value="">No account</option>
                     {storeAccounts.map((a) => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)}
                   </select>
@@ -2288,6 +2399,8 @@ function LogPurchaseModal({ product, onClose }) {
             </p>
           )}
           {error && <p role="alert" className="text-xs text-rose-400">{error}</p>}
+          {/* In the scrolling part, so the footer stays short with the phone keyboard open. */}
+          {emailOrder && <RegularFormLink emailOrder={emailOrder} />}
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 px-5 py-4 border-t border-[color:var(--dp-border)]">

@@ -1,17 +1,20 @@
 import StatCard from '../components/UI/StatCard';
 import { Link } from 'react-router-dom';
 import { csvText, downloadFile } from '../utils/downloads';
-import { allocatedCost, roundCents } from '../../../shared/finance.mjs';
+import { allocatedCost, countsAsPurchase, roundCents } from '../../../shared/finance.mjs';
 import React, { useState } from 'react';
 import { useInventory } from '../hooks/useApi';
 import { PageLoader } from '../components/PageLoader';
 import { Columns3, Plus, Search, Package, AlertTriangle, TrendingUp, DollarSign, Clock, ListChecks, ChevronRight, ChevronDown, ExternalLink } from 'lucide-react';
 import ProductNoteButton from '../components/ProductNoteButton';
 import ReturnWindowBadge from '../components/ReturnWindowBadge';
+import RefundedInFullTag from '../components/UI/RefundedInFullTag';
 import { returnWindowStatus } from '../utils/returnWindow';
 import { recordStatusLabel } from '../data/statusWorkflow';
 import LoadError from '../components/UI/LoadError';
 import { useMatchMedia } from '../hooks/useMatchMedia';
+import QuickStatusSelect from '../components/UI/QuickStatusSelect';
+import ItemNameButton from '../components/UI/ItemNameButton';
 
 // The batch whose return window runs out first, so a collapsed group still
 // warns about it. Closed windows only count when no batch is still open.
@@ -56,6 +59,29 @@ const StatusBadge = ({ status }) => (
     {recordStatusLabel(status)}
   </span>
 );
+
+// A purchase whose status can be changed right here: it has an arrival status
+// and the server allows correcting it (the same rule QuickStatusSelect checks).
+// Anything else, such as an old row with no arrival status yet, keeps the
+// read-only badge and is set from Statuses or the edit form instead.
+const canChangeStatus = (item) => Boolean(item.receiving_status)
+  && (item.allowed_actions || []).some(a => a.action === 'correct_status' && !a.initial);
+
+// The status control for one purchase: the shared dropdown + apply button
+// (same endpoint, allowed list, Cancel dialog and Undo as Statuses), or the
+// badge when it can't be changed here.
+const StatusControl = ({ item, className = 'w-44' }) => (canChangeStatus(item)
+  ? <QuickStatusSelect record={item} kind="inventory" className={className} />
+  : <StatusBadge status={item.status} />);
+
+// Phones: the dropdown gets its own full-width line so it's easy to tap and
+// doesn't squeeze the product name.
+const PhoneStatusRow = ({ item }) => (canChangeStatus(item) ? (
+  <div className="mt-2 flex items-center gap-3">
+    <span className="shrink-0 text-[11px] text-gray-500">Status</span>
+    <QuickStatusSelect record={item} kind="inventory" className="min-w-0 flex-1" />
+  </div>
+) : null);
 
 // One centred cell of the Qty / Aging / Cost strip. Centred columns with thin
 // dividers stay balanced at any phone width instead of drifting left.
@@ -110,14 +136,17 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
             <div>
               <div className="min-w-0">
                 <div className="flex items-start justify-between gap-2">
-                  <p className="min-w-0 text-sm font-semibold leading-snug text-gray-200">{group.product_name}</p>
-                  {statuses.size === 1 ? <StatusBadge status={item.status} /> : <span className="shrink-0 text-xs text-gray-400">Mixed</span>}
+                  <p className="min-w-0 text-sm font-semibold leading-snug text-gray-200">{isMulti ? group.product_name : <ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{group.product_name}</ItemNameButton>}</p>
+                  {isMulti
+                    ? (statuses.size === 1 ? <StatusBadge status={item.status} /> : <span className="shrink-0 text-xs text-gray-400">Mixed</span>)
+                    : !canChangeStatus(item) && <StatusBadge status={item.status} />}
                 </div>
                 <div className="mt-0.5 flex items-center gap-1 text-[11px] text-gray-500">
                   <span className="truncate">{isMulti ? `${group.entries.length} purchase entries` : (item.category || 'Uncategorized')}</span>
                   <ProductNoteButton productName={group.product_name} />
                 </div>
-                {returnItem && <ReturnWindowBadge item={returnItem} className="mt-1" />}
+                {returnItem && <ReturnWindowBadge item={returnItem} className="mt-1 mr-1" />}
+                <RefundedInFullTag items={group.entries} className="mt-1" />
               </div>
             </div>
 
@@ -135,6 +164,8 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
                 ${money(isMulti ? group.totalCost : allocatedCost(item, item.qty_on_hand))}
               </PhoneStat>
             </div>
+
+            {!isMulti && <PhoneStatusRow item={item} />}
 
             <div className="mt-2 flex min-h-[36px] items-center justify-between gap-3">
               <EbayLink name={group.product_name} />
@@ -158,14 +189,17 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
                   <li key={entry.id} className="rounded-lg bg-white/[0.02] px-3 py-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <p className="min-w-0 text-xs text-gray-400">
-                        {entry.category || 'Uncategorized'} · #{entry.order_number || entry.id.slice(0, 8)}
+                        <ItemNameButton inventoryId={entry.id} lines={0} account={entry.account?.name} storeId={entry.vendor_id}>{entry.category || 'Uncategorized'} · #{entry.order_number || entry.id.slice(0, 8)}</ItemNameButton>
                       </p>
                       <div className="flex shrink-0 items-center gap-2">
-                        <StatusBadge status={entry.status} />
+                        {!canChangeStatus(entry) && <StatusBadge status={entry.status} />}
                         <SellLink item={entry} />
                       </div>
                     </div>
-                    <ReturnWindowBadge item={entry} className="mt-1" />
+                    <div className="flex flex-wrap gap-1">
+                      <ReturnWindowBadge item={entry} className="mt-1" />
+                      <RefundedInFullTag item={entry} className="mt-1" />
+                    </div>
                     <div className="mt-2">
                       <div className={STAT_STRIP}>
                         <PhoneStat label="Qty">{entry.qty_on_hand}</PhoneStat>
@@ -177,6 +211,7 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
                         </PhoneStat>
                       </div>
                     </div>
+                    <PhoneStatusRow item={entry} />
                   </li>
                 ))}
               </ul>
@@ -217,7 +252,8 @@ const Inventory = () => {
     }))), 'text/csv');
   };
 
-  const inventory = rawInventory.filter(item => item.qty_on_hand > 0);
+  // Cancelled purchases aren't stock, even an old one that still says it is.
+  const inventory = rawInventory.filter(item => item.qty_on_hand > 0 && countsAsPurchase(item));
 
   const today = new Date();
   const processedInventory = inventory.map(item => {
@@ -343,9 +379,9 @@ const Inventory = () => {
                     <td className="px-4 py-5">
                       <div className="flex items-center gap-1">
                         <div>
-                          <p className="text-sm font-semibold text-gray-200">{item.product_name}</p>
+                          <p className="text-sm font-semibold text-gray-200"><ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{item.product_name}</ItemNameButton></p>
                           <span className="text-[11px] text-gray-400">{item.category || 'Uncategorized'}</span>
-                          <div><ReturnWindowBadge item={item} className="mt-1" /></div>
+                          <div className="flex flex-wrap gap-1"><ReturnWindowBadge item={item} className="mt-1" /><RefundedInFullTag item={item} className="mt-1" /></div>
                         </div>
                         <ProductNoteButton productName={item.product_name} />
                       </div>
@@ -376,9 +412,7 @@ const Inventory = () => {
                       </a>
                     </td>
                     <td data-label="Status" className="px-4 py-5">
-                      <span className={`px-2 py-1 rounded text-[11px] font-bold tracking-wider border uppercase ${STATUS_COLORS[item.status] || STATUS_COLORS.PURCHASED}`}>
-                        {recordStatusLabel(item.status)}
-                      </span>
+                      <StatusControl item={item} />
                     </td>
                     <td className="px-4 py-5 text-right">
                       <Link to="/add-sale" state={{ inventoryId: item.id }} aria-label={`Sell ${item.product_name}`} className="page-btn page-btn-secondary page-btn-sm">
@@ -414,7 +448,10 @@ const Inventory = () => {
                         <div>
                           <p className="text-sm font-semibold text-gray-200">{group.product_name}</p>
                           <span className="text-[11px] text-gray-500">{group.entries.length} purchase entries</span>
-                          {soonestReturnWindow(group.entries) && <div><ReturnWindowBadge item={soonestReturnWindow(group.entries)} className="mt-1" /></div>}
+                          <div className="flex flex-wrap gap-1">
+                            {soonestReturnWindow(group.entries) && <ReturnWindowBadge item={soonestReturnWindow(group.entries)} className="mt-1" />}
+                            <RefundedInFullTag items={group.entries} className="mt-1" />
+                          </div>
                         </div>
                         <div onClick={e => e.stopPropagation()}>
                           <ProductNoteButton productName={group.product_name} />
@@ -468,9 +505,9 @@ const Inventory = () => {
                       <tr key={item.id} className="bg-white/[0.012] hover:bg-white/[0.025] transition-colors group border-l-2 border-white/10">
                         <td className="pl-10 pr-4 py-3.5">
                           <div>
-                            <p className="text-sm text-gray-400">{item.product_name}</p>
+                            <p className="text-sm text-gray-400"><ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{item.product_name}</ItemNameButton></p>
                             <span className="text-[11px] text-gray-600">{item.category || 'Uncategorized'} · #{item.order_number || item.id.slice(0, 8)}</span>
-                            <div><ReturnWindowBadge item={item} className="mt-1" /></div>
+                            <div className="flex flex-wrap gap-1"><ReturnWindowBadge item={item} className="mt-1" /><RefundedInFullTag item={item} className="mt-1" /></div>
                           </div>
                         </td>
                         <td data-label="Qty" className="px-4 py-3.5 text-center">
@@ -495,9 +532,7 @@ const Inventory = () => {
                         {/* eBay column — empty on child rows */}
                         <td className="px-4 py-3.5" />
                         <td data-label="Status" className="px-4 py-3.5">
-                          <span className={`px-2 py-1 rounded text-[11px] font-bold tracking-wider border uppercase ${STATUS_COLORS[item.status] || STATUS_COLORS.PURCHASED}`}>
-                            {recordStatusLabel(item.status)}
-                          </span>
+                          <StatusControl item={item} />
                         </td>
                         <td className="px-4 py-3.5 text-right">
                           <Link to="/add-sale" state={{ inventoryId: item.id }} aria-label={`Sell ${item.product_name}`} className="page-btn page-btn-secondary page-btn-sm">

@@ -2,7 +2,8 @@
 // Credit Card page) and routes/mcp.js's get_card_net_to_pay tool. Factored out
 // so the two can never drift onto different numbers for the same month --
 // moved here verbatim from routes/creditcard.js, no behavior change.
-const { Decimal, isRealizedSale, batchCost, grossBatchCost, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics, keptSaleQuantity } = require('./decimalFinance');
+const { accountTag, ACCOUNT_SELECT } = require('./storeAccounts');
+const { Decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, batchCost, grossBatchCost, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics, heldSaleQuantity } = require('./decimalFinance');
 
 // The card was charged the full amount in the purchase month; a refund is a
 // separate credit in the month it arrived (see the refund loop below), just as
@@ -55,10 +56,13 @@ async function computeCardDashboard(prisma, userId, monthParam) {
       user_id: userId,
       purchase_date: { gte: monthStart, lt: monthEnd },
       payment_method: { type: 'Credit' },
+      // A cancel you weren't charged for was never on the card.
+      ...COUNTING_PURCHASE_WHERE,
     },
     include: {
       payment_method: true,
       vendor: true,
+      account: ACCOUNT_SELECT,
       sales: { include: { platform: true } },
     },
   });
@@ -123,6 +127,7 @@ async function computeCardDashboard(prisma, userId, monthParam) {
           id: inv.id,
           saleId: sale.id,
           product: inv.product_name,
+          ...accountTag(inv, userId),
           cost: money(allocatedCost),
           cashback: money(itemAllocatedCashback),
           status: sale.status || 'SOLD',
@@ -135,7 +140,7 @@ async function computeCardDashboard(prisma, userId, monthParam) {
       }
 
       // Units a buyer sent back are unsold stock again.
-      const soldQty = inv.sales.reduce((s, sa) => s + keptSaleQuantity(sa), 0);
+      const soldQty = inv.sales.reduce((s, sa) => s + heldSaleQuantity(sa), 0);
       const unsoldQty = qty - soldQty;
       if (unsoldQty > 0) {
         const unsoldShare = new Decimal(unsoldQty).div(qty);
@@ -152,6 +157,7 @@ async function computeCardDashboard(prisma, userId, monthParam) {
           id: inv.id,
           saleId: null,
           product: inv.product_name,
+          ...accountTag(inv, userId),
           cost: money(unsoldCost),
           cashback: money(unsoldCashback),
           status: inv.status || 'PURCHASED',
@@ -168,6 +174,7 @@ async function computeCardDashboard(prisma, userId, monthParam) {
         id: inv.id,
         saleId: null,
         product: inv.product_name,
+        ...accountTag(inv, userId),
         cost: money(itemCost),
         cashback: money(itemCashback),
         status: inv.status || 'PURCHASED',

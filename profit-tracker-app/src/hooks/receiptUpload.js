@@ -79,7 +79,7 @@ export async function saveInventoryWithReceipt({ apiFetch, formData, existingInv
 // removes them all), then the receipt is attached to each. If attaching fails
 // part way, the error carries the purchases still without it, so a retry
 // (pendingIds) only attaches the receipt and does not save the items again.
-export async function saveInventoryBatchWithReceipt({ apiFetch, items, pendingIds = null, receipt = null }) {
+export async function saveInventoryBatchWithReceipt({ apiFetch, items, pendingIds = null, receipt = null, requestId }) {
   const fileData = receipt ? await readReceiptFile(receipt) : null;
   let ids = pendingIds;
   let activityId = null;
@@ -89,7 +89,7 @@ export async function saveInventoryBatchWithReceipt({ apiFetch, items, pendingId
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ items }),
+      body: JSON.stringify({ items, request_id: requestId }),
     });
     await requireSuccessfulResponse(response, 'Could not save transaction');
     const saved = await response.json();

@@ -368,7 +368,7 @@ describe('GET /api/analytics/dashboard overhaul fields', () => {
       // The Sep 3 sale: 2 units at $150, less $15 commission and $12 shipping.
       expect(all.days).toEqual([{
         date: '2026-09-03', profit: 69.16, revenue: 273, cost: 208, sales: 1, units: 2,
-        items: [{ id: harness.ids.sale, product: 'QA Multi-unit Sneaker', platform: 'QA Marketplace', units: 2, revenue: 273, cost: 208, profit: 69.16 }],
+        items: [{ id: harness.ids.sale, inventory_id: harness.ids.inventory, product: 'QA Multi-unit Sneaker', account: null, storeId: harness.ids.vendor, platform: 'QA Marketplace', units: 2, revenue: 273, cost: 208, profit: 69.16 }],
       }]);
       // An older sale moves the start back with it.
       harness.db.sales.push({ ...harness.db.sales[0], id: 'sale-old', sale_date: new Date('2024-02-10T12:00:00Z') });

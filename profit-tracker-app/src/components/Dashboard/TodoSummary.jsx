@@ -134,7 +134,7 @@ function SummaryCard({ items, payers, isGlass }) {
   // answer (link it? add it?) opens the list, which has its buttons.
   const open = (row) => {
     if (row.count === 1 && row.first.email_attention) setReviewingKey(row.first.key);
-    else if (row.count === 1 && row.first.link && !row.first.email_match && !row.first.email_order) openTodoLink(navigate, row.first.link);
+    else if (row.count === 1 && row.first.link && !row.first.email_match && !row.first.email_order && !row.first.email_tracking) openTodoLink(navigate, row.first.link);
     else navigate('/todos');
   };
 

@@ -1,5 +1,5 @@
-import { allocatedCost, allocatedCashback, effectiveCashbackRate, saleEconomics, isRealizedSale, keptQuantity, keptSaleQuantity, heldSaleQuantity, roundCents } from '../../../shared/finance.mjs';
-import React, { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
+import { effectiveCashbackRate, roundCents } from '../../../shared/finance.mjs';
+import React, { useState, useEffect, useCallback, useRef, useLayoutEffect, useMemo } from 'react';
 import { useInventory, usePlatforms, usePaymentMethods, useBuyers, useInvalidate, apiFetch} from '../hooks/useApi';
 import { PageLoader } from '../components/PageLoader';
 import StatCard from '../components/UI/StatCard';
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { usePhoneList } from '../hooks/usePhoneList';
+import { useMatchMedia } from '../hooks/useMatchMedia';
 import ShowMoreButton from '../components/UI/ShowMoreButton';
 import TransactionDetailModal from '../components/TransactionDetailModal';
 import ConfirmDialog from '../components/UI/ConfirmDialog';
@@ -21,11 +22,15 @@ import ProductNoteButton from '../components/ProductNoteButton';
 import { detectCarrier } from '../utils/carrier';
 import { orderTransactionRows } from '../utils/transactionRowOrder';
 import { isValidRange, rangeLabel } from '../utils/dateRange';
-import { anyStatusLabel, correctableSaleStatuses, INVENTORY_RECEIVING_STATUSES, SALE_STATUS_ORDER } from '../data/statusWorkflow';
-import { purchaseDisplayStatus, partlySoldText, purchaseArrivalStatus, purchaseEditStatus, statusKey, saleShownStatus } from '../utils/purchaseSold';
+import { anyStatusLabel, correctableSaleStatuses, INVENTORY_RECEIVING_STATUSES, SALE_EXCEPTION_STATUSES, SALE_STATUSES_BY_WORKFLOW } from '../data/statusWorkflow';
+import { statusKey } from '../utils/purchaseSold';
+import { purchaseRow, saleRow } from '../utils/transactionRow';
 import { formatMoney, formatDollars, formatSignedDollars } from '../utils/money';
 import { csvText, downloadFile } from '../utils/downloads';
 import LoadError from '../components/UI/LoadError';
+import { ALL_COLUMNS, DEFAULT_COLS, CARD_BUILT_IN, VISIBLE_KEY, ORDER_KEY, COLS_MIGRATED_KEY, loadVisibleCols, loadColumnOrder, rowTrackingNumbers } from '../utils/transactionColumns';
+import StatusActionDialog from '../components/UI/StatusActionDialog';
+import { isActionStatus } from '../data/statusActions';
 
 // ─── Inline editable cell input ───────────────────────────────────────────────
 function EditInput({ value, onChange, type = 'text', className = '', label }) {
@@ -89,6 +94,9 @@ function RowStatus({ row }) {
   return (
     <>
       <StatusBadge status={row.displayStatus || row.status} />
+      {row.cancelled && (row.displayStatus || row.status) !== 'CANCELLED' && (
+        <span className="px-1.5 py-0.5 rounded text-[11px] font-semibold border text-red-300 border-red-500/40 bg-red-500/10 whitespace-nowrap">Cancelled</span>
+      )}
       {row.soldText && <span className="text-[11px] text-gray-500 whitespace-nowrap">{row.soldText}</span>}
     </>
   );
@@ -111,7 +119,12 @@ function EditSelect({ value, onChange, options, placeholder = 'Select...', label
   );
 }
 
-const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
+// Returned and Cancelled open the refund form / Cancel instead of saving the
+// label (StatusActionDialog); a purchase can't be disputed.
+const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED', 'SCANNED_IN', 'LISTED', 'SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'CANCELLED'];
+// The list for one row, keeping a status it already has (an old Disputed
+// purchase) so the dropdown never shows blank and saves it away.
+const withCurrent = (list, current) => (current && !list.includes(current) ? [...list, current] : list);
 // A sale row's status is a narrower post-sale-only subset of the full
 // lifecycle -- offering every status (including inventory-only values like
 // PURCHASED) to a sale row let a user pick one that doesn't belong there
@@ -122,33 +135,38 @@ const STATUSES = ['Pre Order', 'On Hand', 'PURCHASED', 'SHIPPED_IN', 'DELIVERED'
 const SALE_STATUSES = ['SOLD', 'SHIPPED_OUT', 'AUTHENTICATION', 'PAID', 'COMPLETED', 'RETURNED', 'DISPUTED', 'CANCELLED'];
 // The status filter lists what rows show: a purchase's arrival status or Sold,
 // and a sale's step on Statuses.
-const FILTER_STATUSES = [...new Set([...INVENTORY_RECEIVING_STATUSES, 'SOLD', ...SALE_STATUS_ORDER])];
-
-const ALL_COLUMNS = [
-  { key: 'date',     label: 'Date' },
-  { key: 'product',  label: 'Product' },
-  { key: 'vendor',   label: 'Store' },
-  { key: 'platform', label: 'Place Sold' },
-  { key: 'qty',      label: 'Qty' },
-  { key: 'cost',     label: 'Cost' },
-  { key: 'sale',     label: 'Sale' },
-  { key: 'commission', label: 'Fees' },
-  { key: 'profit',   label: 'Profit' },
-  { key: 'cashback', label: 'Cashback' },
-  { key: 'payment',  label: 'Payment' },
-  { key: 'status',   label: 'Status' },
-  { key: 'retail',   label: 'Retail Price' },
-  { key: 'tax',      label: 'Tax' },
-  { key: 'shipping', label: 'Shipping' },
-  { key: 'category', label: 'Category' },
-  { key: 'tracking', label: 'Tracking' },
+// The status filter's groups: purchases, then sales by kind. A value is
+// "<group>:STATUS", so a status several groups have (Cancelled, Paid) filters
+// only the group it was picked under. "sale:STATUS" matches any sale, and a
+// bare status (passed in from another page) matches any row.
+const uniq = (list) => [...new Set(list)];
+const FILTER_STATUS_GROUPS = [
+  { label: 'Purchases', type: 'buy', statuses: [...INVENTORY_RECEIVING_STATUSES, 'SOLD', 'CANCELLED', 'RETURNED'] },
+  {
+    label: 'Marketplace sales', type: 'sale-marketplace',
+    statuses: uniq([...SALE_STATUSES_BY_WORKFLOW.AUTH_MARKETPLACE, ...SALE_EXCEPTION_STATUSES]),
+  },
+  {
+    label: 'Cashout sales', type: 'sale-cashout',
+    statuses: [...SALE_STATUSES_BY_WORKFLOW.CASHOUT, ...SALE_EXCEPTION_STATUSES.filter((s) => s !== 'AUTHENTICATION_FAILED')],
+  },
+  {
+    label: 'Local sales', type: 'sale-local',
+    statuses: [...SALE_STATUSES_BY_WORKFLOW.DIRECT_LOCAL, 'CANCELLED', 'RETURNED', 'DISPUTED'],
+  },
 ];
-// Off by default so Sale and Profit fit on screen. All of these stay in the Columns menu.
-const OPTIONAL_COLS = ['platform', 'commission', 'cashback', 'payment', 'retail', 'tax', 'shipping', 'category', 'tracking'];
-const DEFAULT_COLS = Object.fromEntries(ALL_COLUMNS.map(c => [c.key, !OPTIONAL_COLS.includes(c.key)]));
-// Every visit used to save the all-on default, so a saved all-on set means nobody chose it.
-// This marker lets someone who really wants every column keep them after the first load.
-const COLS_MIGRATED_KEY = 'txn_visible_cols_v2';
+const rowMatchesGroup = (row, type) => {
+  if (!type) return true;
+  if (type === 'buy') return !row.isSale;
+  if (type === 'sale') return row.isSale;
+  return row.isSale && type === `sale-${row.saleKind}`;
+};
+const parseStatusFilter = (value) => {
+  const [type, status] = value.includes(':') ? value.split(':') : ['', value];
+  return { type, status };
+};
+
+// The column list, defaults and saved choice live in utils/transactionColumns.
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 // Money back on this row: to the buyer on a sale, or from the store on a
@@ -209,6 +227,101 @@ function BackInStockBadge({ units }) {
   );
 }
 
+// Tracking numbers on the row (its own: inbound on a buy, outbound on a sale).
+// A known carrier shows as its pill, anything else as the number itself; a tap copies it.
+function TrackingCopy({ numbers }) {
+  if (!numbers.length) return null;
+  const copy = (number) => {
+    Promise.resolve(navigator.clipboard?.writeText(number))
+      .then(() => toast.success('Tracking number copied'))
+      .catch(() => toast.error("Couldn't copy the tracking number"));
+  };
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {numbers.map(number => {
+        const carrier = detectCarrier(number);
+        return (
+          <button
+            key={number}
+            type="button"
+            aria-label={`Copy tracking number ${number}`}
+            onClick={() => copy(number)}
+            className={carrier
+              ? `px-2 py-0.5 rounded text-[11px] font-bold tracking-wider border cursor-pointer hover:opacity-80 transition-opacity ${carrier.color}`
+              : 'max-w-[9rem] truncate px-2 py-0.5 rounded text-[11px] font-medium border border-white/10 bg-white/[0.04] text-gray-300 hover:text-white'}
+          >
+            {carrier ? carrier.label : number}
+          </button>
+        );
+      })}
+    </span>
+  );
+}
+
+const dayText = (value) => (value ? new Date(value).toLocaleDateString() : null);
+
+// What a read-only column shows for one row, or null when the row has nothing
+// for it. The table shows a dash for null; a phone card leaves the field out.
+function columnValue(key, row) {
+  switch (key) {
+    case 'account':
+      return row.account ? <span className="block truncate text-xs text-gray-300">{row.account}</span> : null;
+    case 'orderNumber':
+      return row.orderNumber ? <span className="block truncate text-xs text-gray-300 tabular-nums">#{row.orderNumber}</span> : null;
+    case 'buyer':
+      return row.buyer ? <span className="block truncate text-xs text-gray-300">{row.buyer}</span> : null;
+    case 'qty':
+      return <span className="text-sm font-semibold text-gray-200">{row.qty}</span>;
+    case 'unitCost':
+      return row.rawCost != null ? <span className="text-xs font-medium text-blue-300">${formatMoney(row.rawCost)}</span> : null;
+    case 'retail':
+      return row.rawSale != null ? <span className="text-xs font-medium text-gray-300">${formatMoney(row.rawSale)}</span> : null;
+    case 'shipOut':
+      return row.shipOut > 0 ? <span className="text-xs font-medium text-red-400">-${formatMoney(row.shipOut)}</span> : null;
+    case 'taxCollected':
+      return row.taxCollected > 0 ? <span className="text-xs font-medium text-amber-400">${formatMoney(row.taxCollected)}</span> : null;
+    case 'refunded':
+      if (!isRefunded(row)) return null;
+      return (
+        <span className="text-xs font-medium text-amber-400 whitespace-nowrap">
+          {row.refundedAmount > 0 ? `$${formatMoney(row.refundedAmount)}` : ''}
+          {row.refundedUnits > 0 && <span className="text-gray-500 font-normal">{row.refundedAmount > 0 ? ' · ' : ''}{row.refundedUnits} {row.isSale ? 'returned' : 'sent back'}</span>}
+        </span>
+      );
+    case 'payment':
+      return row.payment ? <span className="block truncate text-xs text-gray-300">{row.payment}</span> : null;
+    case 'payoutDate':
+      return row.isSale && row.rawPayoutDate ? <span className="text-xs text-gray-300">{dayText(row.rawPayoutDate)}</span> : null;
+    case 'paid':
+      if (!row.isSale || (!row.paidAt && row.paidAmount == null)) return null;
+      return (
+        <span className="text-xs whitespace-nowrap">
+          {row.paidAmount != null && <span className="font-medium text-emerald-400">${formatMoney(row.paidAmount)}</span>}
+          {row.paidAt && <span className="text-gray-500">{row.paidAmount != null ? ' · ' : ''}{dayText(row.paidAt)}</span>}
+        </span>
+      );
+    case 'payoutAccount':
+      return row.isSale && row.payoutAccount ? <span className="block truncate text-xs text-gray-300">{row.payoutAccount}</span> : null;
+    case 'tax':
+      return row.tax > 0 ? <span className="text-xs font-medium text-amber-400">${formatMoney(row.tax)}</span> : null;
+    case 'shipping':
+      return row.shipping > 0 ? <span className="text-xs font-medium text-sky-400">${formatMoney(row.shipping)}</span> : null;
+    case 'category':
+      return row.category ? <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-white/5 text-gray-400 border border-white/10">{row.category}</span> : null;
+    case 'tracking': {
+      const numbers = rowTrackingNumbers(row);
+      return numbers.length ? <TrackingCopy numbers={numbers} /> : null;
+    }
+    case 'notes':
+      return row.notes ? <span className="block text-xs text-gray-400 whitespace-normal break-words line-clamp-2">{row.notes}</span> : null;
+    default:
+      return null;
+  }
+}
+
+// Rows the desktop table shows per page.
+const TABLE_PAGE_SIZE = 50;
+
 const Transactions = () => {
   const { user } = useAuth();
   const location = useLocation();
@@ -226,40 +339,39 @@ const Transactions = () => {
   const [deleting, setDeleting] = useState(false);
   const [expandedRow, setExpandedRow] = useState(null);
   const [selectedIds, setSelectedIds] = useState([]);
-  const [visibleCols, setVisibleCols] = useState(() => {
-    try {
-      const stored = localStorage.getItem('txn_visible_cols');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        const isOldDefault = !localStorage.getItem(COLS_MIGRATED_KEY) && ALL_COLUMNS.every(c => parsed[c.key] !== false);
-        if (!isOldDefault) return parsed;
-      }
-    } catch {}
-    return DEFAULT_COLS;
-  });
-  const [columnOrder, setColumnOrder] = useState(() => {
-    try {
-      const stored = localStorage.getItem('txn_col_order');
-      if (stored) return JSON.parse(stored);
-    } catch {}
-    return ALL_COLUMNS.map(c => c.key);
-  });
+  // New columns a saved choice never knew about join it switched off, in place.
+  const [visibleCols, setVisibleCols] = useState(() => loadVisibleCols(localStorage));
+  const [columnOrder, setColumnOrder] = useState(() => loadColumnOrder(localStorage));
   const [colsOpen, setColsOpen] = useState(false);
+  // The Columns menu opens toward the side with room (the button can sit at
+  // the left edge on a phone).
+  const [colsAlignLeft, setColsAlignLeft] = useState(false);
+  const toggleCols = () => {
+    const rect = colsRef.current?.getBoundingClientRect();
+    if (rect) setColsAlignLeft(rect.right - 224 < 8 && rect.left + 224 <= window.innerWidth - 8);
+    setColsOpen((v) => !v);
+  };
   const colsRef = useRef(null);
   const tableScrollRef = useRef(null);
   const topScrollRef = useRef(null);
-  const [tableScrollWidth, setTableScrollWidth] = useState(0);
+  const topScrollInnerRef = useRef(null);
+  // Phones get the card list, larger screens the table: only one is drawn.
+  const isPhone = useMatchMedia('(max-width: 767px)');
 
-  // Keep the top phantom scroll div width in sync with the actual scroll content
+  // Keep the top phantom scroll div as wide as the table. Set on the element
+  // itself: keeping it in state redrew the whole page right after it opened.
   useLayoutEffect(() => {
     const el = tableScrollRef.current;
-    if (!el) return;
-    const update = () => setTableScrollWidth(el.scrollWidth);
+    if (!el) return undefined;
+    const update = () => {
+      if (topScrollInnerRef.current) topScrollInnerRef.current.style.width = `${el.scrollWidth}px`;
+    };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+    // The table only exists once loading is over.
+  }, [isPhone, isLoading]);
 
   // Sync scroll position between top scrollbar and table
   const syncFromTop = useRef(false);
@@ -282,12 +394,12 @@ const Transactions = () => {
   };
 
   useEffect(() => {
-    localStorage.setItem('txn_visible_cols', JSON.stringify(visibleCols));
+    localStorage.setItem(VISIBLE_KEY, JSON.stringify(visibleCols));
     localStorage.setItem(COLS_MIGRATED_KEY, '1');
   }, [visibleCols]);
 
   useEffect(() => {
-    localStorage.setItem('txn_col_order', JSON.stringify(columnOrder));
+    localStorage.setItem(ORDER_KEY, JSON.stringify(columnOrder));
   }, [columnOrder]);
 
   const moveColumn = (key, direction) => {
@@ -421,6 +533,20 @@ const Transactions = () => {
 
   const cancelEdit = () => { setEditingId(null); setEditData({}); };
 
+  // Cancelled/Returned/Disputed picked in a row's status: open that action
+  // for the record instead of saving the label.
+  const [statusAction, setStatusAction] = useState(null);
+  const pickStatus = (row, value) => {
+    if (!isActionStatus(value)) {
+      setEditData(d => ({ ...d, status: value }));
+      return;
+    }
+    const inv = transactions.find(t => t.id === row.rawId);
+    const record = row.isSale ? inv?.sales?.find(s => s.id === row.saleId) : inv;
+    if (!record) return;
+    setStatusAction({ kind: row.isSale ? 'sale' : 'inventory', record, status: value });
+  };
+
   // Helper: parse error response and show an informative toast, logging full detail to console
   const handleSaveError = (label, status, resJson) => {
     const details = resJson?.details;
@@ -449,6 +575,18 @@ const Transactions = () => {
         vendor_id: editData.vendorId || null,
         tracking_number: editData.tracking_number || null,
       };
+      // A purchase with a saved cashback rate takes the new card's rate at the
+      // new store, the same default the detail window applies; the server then
+      // moves the saved amount with it. One without a saved rate stays live.
+      const original = transactions.find(t => t.id === editData.rawId);
+      const cardOrStoreChanged = original && (String(original.payment_method_id ?? '') !== String(inventory.payment_method_id ?? '')
+        || String(original.vendor_id ?? '') !== String(inventory.vendor_id ?? ''));
+      if (cardOrStoreChanged && original.cashback_rate !== null && original.cashback_rate !== undefined) {
+        inventory.cashback_rate = effectiveCashbackRate({
+          payment_method: paymentMethods.find(method => String(method.id) === String(inventory.payment_method_id)),
+          vendor: platforms.find(platform => String(platform.id) === String(inventory.vendor_id)),
+        });
+      }
       const body = { inventory, sales: [] };
       if (editData.isSale) {
         const parsedSale = parseFloat(editData.sale);
@@ -521,120 +659,15 @@ const Transactions = () => {
     }
   };
 
-  // Build rows
+  // Build rows: only when the data changes, not on every click or keystroke.
+  const rows = useMemo(() => {
   const rows = [];
 
-  const getEffectiveCashbackRate = effectiveCashbackRate;
-
+  // Every purchase keeps its BUY row, sold or not; each sale adds its own SALE row.
+  // Built by the shared helper the detail window uses on every other page too.
   transactions.forEach(inv => {
-    // Per kept unit: units sent back to the store no longer carry any cost.
-    const keptUnits = keptQuantity(inv);
-    const unitTax = keptUnits > 0 ? inv.sales_tax / keptUnits : 0;
-    const unitInboundShipping = keptUnits > 0 ? inv.shipping_cost_inbound / keptUnits : 0;
-
-    // Every purchase keeps its BUY row, sold or not: it shows the purchase as
-    // it happened (every unit bought, and what it cost less store refunds).
-    // Each sale adds its own SALE row below it.
-    {
-      const displayQty = Number(inv.qty_purchased) || 0;
-      const unsoldCost = allocatedCost(inv, keptUnits);
-      const effectiveRate = getEffectiveCashbackRate(inv);
-      rows.push({
-        id: inv.id + '_unsold',
-        rawId: inv.id,
-        saleId: null,
-        isSale: false,
-        date: inv.purchase_date ? new Date(inv.purchase_date).toLocaleDateString() : '—',
-        rawDate: inv.purchase_date || null,
-        product: inv.product_name,
-        vendor: inv.vendor?.name || 'Direct',
-        vendorId: inv.vendor_id || '',
-        platform: '',
-        platformId: '',
-        qty: displayQty,
-        rawQtyOnHand: inv.qty_on_hand,
-        rawQtyPurchased: inv.qty_purchased,
-        rawCost: inv.unit_purchase_cost,
-        cost: unsoldCost,
-        rawSale: null,
-        sale: null,
-        profit: null,
-        cashback: allocatedCashback(inv, keptUnits, effectiveRate),
-        payment: inv.payment_method?.name || '',
-        paymentMethodId: inv.payment_method_id || '',
-        status: inv.status || 'PURCHASED',
-        // Shown: the arrival status Statuses uses, or Sold once none are left.
-        displayStatus: purchaseDisplayStatus(inv, purchaseArrivalStatus(inv)),
-        editStatus: purchaseEditStatus(inv),
-        soldText: partlySoldText(inv),
-        tax: Number(inv.sales_tax) || 0,
-        shipping: Number(inv.shipping_cost_inbound) || 0,
-        category: inv.category || null,
-        tracking_number: inv.tracking_number || null,
-        account: inv.account?.name || '',
-        refundedAmount: Number(inv.refunded_amount) || 0,
-        refundedUnits: Number(inv.refunded_qty) || 0,
-        orderNumber: inv.order_number || null,
-      });
-    }
-
-    if (inv.sales?.length > 0) {
-      inv.sales.forEach(sale => {
-        // Proportionally allocate tax, shipping, and fees based on qty sold vs qty purchased.
-        // Only units still out of stock count: restored units already carry their
-        // cost on the on-hand row above, and counting them here too adds them twice.
-        const heldUnits = heldSaleQuantity(sale);
-        const allocatedTax = unitTax * heldUnits;
-        const allocatedShipping = unitInboundShipping * heldUnits;
-        const economics = saleEconomics(inv, sale);
-        const totalUnitCost = allocatedCost(inv, heldUnits);
-        const profit = isRealizedSale(sale) ? economics.netProfit : 0;
-        rows.push({
-          id: sale.id,
-          rawId: inv.id,
-          saleId: sale.id,
-          isSale: true,
-          date: sale.sale_date ? new Date(sale.sale_date).toLocaleDateString() : '—',
-          rawDate: sale.sale_date || null,
-          product: inv.product_name,
-          vendor: inv.vendor?.name || 'Direct',
-          vendorId: inv.vendor_id || '',
-          platform: sale.platform?.name || '',
-          platformId: sale.platform_id || '',
-          qty: sale.quantity,
-          rawQtyOnHand: inv.qty_on_hand,
-          rawQtyPurchased: inv.qty_purchased,
-          rawCost: inv.unit_purchase_cost,
-          cost: totalUnitCost,
-          soldUnits: isRealizedSale(sale) ? keptSaleQuantity(sale) : 0,
-          restoredUnits: Number(sale.restored_qty) || 0,
-          rawSale: sale.unit_price,
-          sale: sale.unit_price * sale.quantity,
-          profit,
-          cashback: economics.cashback,
-          fees: (Number(sale.commission_fee) || 0) + (Number(sale.sale_shipping) || 0),
-          payment: inv.payment_method?.name || '',
-          paymentMethodId: inv.payment_method_id || '',
-          status: sale.status || 'SOLD',
-          // Shown and edited: the sale's step on Statuses.
-          displayStatus: saleShownStatus(sale),
-          editStatus: sale.workflow_status || undefined,
-          workflowType: sale.workflow_type || null,
-          tax: allocatedTax,
-          shipping: allocatedShipping,
-          category: inv.category || null,
-          tracking_number: inv.tracking_number || null,
-          saleTracking: sale.tracking_number || null,
-          account: inv.account?.name || '',
-          rawCommission: sale.commission_fee,
-          refundedAmount: Number(sale.refunded_amount) || 0,
-          refundedUnits: Number(sale.refunded_qty) || 0,
-          rawSaleDate: sale.sale_date,
-          rawPayoutDate: sale.payout_date,
-          saleGroupId: sale.sale_group_id || null,
-        });
-      });
-    }
+    rows.push(purchaseRow(inv));
+    (inv.sales || []).forEach(sale => rows.push(saleRow(inv, sale)));
   });
 
   // Newest day first; on the same day a sale sits above the buy it came from.
@@ -673,7 +706,11 @@ const Transactions = () => {
       members.forEach((row, i) => { row.receipt = { key: `sale:${id}`, label, index: i + 1, count: members.length }; });
     }
   }
+  return rows;
+  }, [transactions]);
 
+  // ─── Filtered rows: only when the data or a filter changes ───────────────────
+  const filteredRows = useMemo(() => {
   // ─── Dashboard date cutoff ───────────────────────────────────────────────────
   const dashDateFrom = (() => {
     if (!filterDateRange || filterDateRange === 'All Time') return null;
@@ -695,14 +732,18 @@ const Transactions = () => {
   })();
 
   // ─── Apply filters ───────────────────────────────────────────────────────────
-  const filteredRows = rows.filter(row => {
+  return rows.filter(row => {
     if (receiptFilter && row.receipt?.key !== receiptFilter.key) return false;
     if (search) {
       const q = search.toLowerCase();
       if (!row.product.toLowerCase().includes(q) && !row.vendor.toLowerCase().includes(q) && !row.platform.toLowerCase().includes(q))
         return false;
     }
-    if (filterStatus && statusKey(row.displayStatus || row.status) !== statusKey(filterStatus)) return false;
+    if (filterStatus) {
+      const { type, status } = parseStatusFilter(filterStatus);
+      if (!rowMatchesGroup(row, type)) return false;
+      if (statusKey(row.displayStatus || row.status) !== statusKey(status)) return false;
+    }
     if (filterVendorId && row.vendorId !== filterVendorId) return false;
     if (filterPlatformId && row.platformId !== filterPlatformId) return false;
     if (filterPaymentId && row.paymentMethodId !== filterPaymentId) return false;
@@ -732,6 +773,23 @@ const Transactions = () => {
     }
     return true;
   });
+  }, [rows, receiptFilter, search, filterStatus, filterVendorId, filterPlatformId, filterPaymentId,
+    filterDateRange, customRange, dashCardScope, filterTxnType, txnMode, platforms]);
+
+  // ─── Desktop paging ──────────────────────────────────────────────────────────
+  // The table shows a page at a time. A filter change starts again at page 1;
+  // the totals above still count every row the filters leave.
+  const filterKey = JSON.stringify([receiptFilter?.key, search, filterStatus, filterVendorId, filterPlatformId,
+    filterPaymentId, filterDateRange, filterTxnType, txnMode]);
+  const [paging, setPaging] = useState({ key: filterKey, page: 0 });
+  const pageCount = Math.max(1, Math.ceil(filteredRows.length / TABLE_PAGE_SIZE));
+  const page = paging.key === filterKey ? Math.min(paging.page, pageCount - 1) : 0;
+  const pageStart = page * TABLE_PAGE_SIZE;
+  const pagedRows = filteredRows.slice(pageStart, pageStart + TABLE_PAGE_SIZE);
+  const goToPage = (next) => {
+    setPaging({ key: filterKey, page: Math.max(0, Math.min(next, pageCount - 1)) });
+    tableScrollRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+  };
 
   // Every row the filters leave, in the order shown (not just the cards a phone
   // has loaded). Money goes out as plain numbers, so a spreadsheet can add it up
@@ -771,6 +829,11 @@ const Transactions = () => {
 
   // The card list below shows up to the md breakpoint.
   const phoneRows = usePhoneList(filteredRows, { query: '(max-width: 767px)' });
+  // Turned-on columns the card doesn't already show.
+  const cardColumns = columnOrder
+    .filter(key => visibleCols[key] && !CARD_BUILT_IN.includes(key))
+    .map(key => ALL_COLUMNS.find(c => c.key === key))
+    .filter(Boolean);
 
   // ─── Summary stats derived from filteredRows (respond to all active filters) ────
   // A BUY row carries its whole purchase, so cost counts BUY rows only, never
@@ -887,13 +950,13 @@ const Transactions = () => {
         <div className="flex items-center gap-2">
           <div ref={colsRef} className="relative">
             <button
-              onClick={() => setColsOpen(v => !v)}
+              onClick={toggleCols}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${colsOpen ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300' : 'border-white/10 bg-white/[0.02] text-gray-300 hover:bg-white/5'}`}
             >
               <Columns className="w-3.5 h-3.5" /> Columns
             </button>
             {colsOpen && (
-              <div className="absolute top-full right-0 mt-1.5 z-50 w-52 rounded-xl bg-[#16181d] border border-white/10 shadow-2xl p-3">
+              <div className={`absolute top-full ${colsAlignLeft ? 'left-0' : 'right-0'} mt-1.5 z-50 w-56 max-w-[calc(100vw-2rem)] max-h-[min(70vh,32rem)] overflow-y-auto overscroll-contain rounded-xl bg-[#16181d] border border-white/10 shadow-2xl p-3`}>
                 <div className="flex items-center justify-between mb-2">
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Toggle Columns</p>
                   <button
@@ -910,13 +973,13 @@ const Transactions = () => {
                         <label className="flex items-center gap-2.5 cursor-pointer flex-1">
                           <input
                             type="checkbox"
-                            checked={visibleCols[col.key]}
+                            checked={!!visibleCols[col.key]}
                             onChange={e => setVisibleCols(v => ({ ...v, [col.key]: e.target.checked }))}
                             className="w-3.5 h-3.5 rounded border-gray-600 bg-gray-800 accent-indigo-500 cursor-pointer"
                           />
                           <span className="text-xs text-gray-300 group-hover:text-white transition-colors">{col.label}</span>
                         </label>
-                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity">
                           <button
                             onClick={() => moveColumn(col.key, -1)}
                             disabled={index === 0}
@@ -1023,7 +1086,11 @@ const Transactions = () => {
               className="bg-[#16181d] border border-white/5 rounded-lg px-3 py-2 text-sm text-gray-300 focus:outline-none focus:border-white/20 appearance-none"
             >
               <option value="">All Statuses</option>
-              {FILTER_STATUSES.map(s => <option key={s} value={s}>{s === 'SOLD' ? 'Sold (none left)' : anyStatusLabel(s)}</option>)}
+              {FILTER_STATUS_GROUPS.map(g => (
+                <optgroup key={g.type} label={g.label}>
+                  {g.statuses.map(s => <option key={s} value={`${g.type}:${s}`}>{s === 'SOLD' ? 'Sold (none left)' : anyStatusLabel(s)}</option>)}
+                </optgroup>
+              ))}
             </select>
             <select
               aria-label="Filter by store"
@@ -1139,8 +1206,9 @@ const Transactions = () => {
         </div>
       )}
 
-      {/* Mobile card list — shown only on small screens */}
-      <div className="md:hidden space-y-2 mb-4">
+      {/* Mobile card list — phones only */}
+      {isPhone && (
+      <div className="txn-card-list space-y-2 mb-4">
         {filteredRows.length === 0 && (
           <div className="text-center text-gray-500 text-sm py-8">
             {isLoading ? 'Loading transactions...' : rows.length === 0 ? 'No transactions recorded yet.' : 'No results match your filters.'}
@@ -1179,6 +1247,26 @@ const Transactions = () => {
               <RowStatus row={row} />
               <ReceiptTag receipt={row.receipt} onPick={pickReceipt} />
             </div>
+
+            {/* Columns turned on in the Columns menu, in their order. Fields
+                this row has nothing for are left out. */}
+            {(() => {
+              const fields = cardColumns
+                .map(col => ({ col, value: columnValue(col.key, row) }))
+                // Qty is on by default: a card names it only when it's more than one.
+                .filter(f => f.value != null && !(f.col.key === 'qty' && Number(row.qty) <= 1));
+              if (!fields.length) return null;
+              return (
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5">
+                  {fields.map(({ col, value }) => (
+                    <div key={col.key} className={`min-w-0 ${col.key === 'notes' || col.key === 'tracking' ? 'col-span-2' : ''}`}>
+                      <dt className="text-[11px] text-gray-600 uppercase tracking-wider">{col.label}</dt>
+                      <dd className="min-w-0">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              );
+            })()}
 
             {/* Bottom row: cost → sale → profit */}
             {/* Wraps on narrow phones: five money columns don't fit one line at 360px. */}
@@ -1242,6 +1330,7 @@ const Transactions = () => {
         ))}
         <ShowMoreButton hiddenCount={phoneRows.hiddenCount} onClick={phoneRows.showMore} />
       </div>
+      )}
 
       <ConfirmDialog
         open={!!deleteTarget}
@@ -1260,18 +1349,19 @@ const Transactions = () => {
         onClose={() => setDeleteTarget(null)}
       />
 
-      {/* Top scrollbar mirror — hidden on mobile, shown md+ */}
+      {!isPhone && (<>
+      {/* Top scrollbar mirror — tablet and up */}
       <div
         ref={topScrollRef}
         onScroll={handleTopScroll}
-        className="hidden md:block overflow-x-auto mb-1 table-scrollbar"
+        className="overflow-x-auto mb-1 table-scrollbar"
         style={{ height: '12px' }}
       >
-        <div style={{ width: tableScrollWidth, height: '1px' }} />
+        <div ref={topScrollInnerRef} style={{ height: '1px' }} />
       </div>
 
-      {/* Table — hidden on mobile, shown md+ */}
-      <div ref={tableScrollRef} onScroll={handleTableScroll} className="hidden md:block card overflow-x-auto bg-[#0f1115] table-scrollbar">
+      {/* Table — tablet and up */}
+      <div ref={tableScrollRef} onScroll={handleTableScroll} className="card overflow-x-auto bg-[#0f1115] table-scrollbar">
         <table className="txn-table w-full text-left whitespace-nowrap">
           <thead>
             <tr className="border-b border-white/[0.06] text-[11px] uppercase font-semibold text-gray-500 tracking-widest">
@@ -1301,7 +1391,10 @@ const Transactions = () => {
                   date: 'min-w-[100px]', product: 'min-w-40', vendor: 'min-w-[120px]', platform: 'min-w-[120px]',
                   qty: 'w-16 text-center', cost: 'min-w-[90px]', sale: 'min-w-[90px]', commission: 'min-w-[90px]', profit: 'min-w-[90px]',
                   cashback: 'min-w-[90px]', payment: 'min-w-[160px]', status: 'min-w-[130px]', retail: 'min-w-[100px]',
-                  tax: 'min-w-[90px]', shipping: 'min-w-[90px]', category: 'min-w-[110px]', tracking: 'min-w-[120px]'
+                  tax: 'min-w-[90px]', shipping: 'min-w-[90px]', category: 'min-w-[110px]', tracking: 'min-w-[120px]',
+                  account: 'min-w-[130px]', orderNumber: 'min-w-[120px]', buyer: 'min-w-[120px]', unitCost: 'min-w-[90px]',
+                  shipOut: 'min-w-[100px]', taxCollected: 'min-w-[100px]', refunded: 'min-w-[100px]', payoutDate: 'min-w-[100px]',
+                  paid: 'min-w-[110px]', payoutAccount: 'min-w-[130px]', notes: 'min-w-[200px]'
                 };
                 
                 return (
@@ -1321,7 +1414,7 @@ const Transactions = () => {
                 </td>
               </tr>
             )}
-            {filteredRows.map((row) => {
+            {pagedRows.map((row) => {
               const isEditing = editingId === row.id;
               return (
                 <tr
@@ -1498,8 +1591,8 @@ const Transactions = () => {
                             <EditSelect
                               label="Status"
                               value={editData.status}
-                              onChange={v => setEditData(d => ({ ...d, status: v }))}
-                              options={(row.isSale ? (row.editStatus ? correctableSaleStatuses(row.workflowType) : SALE_STATUSES) : STATUSES).map(s => ({ id: s, name: anyStatusLabel(s) }))}
+                              onChange={v => pickStatus(row, v)}
+                              options={withCurrent(row.isSale ? (row.editStatus ? correctableSaleStatuses(row.workflowType) : SALE_STATUSES) : STATUSES, editData.status).map(s => ({ id: s, name: anyStatusLabel(s) }))}
                               placeholder=""
                             />
                           ) : <span className="flex flex-wrap items-center gap-x-2 gap-y-1"><RowStatus row={row} /></span>}
@@ -1533,7 +1626,9 @@ const Transactions = () => {
                       );
                       case 'tracking': return (
                         <td key="tracking" className="px-4 py-3.5">
-                          {isEditing ? (
+                          {/* The input edits the purchase's inbound number, so only a
+                              buy row offers it; a sale row keeps showing its own. */}
+                          {isEditing && !row.isSale ? (
                             <input
                               type="text"
                               aria-label="Tracking number"
@@ -1542,23 +1637,21 @@ const Transactions = () => {
                               placeholder="Tracking #"
                               className="bg-[#0d0d18] border border-indigo-500/40 rounded px-1.5 py-0.5 text-xs text-white focus:outline-none focus:border-indigo-400 w-28 truncate"
                             />
-                          ) : (() => {
-                            const carrier = detectCarrier(row.tracking_number);
-                            if (!carrier) return <span className="text-gray-600">—</span>;
-                            return (
-                              <button
-                                type="button"
-                                title={`Copy: ${row.tracking_number}`}
-                                onClick={() => navigator.clipboard.writeText(row.tracking_number)}
-                                className={`px-2 py-0.5 rounded text-[11px] font-bold tracking-wider border cursor-pointer hover:opacity-80 transition-opacity ${carrier.color}`}
-                              >
-                                {carrier.label}
-                              </button>
-                            );
-                          })()}
+                          ) : (columnValue('tracking', row) ?? <span className="text-gray-600">—</span>)}
                         </td>
                       );
-                      default: return null;
+                      // Read-only columns: Store Account, Order #, Buyer, Unit Cost,
+                      // Ship-out Cost, Tax Collected, Refunded, Payout Date, Paid,
+                      // Payout Account and Notes.
+                      default: {
+                        if (!ALL_COLUMNS.some(c => c.key === colKey)) return null;
+                        const wide = colKey === 'notes' ? 'max-w-[260px]' : 'max-w-[180px]';
+                        return (
+                          <td key={colKey} className={`px-4 py-3.5 ${wide}`}>
+                            {columnValue(colKey, row) ?? <span className="text-gray-600">—</span>}
+                          </td>
+                        );
+                      }
                     }
                   })}
 
@@ -1620,21 +1713,32 @@ const Transactions = () => {
       </div>
 
       {/* Footer */}
-      <div className="flex items-center justify-between mt-4 px-2 pb-10">
+      <div className="flex flex-wrap items-center justify-between gap-3 mt-4 px-2 pb-10">
         <div className="text-xs text-gray-500 font-medium">
-          Showing {filteredRows.length}{filteredRows.length !== rows.length ? ` of ${rows.length}` : ''} records
+          {filteredRows.length > TABLE_PAGE_SIZE
+            ? `Showing ${pageStart + 1}–${pageStart + pagedRows.length} of ${filteredRows.length} records`
+            : `Showing ${filteredRows.length}${filteredRows.length !== rows.length ? ` of ${rows.length}` : ''} records`}
         </div>
+        {pageCount > 1 && (
         <div className="flex items-center gap-3">
-          <button type="button" aria-label="Previous page" className="w-7 h-7 flex items-center justify-center rounded border border-white/5 bg-[#16181d] text-gray-500 hover:bg-white/5 transition-colors">
+          <button type="button" aria-label="Previous page" disabled={page === 0} onClick={() => goToPage(page - 1)} className="w-7 h-7 flex items-center justify-center rounded border border-white/5 bg-[#16181d] text-gray-500 hover:bg-white/5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
             <ChevronLeft className="w-4 h-4" />
           </button>
-          <span className="text-xs text-gray-400 font-medium">Page 1 of 1</span>
-          <button type="button" aria-label="Next page" className="w-7 h-7 flex items-center justify-center rounded border border-white/5 bg-[#16181d] text-gray-500 hover:bg-white/5 transition-colors">
+          <span className="text-xs text-gray-400 font-medium">Page {page + 1} of {pageCount}</span>
+          <button type="button" aria-label="Next page" disabled={page >= pageCount - 1} onClick={() => goToPage(page + 1)} className="w-7 h-7 flex items-center justify-center rounded border border-white/5 bg-[#16181d] text-gray-500 hover:bg-white/5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
+        )}
       </div>
+      </>)}
     </div>
+
+    <StatusActionDialog
+      request={statusAction}
+      onClose={() => setStatusAction(null)}
+      onDone={() => { setStatusAction(null); cancelEdit(); }}
+    />
 
     {/* Transaction Detail Modal */}
     {expandedRow && (

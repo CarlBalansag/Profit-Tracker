@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, ChevronDown, CreditCard as CreditCardIcon, Sparkles } from 'lucide-react';
 import { recordStatusLabel } from '../../data/statusWorkflow';
 import { pointsFromDollars, pointsUnit } from '../../utils/cardRewards';
+import ItemNameButton from '../UI/ItemNameButton';
 
 // Points cards: the dollar figures are the points' dollar value
 // (multiplier x point value); these show the points themselves.
@@ -68,8 +69,8 @@ function ItemRow({ item, card }) {
       >
         <td style={{ padding: '12px 16px 12px 0' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ color: 'var(--text-primary)', fontSize: 14, fontWeight: 600, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {item.product}
+            <span style={{ color: 'var(--text-primary)', fontSize: 14, fontWeight: 600, maxWidth: 260, minWidth: 0, display: 'flex' }}>
+              <ItemNameButton inventoryId={item.id} saleId={item.saleId} account={item.account} storeId={item.storeId}>{item.product}</ItemNameButton>
             </span>
             <StatusBadge status={item.status} />
           </div>

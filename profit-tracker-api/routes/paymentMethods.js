@@ -5,10 +5,10 @@ const { validateBody } = require('../middleware/validate');
 const { paymentMethod, reworkPrompt } = require('../validation/schemas');
 const { resolveRewardFields } = require('../services/cardRewards');
 const linkedCards = require('../services/linkedCards');
-const { publishCalendarFeed } = require('../services/calendarFeed');
+const { queueCalendarFeed } = require('../services/calendarFeed');
 const activityLog = require('../services/activityLog');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
-const { Decimal, batchCost, isRealizedSale } = require('../services/decimalFinance');
+const { Decimal, batchCost, isRealizedSale, COUNTING_PURCHASE_WHERE } = require('../services/decimalFinance');
 
 const isAuthenticated = (req, res, next) => {
   if (req.user) return next();
@@ -40,7 +40,7 @@ router.get('/', isAuthenticated, async (req, res, next) => {
     const [storedMethods, inventories, labelSales] = await Promise.all([
       prisma.paymentMethod.findMany({ where: { user_id: req.user.id } }),
       prisma.inventory.findMany({
-        where: { user_id: req.user.id, payment_method_id: { not: null } },
+        where: { user_id: req.user.id, payment_method_id: { not: null }, ...COUNTING_PURCHASE_WHERE },
         select: {
           payment_method_id: true, unit_purchase_cost: true, qty_purchased: true,
           sales_tax: true, shipping_cost_inbound: true, fees: true, gift_card_amount: true,
@@ -114,7 +114,7 @@ router.post('/', isAuthenticated, validateBody(paymentMethod), async (req, res, 
         is_personal: is_personal === true || is_personal === 'true',
       }
     })));
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ ...parseRates(method), activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
@@ -169,7 +169,7 @@ router.put('/:id', isAuthenticated, validateBody(paymentMethod), async (req, res
         is_personal: is_personal !== undefined ? (is_personal === true || is_personal === 'true') : existing.is_personal,
       }
     })));
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ ...parseRates(updated), activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
@@ -211,7 +211,7 @@ router.delete('/:id', isAuthenticated, async (req, res, next) => {
     const { activity } = await prisma.$transaction((tx) => activityLog.trackSetupChange(tx, req.user.id, {
       action: 'delete', recordType: 'card', id,
     }, () => tx.paymentMethod.delete({ where: { id } })));
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ success: true, activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);

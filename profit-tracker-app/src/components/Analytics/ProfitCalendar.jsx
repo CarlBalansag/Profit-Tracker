@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
 import { Panel } from './Motion';
+import ItemNameButton from '../UI/ItemNameButton';
 
 const MotionDiv = motion.div;
 const MotionLi = motion.li;
@@ -155,7 +156,7 @@ function DayPanel({ dayKey, day, onClose }) {
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-[var(--dp-text-primary)]" title={item.product}>{item.product}</div>
+                    <div className="flex min-w-0 text-xs font-semibold text-[var(--dp-text-primary)]"><ItemNameButton inventoryId={item.inventory_id} saleId={item.id} title={item.product} account={item.account} storeId={item.storeId}>{item.product}</ItemNameButton></div>
                     <div className="text-[10px] text-[var(--dp-text-label)]">
                       {[item.platform, item.units > 1 ? `${item.units} units` : null].filter(Boolean).join(' · ') || 'Direct'}
                     </div>

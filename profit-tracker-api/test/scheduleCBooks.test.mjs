@@ -53,7 +53,9 @@ describe('Schedule C books', () => {
   });
 
   it('leaves out cancelled purchases and cancelled, returned or disputed sales', () => {
-    const cancelled = { ...batchB(salesB()), cancelled_at: '2026-02-21T12:00:00Z' };
+    // No sales on the cancelled order: sales of a cancelled purchase still count
+    // (see cancelledPurchaseTotals.test.mjs); only its cost is left out.
+    const cancelled = { ...batchB([]), cancelled_at: '2026-02-21T12:00:00Z' };
     const sales = salesA(); sales[1].status = 'RETURNED';
     const y = scheduleCBooks({ inventories: [batchA(sales), cancelled], year: 2026, worksheet: worksheet() });
     expect(line(y, '1')).toBe('0.00');
@@ -67,7 +69,8 @@ describe('Schedule C books', () => {
     const y = scheduleCBooks({ inventories: [batchA(sales)], year: 2026, worksheet: worksheet() });
     expect(line(y, '4')).toBe('57.50');
     expect(part3(y, '41')).toBe('115.00');
-    expect(y.checks.salesWithRestoredUnits).toBe(1);
+    // A partial return (the buyer kept a unit) is normal now, not a problem.
+    expect(y.checks.salesWithRestoredUnits).toBe(0);
   });
 
   it('uses refunded units and store refunds in the unit cost', () => {

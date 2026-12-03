@@ -13,13 +13,15 @@ const prisma = require('../prisma');
 const { decimal } = require('../services/money');
 const { listRefunds, recordRefund, removeRefund, fullRefund } = require('../services/refunds');
 const activityLog = require('../services/activityLog');
-const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, keptSaleQuantity } = require('../services/decimalFinance');
+const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, heldSaleQuantity, countsAsPurchase, COUNTING_PURCHASE_WHERE, cashbackAfterEdit } = require('../services/decimalFinance');
 const { payoutStatus } = require('../services/payoutStatus');
 const { markSalesPaid } = require('../services/markSalesPaid');
 const bookkeeping = require('../services/bookkeeping');
 const { normalizeExternalId, findExpenseByExternalId, duplicateError, isExternalIdConflict } = require('../services/expenseExternalId');
 const { MANUAL_EXPENSE_CATEGORIES, normalizeExpenseCategory } = require('../services/expenseCategories');
 const statusTransitions = require('../services/statusTransitions');
+const { nextOnHand } = require('../services/transactionEdit');
+const { cancelPurchase } = require('../services/cancelPurchase');
 const { saleTaxFields } = require('../services/saleTax');
 const { detectCarrier } = require('../services/tracking');
 const { computeCardDashboard, nextDueDate } = require('../services/cardNetToPay');
@@ -33,6 +35,7 @@ const cashoutService = require('../services/cashouts/service');
 const { presentDeal } = require('../services/cashouts/dealPresenter');
 const cashoutCommits = require('../services/cashouts/commits');
 const { logPurchase } = require('../services/cashouts/logPurchase');
+const { checkAmazonOrderNumber } = require('../services/amazonOrderRule');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const { logCashout } = require('../services/cashouts/activityEvents');
 const { listTodos, GROUPS: TODO_GROUPS } = require('../services/todos');
@@ -368,6 +371,10 @@ async function updateSaleShipment(tx, userId, existing, { tracking_number, carri
     if (!valid.includes(normalized)) {
       throw Object.assign(new Error(`Invalid status for this sale's workflow. Must be one of: ${valid.join(', ')}`), { toolError: true });
     }
+    const refusal = statusTransitions.exceptionStatusRefusal(normalized, existing.workflow_status);
+    if (refusal) {
+      throw Object.assign(new Error(`${refusal.message}. Use void_sale for a sale that was never real.`), { toolError: true });
+    }
     if (statusTransitions.reopensRestoredSale(existing, { workflow_status: normalized })) {
       throw Object.assign(new Error(statusTransitions.REOPEN_REFUSED_MESSAGE), { toolError: true });
     }
@@ -381,7 +388,7 @@ async function updateSaleShipment(tx, userId, existing, { tracking_number, carri
     if (normalized !== existing.workflow_status) {
       data.workflow_status = normalized;
       data.workflow_status_changed_at = new Date();
-      Object.assign(data, statusTransitions.legacySaleStatusPatch(normalized));
+      Object.assign(data, statusTransitions.legacySaleStatusPatch(normalized), statusTransitions.leaveExceptionPatch(existing, normalized));
       changes.push({ field: 'workflow_status', oldValue: existing.workflow_status, newValue: normalized });
     }
   }
@@ -555,7 +562,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     },
   }, async ({ status, availability, return_closing_within_days, limit, offset }) => {
     const inventories = await prisma.inventory.findMany({
-      where: { user_id: userId },
+      // A cancel you weren't charged for is not stock (same as the Inventory page).
+      where: { user_id: userId, ...COUNTING_PURCHASE_WHERE },
       include: { vendor: true, account: { select: { name: true } } },
       orderBy: { purchase_date: 'desc' },
     });
@@ -628,19 +636,17 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     description: 'Overall cash-flow snapshot: owed to you (sold but unpaid/short-paid), spend, and on-hand inventory value, broken down by buyer (the sale\'s marketplace/cashout), plus market value and unrealized profit of priced stock.',
     inputSchema: {},
   }, async () => {
-    const [inventories, sales] = await Promise.all([
+    const [allInventories, sales] = await Promise.all([
       prisma.inventory.findMany({ where: { user_id: userId } }),
       prisma.sales.findMany({ where: { inventory: { user_id: userId } }, include: { inventory: true, platform: true } }),
     ]);
+    const inventories = allInventories.filter(countsAsPurchase);
     const spent = inventories.reduce((sum, inv) => sum.plus(batchCost(inv)), decimal(0));
     const onHand = inventories.reduce((sum, inv) => sum.plus(allocatedCost(inv, inv.qty_on_hand)), decimal(0));
 
     // Market-value view over live (not cancelled) stock. Unpriced rows are
     // counted, not valued, so unrealized_profit only compares like with like.
-    const isCancelledPurchase = (inv) => Boolean(inv.cancelled_at)
-      || inv.receiving_status === 'CANCELLED'
-      || String(inv.status || '').toUpperCase() === 'CANCELLED';
-    const liveStock = inventories.filter((inv) => !isCancelledPurchase(inv) && inv.qty_on_hand > 0);
+    const liveStock = inventories.filter((inv) => inv.qty_on_hand > 0);
     const pricedStock = liveStock.filter((inv) => inv.market_value !== null && inv.market_value !== undefined);
     const marketValueOnHand = pricedStock.reduce((sum, inv) => sum.plus(decimal(inv.market_value).times(inv.qty_on_hand)), decimal(0));
     const pricedCostBasis = pricedStock.reduce((sum, inv) => sum.plus(allocatedCost(inv, inv.qty_on_hand)), decimal(0));
@@ -818,12 +824,14 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       card_used: z.string().min(1).describe('Existing payment method name, e.g. "Chase College".'),
       purchase_date: z.string().describe('YYYY-MM-DD'),
       tax_exempt: z.boolean().optional(),
-      order_number: z.string().optional(),
+      order_number: z.string().optional().describe('Required for an Amazon purchase when the user has email automation reading Amazon (3-7-7 digits, e.g. 111-1234567-1234567, from Your Orders > order details); the call is refused without it. Optional for other stores.'),
       tracking_number: z.string().optional(),
       carrier: z.string().optional().describe('Set explicitly if known; otherwise auto-detected from the tracking number.'),
     },
   }, async ({ item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier }) => {
     try {
+      // Checked first, by store name, so a refusal never leaves a new store behind.
+      order_number = await checkAmazonOrderNumber(prisma, userId, { vendorName: String(store || '').trim(), orderNumber: order_number });
       const wantsAccount = Boolean(account && account.trim());
       // A named account needs a store that already exists, so nothing is
       // created when the account can't be found.
@@ -851,6 +859,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           carrier: carrier || null,
         },
       })));
+      await require('../services/email/linkLogged').linkLoggedPurchases(prisma, userId, [created.id])
+        .catch((err) => console.error('[email] linking a logged purchase failed:', err?.code || err?.name));
       await logWrite(userId, apiKeyId, 'add_purchase', { item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier });
       return jsonResult({
         id: created.id,
@@ -1153,10 +1163,13 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         let newQtyPurchased = existing.qty_purchased;
         let newQtyOnHand = existing.qty_on_hand;
         if (qty !== undefined) {
-          const sold = existing.qty_purchased - existing.qty_on_hand;
-          if (qty < sold) throw Object.assign(new Error(`Cannot set qty below ${sold}, the amount already sold from this purchase`), { toolError: true });
+          // On hand moves by the change, so a count corrected by hand survives.
+          const sales = await tx.sales.findMany({ where: { inventory_id: purchase_id } });
+          const outOfStock = sales.reduce((sum, sale) => sum + statusTransitions.unitsHeld(sale), 0) + (existing.refunded_qty || 0);
+          const minimum = Math.max(outOfStock, existing.qty_purchased - existing.qty_on_hand);
+          newQtyOnHand = nextOnHand(existing, { purchased: qty });
+          if (qty < outOfStock || newQtyOnHand < 0) throw Object.assign(new Error(`Cannot set qty below ${minimum}, the amount already sold or out of stock from this purchase`), { toolError: true });
           newQtyPurchased = qty;
-          newQtyOnHand = qty - sold;
         }
 
         const data = {};
@@ -1205,6 +1218,13 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         }
         if (tax_exempt !== undefined && tax_exempt !== existing.tax_exempt) { data.tax_exempt = tax_exempt; changes.push({ field: 'tax_exempt', oldValue: existing.tax_exempt, newValue: tax_exempt }); }
         if (notes !== undefined && notes !== (existing.notes || '')) { data.notes = notes; changes.push({ field: 'notes', oldValue: existing.notes, newValue: notes }); }
+
+        // A saved cashback amount follows a change to cost or quantity.
+        const nextCashback = cashbackAfterEdit(existing, data);
+        if (nextCashback !== undefined && nextCashback !== toNum(existing.cashback_earned)) {
+          data.cashback_earned = nextCashback;
+          changes.push({ field: 'cashback_earned', oldValue: existing.cashback_earned, newValue: nextCashback });
+        }
 
         if (Object.keys(data).length === 0) return existing;
 
@@ -1451,12 +1471,12 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           where: { user_id: userId, name: { equals: name, mode: 'insensitive' } },
         });
         if (existing) throw toolError(`A platform named "${existing.name}" (${existing.type}) already exists`);
-        // Same defaults as POST /api/platforms. fee_pct_decimal is filled by
-        // the database trigger; workflow_preset is left unset there too.
+        // Same defaults as POST /api/platforms: fee_pct_decimal is filled by
+        // the database trigger, and a cashout takes the cash-out steps.
         const { result: platform } = await activityLog.trackSetupChange(tx, userId, {
           action: 'create', recordType: 'platform', source: 'assistant',
         }, () => tx.platform.create({
-          data: { user_id: userId, name, type, fee_pct: fee_pct ?? 0 },
+          data: { user_id: userId, name, type, fee_pct: fee_pct ?? 0, workflow_preset: statusTransitions.presetForType(type) },
         }));
         await recordChanges(tx, userId, 'Platform', platform.id, [
           { field: 'created', oldValue: null, newValue: `${platform.name} (${platform.type})` },
@@ -1778,13 +1798,14 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     || String(sale.status || '').toUpperCase() === 'CANCELLED';
 
   server.registerTool('void_purchase', {
-    description: 'Void a mistaken purchase by cancelling it; its sales must be voided first.',
+    description: 'Void a mistaken or cancelled purchase; its sales must be voided first. Set charged true when the store charged the card and refunded it (records the rest of the charge as one refund dated today); leave it out when the order was never charged (it then counts nowhere).',
     inputSchema: z.object({
       purchase_id: z.string().uuid(),
       reason: z.string().trim().min(1).max(500),
+      charged: z.boolean().optional(),
       confirm: confirmFlag,
     }).strict(),
-  }, async ({ purchase_id, reason, confirm }) => {
+  }, async ({ purchase_id, reason, charged, confirm }) => {
     try {
       const updated = await prisma.$transaction(async (tx) => {
         const existing = await tx.inventory.findUnique({ where: { id: purchase_id } });
@@ -1803,7 +1824,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         // either committed (and is seen below) or waits for this to finish.
         const claim = await tx.inventory.updateMany({
           where: { id: purchase_id, user_id: userId, cancelled_at: null },
-          data: { void_reason: reason },
+          data: { qty_on_hand: { increment: 0 } },
         });
         if (claim.count !== 1) throw toolError('Purchase was already cancelled');
 
@@ -1816,21 +1837,22 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           throw toolError(`Purchase still has ${live.length} sale(s) that are not voided or cancelled; void them first: ${live.map((s) => s.id).join(', ')}`);
         }
 
-        const transition = await statusTransitions.applyTransition(tx, 'inventory', existing, 'cancel', { user_id: userId });
-        await activityLog.logStatus(tx, userId, 'inventory', existing,
-          { ...transition, data: { ...transition.data, void_reason: reason } },
-          { source: 'assistant' });
+        const { result: cancelled } = await cancelPurchase(tx, userId, existing, {
+          charged: charged === true, source: 'assistant', voidReason: reason,
+        });
+        const transition = cancelled.transition;
         await recordChanges(tx, userId, 'Inventory', purchase_id, [
           { field: 'voided', oldValue: null, newValue: new Date(transition.record.cancelled_at).toISOString() },
           { field: 'void_reason', oldValue: existing.void_reason ?? null, newValue: reason },
         ]);
         return transition.record;
       });
-      await logWrite(userId, apiKeyId, 'void_purchase', { purchase_id, reason, confirm });
+      await logWrite(userId, apiKeyId, 'void_purchase', { purchase_id, reason, charged, confirm });
       return jsonResult({
         id: updated.id,
         item: updated.product_name,
         cancelled_at: new Date(updated.cancelled_at).toISOString(),
+        cancel_kind: updated.cancel_kind,
         void_reason: updated.void_reason,
       });
     } catch (err) {
@@ -2521,7 +2543,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         const econ = saleEconomics(inv, sale);
         const qty = Number(sale.quantity) || 0;
         // Units the buyer kept, out of the units the batch kept after store returns.
-        const kept = keptSaleQuantity(sale);
+        const kept = heldSaleQuantity(sale);
         const purchased = keptQuantity(inv);
         totals.units_sold += kept;
         totals.cost_of_units_sold = totals.cost_of_units_sold.plus(econ.cost);
@@ -2565,7 +2587,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         const inv = sale.inventory;
         productName = inv.product_name;
         // One sale: its cost is the allocated cost of its own units.
-        const qty = keptSaleQuantity(sale);
+        const qty = heldSaleQuantity(sale);
         totals.units_bought = qty;
         totals.units_on_hand = null;
         totals.total_cost = allocatedCost(inv, qty);
@@ -2947,7 +2969,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       item_name: z.string().optional().describe('Defaults to deal_name if omitted.'),
       quantity: z.number().int().min(1),
       tracking_codes: z.array(z.string()).optional().describe('Tracking numbers, 24 characters or fewer each. Give them only once the item has shipped: they commit to the cashout now. Omit (or pass []) to log it as pending and commit later with commit_cashout_purchase.'),
-      order_number: z.string().max(100).optional().describe('The store\'s order number. Saved on the purchase and used to refuse logging the same order for the same deal item twice.'),
+      order_number: z.string().max(100).optional().describe('The store\'s order number. Saved on the purchase and used to refuse logging the same order for the same deal item twice. Required when the store is Amazon and the user has email automation reading Amazon (3-7-7 digits, e.g. 111-1234567-1234567, from Your Orders > order details); the call is refused without it.'),
       insured_value: z.number().min(200).max(1500).optional().describe('Only used when tracking is sent now.'),
       store: z.string().describe('Where you actually bought it (an existing Vendor by name, case-insensitive).'),
       account: z.string().optional().describe('Optional: which of your saved accounts at that store you bought on -- name, username, email or id from list_store_accounts.'),

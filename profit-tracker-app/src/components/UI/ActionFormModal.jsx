@@ -19,13 +19,21 @@ import { fieldsForAction } from '../../data/statusActions';
 const initialValues = (fields, record) => {
   const values = {};
   for (const field of fields) {
-    if (field.name === 'quantity') values[field.name] = String(Number(record?.quantity) || 0);
+    if (field.initial) values[field.name] = field.initial(record);
+    else if (field.name === 'quantity') values[field.name] = String(Number(record?.quantity) || 0);
     else if (field.name === 'qty_on_hand') values[field.name] = String(Number(record?.qty_on_hand) || 0);
-    else if (field.type === 'select') values[field.name] = '';
     else values[field.name] = '';
+  }
+  // A field worked out from another (a refund from the units back) starts
+  // from that field's first value.
+  for (const field of fields) {
+    if (field.derive) values[field.name] = field.derive(values);
   }
   return values;
 };
+
+// A field with `showWhen` is shown, checked and sent only while it applies.
+const visible = (field, values) => !field.showWhen || field.showWhen(values);
 
 // A field's own option list, or the one derived from the values entered so far
 // (the sale status list depends on the chosen workflow type).
@@ -39,14 +47,15 @@ const ActionFormModal = ({ open, action, label, kind, record, descriptor, conseq
 
   if (!open) return null;
 
-  const missing = fields.some((f) => f.required && String(values[f.name] ?? '').trim() === '');
+  const shown = fields.filter((f) => visible(f, values));
+  const missing = shown.some((f) => f.required && String(values[f.name] ?? '').trim() === '');
   const canSubmit = !missing && !busy;
 
   const submit = (event) => {
     event.preventDefault();
     if (!canSubmit) return;
     const payload = {};
-    for (const field of fields) {
+    for (const field of shown) {
       const raw = String(values[field.name] ?? '').trim();
       if (raw === '') continue;
       payload[field.name] = field.type === 'number' ? Number(raw) : raw;
@@ -87,7 +96,7 @@ const ActionFormModal = ({ open, action, label, kind, record, descriptor, conseq
               {consequence}
             </p>
           )}
-          {fields.map((field, index) => {
+          {shown.map((field, index) => {
             const id = `action-field-${field.name}`;
             const common = {
               id,
@@ -99,7 +108,7 @@ const ActionFormModal = ({ open, action, label, kind, record, descriptor, conseq
               onChange: (e) => setValues((prev) => {
                 const next = { ...prev, [field.name]: e.target.value };
                 for (const dependent of fields) {
-                  if (dependent.dependsOn === field.name) next[dependent.name] = '';
+                  if (dependent.dependsOn === field.name) next[dependent.name] = dependent.derive ? dependent.derive(next) : '';
                 }
                 return next;
               }),
@@ -122,7 +131,7 @@ const ActionFormModal = ({ open, action, label, kind, record, descriptor, conseq
                     type={field.type}
                     min={field.min}
                     max={field.max}
-                    step={field.type === 'number' ? 1 : undefined}
+                    step={field.type === 'number' ? (field.step ?? 1) : undefined}
                   />
                 )}
                 {field.hint && <p className="text-[11px] text-gray-600 mt-1">{field.hint}</p>}
@@ -136,14 +145,14 @@ const ActionFormModal = ({ open, action, label, kind, record, descriptor, conseq
             type="button"
             disabled={busy}
             onClick={onClose}
-            className="px-3 h-8 rounded-lg border border-white/10 text-xs font-medium text-gray-300 hover:bg-white/5 disabled:opacity-50 transition-colors"
+            className="px-3 h-8 max-md:h-11 rounded-lg border border-white/10 text-xs font-medium text-gray-300 hover:bg-white/5 disabled:opacity-50 transition-colors"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={!canSubmit}
-            className="px-3 h-8 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+            className="px-3 h-8 max-md:h-11 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
           >
             {busy ? 'Saving…' : 'Save'}
           </button>

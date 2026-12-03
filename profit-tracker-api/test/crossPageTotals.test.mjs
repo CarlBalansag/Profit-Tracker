@@ -98,9 +98,11 @@ describe('Transactions Total Cost matches Analytics purchase spend', () => {
     expect(after.inventoryValue).toBe(520);
   });
 
-  it('keeps the cost on the sale row when a status edit leaves the units out of stock', async () => {
+  // A status edit can't cancel a sale any more (Cancel Sale does, and puts
+  // the units back): the edit is refused and the totals still agree.
+  it('refuses a status edit to Cancelled and keeps the totals matched', async () => {
     const done = await json('PUT', `/api/sales/${ids.sale}`, { status: 'CANCELLED' });
-    expect(done.status).toBe(200);
+    expect(done.status).toBe(400);
     const items = (await json('GET', '/api/inventory')).body;
     expect(items[0].qty_on_hand).toBe(3);
     await expectBothMatch();

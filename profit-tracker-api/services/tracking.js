@@ -157,6 +157,38 @@ async function refreshExtraBoxes(prisma, userId, sale, clients) {
   return info;
 }
 
+// Checks one extra box of a sale on its own (the box's own Check Status).
+// The result goes on every sale of this user shipped with the same first box,
+// each keeping its other boxes' results. When that box was the last one not
+// yet delivered and the first box's last check said Delivered, the sale is
+// marked delivered too, same as the full check does.
+async function refreshOneExtraBox({ prisma, userId, sale, boxNumber, clients }) {
+  const result = clients ? await refreshTracking(boxNumber, clients) : await refreshTracking(boxNumber);
+  const saleRows = await prisma.sales.findMany({
+    where: { tracking_number: sale.tracking_number, inventory: { user_id: userId } },
+  });
+  return prisma.$transaction(async (tx) => {
+    const updated = { box_info: result, sales: [], advanced: [] };
+    for (const row of saleRows) {
+      const extra_tracking_info = { ...(row.extra_tracking_info || {}), [boxNumber]: result };
+      await tx.sales.update({ where: { id: row.id }, data: { extra_tracking_info } });
+      let record = { ...row, extra_tracking_info };
+      const firstDelivered = Boolean(row.tracking_info?.trackable) && row.tracking_info?.status === DELIVERED_STATUS;
+      const eligible = statusTransitions.SYSTEM_ACTION_FROM.sale.mark_delivered.includes(row.workflow_status);
+      if (firstDelivered && eligible && extraBoxesDelivered(record)) {
+        const deliveredAt = result.deliveredAt || result.checkedAt;
+        const done = await statusTransitions.applyTransition(
+          tx, 'sale', row, 'mark_delivered', { delivered_at: deliveredAt, user_id: userId },
+        );
+        record = { ...done.record, extra_tracking_info };
+        updated.advanced.push({ kind: 'sale', id: row.id, from: done.from, to: done.to });
+      }
+      updated.sales.push(record);
+    }
+    return updated;
+  });
+}
+
 async function refreshSharedTracking({ prisma, userId, trackingNumber, clients }) {
   // Every row of either kind that this one carrier request answers for.
   const [inventoryRows, saleRows] = await Promise.all([
@@ -202,4 +234,4 @@ async function refreshSharedTracking({ prisma, userId, trackingNumber, clients }
   });
 }
 
-module.exports = { detectCarrier, refreshTracking, checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes, extraBoxesDelivered, LIVE_CARRIERS };
+module.exports = { detectCarrier, refreshTracking, checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes, refreshOneExtraBox, extraBoxesDelivered, LIVE_CARRIERS };

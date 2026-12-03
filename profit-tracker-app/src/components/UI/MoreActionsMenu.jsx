@@ -6,6 +6,7 @@ import ConfirmDialog from './ConfirmDialog';
 import MarkPaidModal from './MarkPaidModal';
 import ActionFormModal from './ActionFormModal';
 import RefundModal from './RefundModal';
+import CancelPurchaseDialog from './CancelPurchaseDialog';
 import {
   actionNeedsFormFields, consequenceFor, NAVIGATE_ACTIONS, actionButtonLabel, refundOffered, refundMenuLabel,
 } from '../../data/statusActions';
@@ -82,6 +83,11 @@ const MoreActionsMenu = ({ record, kind, actions, onSuccess, className = '' }) =
 
   const activate = (descriptor) => {
     setOpen(false);
+    // Cancelling a purchase asks whether the store charged you.
+    if (descriptor.action === 'cancel' && kind === 'inventory') {
+      setDialog({ mode: 'cancel', descriptor });
+      return;
+    }
     if (descriptor.action === 'mark_paid') {
       setDialog({ mode: 'paid', descriptor });
       return;
@@ -199,6 +205,16 @@ const MoreActionsMenu = ({ record, kind, actions, onSuccess, className = '' }) =
           kind={kind}
           record={record}
           title={refundMenuLabel(kind).replace('…', '')}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.mode === 'cancel' && (
+        <CancelPurchaseDialog
+          open
+          record={record}
+          busy={busy(dialog.descriptor)}
+          onChoose={(charged) => submitDialog({ charged })}
           onClose={() => setDialog(null)}
         />
       )}

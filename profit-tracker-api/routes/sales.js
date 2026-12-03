@@ -4,17 +4,18 @@ const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
 const { createSale, createSaleBatch, updateSale, statusActionBody } = require('../validation/schemas');
 const crypto = require('crypto');
-const { publishCalendarFeed } = require('../services/calendarFeed');
-const { requireOwned } = require('../services/ownership');
+const { queueCalendarFeed } = require('../services/calendarFeed');
+const { requireOwned, checkInOrder } = require('../services/ownership');
 const { saleTaxFields } = require('../services/saleTax');
-const { checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes } = require('../services/tracking');
+const { checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes, refreshOneExtraBox } = require('../services/tracking');
 const statusTransitions = require('../services/statusTransitions');
 const activityLog = require('../services/activityLog');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { markPaidBatch } = require('../validation/schemas');
 const { markSalesPaid, isCompletable } = require('../services/markSalesPaid');
 const { Decimal } = require('../services/money');
-const { saleEconomics } = require('../services/decimalFinance');
+const { countsAsPurchase, decimal, expectedPayout } = require('../services/decimalFinance');
+const { refundSaleInTx } = require('../services/refunds');
 const { z } = require('zod');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const cashoutCommits = require('../services/cashouts/commits');
@@ -76,17 +77,7 @@ router.get('/', isAuthenticated, async (req, res, next) => {
 // A new sale's workflow and stored fields, from the request body. Shared by
 // POST / (one item) and POST /batch (several items sold together).
 // More boxes: blanks, repeats and the first box's own number left out.
-function cleanExtraTracking(list, main) {
-  const seen = new Set([String(main || '').trim().toUpperCase()]);
-  const out = [];
-  for (const raw of list || []) {
-    const n = String(raw || '').trim();
-    if (!n || seen.has(n.toUpperCase())) continue;
-    seen.add(n.toUpperCase());
-    out.push(n);
-  }
-  return out;
-}
+const { cleanExtraTracking } = require('../services/saleTracking');
 
 function saleCreateFields(body, platform) {
   const {
@@ -138,6 +129,9 @@ function saleCreateFields(body, platform) {
 // Takes `qty` units of a purchase out of stock, or refuses if they are no
 // longer there (a conditional update, so two sales can't oversell).
 async function claimStock(tx, userId, inventoryId, qty) {
+  // A cancelled order has nothing to sell, whatever its stock count says.
+  const inv = await tx.inventory.findUnique({ where: { id: inventoryId } });
+  if (inv && !countsAsPurchase(inv)) throw requestError(400, 'This purchase was cancelled');
   const stockClaim = await tx.inventory.updateMany({
     where: { id: inventoryId, user_id: userId, qty_on_hand: { gte: qty } },
     data: { qty_on_hand: { decrement: qty } },
@@ -151,13 +145,18 @@ router.post('/', isAuthenticated, validateBody(createSale), async (req, res, nex
     const { inventory_id, platform_id, buyer_id, sale_shipping_payment_method_id } = req.body;
     // Check ownership before opening the transaction. Stock itself is claimed
     // below with a conditional update so concurrent requests cannot oversell.
+    // All at once (one round trip); the item's answer still comes first.
+    const checks = checkInOrder([
+      requireOwned('platform', platform_id, req.user.id, 'Sale platform'),
+      requireOwned('buyer', buyer_id, req.user.id, 'Buyer'),
+      requireOwned('paymentMethod', sale_shipping_payment_method_id, req.user.id, 'Shipping label card'),
+    ]);
+    checks.catch(() => {}); // answered below, after the item
     const inv = await prisma.inventory.findUnique({ where: { id: inventory_id } });
     if (!inv || inv.user_id !== req.user.id) {
       return res.status(404).json({ error: 'Inventory not found or access denied' });
     }
-    const platform = await requireOwned('platform', platform_id, req.user.id, 'Sale platform');
-    await requireOwned('buyer', buyer_id, req.user.id, 'Buyer');
-    await requireOwned('paymentMethod', sale_shipping_payment_method_id, req.user.id, 'Shipping label card');
+    const [platform] = await checks;
     const { saleQty, data } = saleCreateFields(req.body, platform);
 
     // Logged as one change (the new sale + the stock it took) so it can be
@@ -172,7 +171,7 @@ router.post('/', isAuthenticated, validateBody(createSale), async (req, res, nex
       return tx.sales.create({ data });
     }));
 
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ ...exactSale(sale), activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
@@ -198,13 +197,18 @@ router.post('/batch', isAuthenticated, validateBody(createSaleBatch), async (req
     if (new Set(ids).size !== ids.length) {
       return res.status(400).json({ error: 'An item is in this sale twice. Use its quantity instead.' });
     }
+    // All at once (one round trip); the items' answer still comes first.
+    const checks = checkInOrder([
+      requireOwned('platform', shared.platform_id, req.user.id, 'Sale platform'),
+      requireOwned('buyer', shared.buyer_id, req.user.id, 'Buyer'),
+      requireOwned('paymentMethod', shared.sale_shipping_payment_method_id, req.user.id, 'Shipping label card'),
+    ]);
+    checks.catch(() => {}); // answered below, after the items
     const owned = await prisma.inventory.findMany({ where: { id: { in: ids }, user_id: req.user.id }, select: { id: true, product_name: true } });
     if (owned.length !== ids.length) {
       return res.status(404).json({ error: 'Inventory not found or access denied' });
     }
-    const platform = await requireOwned('platform', shared.platform_id, req.user.id, 'Sale platform');
-    await requireOwned('buyer', shared.buyer_id, req.user.id, 'Buyer');
-    await requireOwned('paymentMethod', shared.sale_shipping_payment_method_id, req.user.id, 'Shipping label card');
+    const [platform] = await checks;
 
     const groupId = crypto.randomUUID();
     const rows = items.map((it) => saleCreateFields(it, platform));
@@ -225,7 +229,7 @@ router.post('/batch', isAuthenticated, validateBody(createSaleBatch), async (req
       return made;
     }));
 
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ sale_group_id: groupId, items: created.map((c) => exactSale(c)), activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
@@ -253,6 +257,8 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
     if (statusTransitions.unitsHeld({ ...existing, quantity: newQty }) < 0) {
       return res.status(400).json({ error: 'Quantity cannot be lower than the units already returned to stock' });
     }
+    const statusRefusal = status !== undefined && statusTransitions.exceptionStatusRefusal(status, existing.status);
+    if (statusRefusal) return res.status(400).json({ error: statusRefusal.message });
     if (statusTransitions.reopensRestoredSale(existing, { status })) {
       return res.status(409).json({ error: statusTransitions.REOPEN_REFUSED_MESSAGE });
     }
@@ -362,7 +368,7 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
       return tx.sales.findUnique({ where: { id: req.params.id } });
     }));
 
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     // A new tracking number on a cashout sale logged before it shipped: the
     // client asks whether to commit it now (nothing is committed here).
     const trackingAdded = Boolean(tracking_number) && tracking_number !== existing.tracking_number;
@@ -428,7 +434,7 @@ router.delete('/:id', isAuthenticated, async (req, res, next) => {
         });
       }
     }));
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ success: true, activity_id: activity?.id ?? null, ...(cashoutWarning ? { cashout_warning: cashoutWarning } : {}) });
   } catch (err) {
     next(err);
@@ -453,7 +459,7 @@ router.post('/:id/complete', isAuthenticated, validateBody(completeBody), async 
         .filter((s) => isCompletable(s))
       : [];
     const sales = [existing, ...group];
-    const total = sales.reduce((sum, s) => sum.plus(saleEconomics({}, s).revenue), new Decimal(0));
+    const total = sales.reduce((sum, s) => sum.plus(expectedPayout(s)), new Decimal(0));
     const { sales: updated, activity } = await markSalesPaid({
       userId: req.user.id,
       saleIds: sales.map((s) => s.id),
@@ -461,7 +467,7 @@ router.post('/:id/complete', isAuthenticated, validateBody(completeBody), async 
       payoutAmount: total.toFixed(2),
       fromAnyStep: true,
     });
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ ...withActions(exactSale(updated[0])), count: updated.length, activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
@@ -481,12 +487,45 @@ router.post('/mark-paid-batch', isAuthenticated, validateBody(markPaidBatch), as
       payoutAccount: payout_account || null,
       payoutReference: payout_reference || null,
     });
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json(updated.map((sale) => withActions(exactSale(sale))));
   } catch (err) {
     next(err);
   }
 });
+
+// Mark Return Received with money given back. Only for a partial return: a
+// full return takes the whole sale out of your totals already, and a sale that
+// counts nowhere takes no refunds (refunds.js). The returned units, the buyer
+// refund and the sale are logged as one change with one Undo.
+async function partialReturn(tx, userId, existing, payload) {
+  const amount = decimal(payload.refund_amount);
+  if (amount.isNegative()) throw requestError(400, 'Refund amount must be zero or more');
+  const held = statusTransitions.unitsHeld(existing);
+  const quantity = payload.quantity === undefined ? held : Number(payload.quantity);
+  if (amount.greaterThan(0) && quantity === held) {
+    throw requestError(400, "A full return already takes the whole sale out of your totals, so there's no refund to record");
+  }
+  const now = new Date();
+  const { result: transition, activity } = await activityLog.trackChange(tx, userId, {
+    action: 'return',
+    recordType: 'sale',
+    recordId: existing.id,
+    refs: async (t) => ({
+      inventory: [existing.inventory_id],
+      sales: [existing.id],
+      refund: (await t.refund.findMany({ where: { sale_id: existing.id }, select: { id: true } })).map((r) => r.id),
+    }),
+  }, async () => {
+    if (amount.greaterThan(0)) {
+      await refundSaleInTx(tx, userId, existing.id, amount, 0, {
+        user_id: userId, amount: amount.toFixed(2), quantity: 0, date: now, note: 'Partial return',
+      });
+    }
+    return statusTransitions.applyTransition(tx, 'sale', existing, 'mark_returned', { ...payload, now });
+  });
+  return { ...transition, activity };
+}
 
 // POST /api/sales/:id/actions/:action - perform one status-workflow action
 router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBody), async (req, res, next) => {
@@ -517,6 +556,9 @@ router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBo
       })).filter((s) => statusTransitions.isActionAllowed(s, 'sale', action))
       : [];
     const result = await prisma.$transaction(async (tx) => {
+      if (action === 'mark_returned' && payload.refund_amount !== undefined && payload.refund_amount !== null && payload.refund_amount !== '') {
+        return partialReturn(tx, req.user.id, existing, payload);
+      }
       if (siblings.length) {
         const ids = [existing.id, ...siblings.map((s) => s.id)];
         const { result: transition, activity } = await activityLog.trackChange(tx, req.user.id, {
@@ -538,7 +580,7 @@ router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBo
       return { ...transition, activity };
     });
 
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     // The recomputed actions travel with the record so the client can redraw
     // its buttons without a second request.
     const cashoutCommitPending = action === 'add_outbound_tracking' ? await pendingCommit.pendingForSale(id) : null;
@@ -561,9 +603,14 @@ router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBo
   }
 });
 
-// POST /api/sales/:id/track - refresh live carrier status for this sale's tracking number
+// POST /api/sales/:id/track - refresh live carrier status for this sale's tracking number.
+// With { box: "<number>" } it checks just that extra box of the sale.
 router.post('/:id/track', isAuthenticated, async (req, res, next) => {
   try {
+    const box = req.body?.box;
+    if (box !== undefined && (typeof box !== 'string' || !box.trim())) {
+      return res.status(400).json({ error: "box must be one of the sale's extra tracking numbers" });
+    }
     const existing = await prisma.sales.findUnique({
       where: { id: req.params.id },
       include: { inventory: true },
@@ -574,11 +621,26 @@ router.post('/:id/track', isAuthenticated, async (req, res, next) => {
     if (!existing.tracking_number) {
       return res.status(400).json({ error: 'No tracking number set for this sale' });
     }
+    if (box !== undefined && !(existing.extra_tracking_numbers || []).includes(box.trim())) {
+      return res.status(400).json({ error: 'That box is not on this sale' });
+    }
 
     const rate = await checkTrackingRateLimit(prisma, req.user.id);
     if (!rate.allowed) {
       res.set('Retry-After', String(rate.retryAfterSeconds));
       return res.status(429).json({ error: 'Too many tracking checks. Please try again later.', retryAfterSeconds: rate.retryAfterSeconds });
+    }
+
+    if (box !== undefined) {
+      const checked = await refreshOneExtraBox({
+        prisma, userId: req.user.id, sale: existing, boxNumber: box.trim(),
+      });
+      const updated = checked.sales.find((row) => row.id === req.params.id) || existing;
+      return res.json({
+        ...withActions(exactSale(updated)),
+        box_info: checked.box_info,
+        rate_limit: { remaining: rate.remaining, resetAt: rate.resetAt },
+      });
     }
 
     // More boxes: check each one first, so the first box's check below only

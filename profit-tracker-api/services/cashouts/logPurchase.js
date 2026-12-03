@@ -11,6 +11,7 @@ const pendingCommit = require('./pendingCommit');
 const { getAdapter } = require('./registry');
 const activityLog = require('../activityLog');
 const { saleTaxFields } = require('../saleTax');
+const { checkAmazonOrderNumber } = require('../amazonOrderRule');
 
 const parseLocalDate = (str) => {
   if (!str) return null;
@@ -93,7 +94,7 @@ const required = (value, label) => {
  * An order number is saved on the purchase, and the same order for the same
  * deal item (see findLoggedOrder) is refused before anything is sent.
  */
-async function logPurchase(userId, {
+async function logPurchaseCore(userId, {
   connectionId, dealId, itemId, dealName, itemName,
   quantity, trackingCodes, insuredValue,
   vendorId, accountId, paymentMethodId, unitCost, taxExempt, salesTax,
@@ -132,7 +133,7 @@ async function logPurchase(userId, {
   }
   // EB with no tracking number: record now, commit once it ships.
   const deferCommit = !recordOnly && codes.length === 0;
-  const order = String(orderNumber ?? '').trim() || null;
+  let order = String(orderNumber ?? '').trim() || null;
   if (order && order.length > 100) throw Object.assign(new Error('Order number is too long.'), { status: 400 });
   const productName = itemName || dealName || 'Cashout deal';
 
@@ -150,6 +151,7 @@ async function logPurchase(userId, {
   await requireOwned('platform', vendorId, userId, 'Store');
   await requireStoreAccount(accountId, vendorId, userId);
   await requireOwned('paymentMethod', paymentMethodId, userId, 'Payment method');
+  order = (await checkAmazonOrderNumber(prisma, userId, { vendorId, orderNumber: order })) || null;
 
   // The same order logged twice is refused before anything is sent anywhere,
   // and checked again under a lock when the books are written.
@@ -417,6 +419,17 @@ async function logPurchase(userId, {
     commitPending: deferCommit || topUp,
     addsToCommitment: topUp,
   };
+}
+
+// Logging the purchase also links its email order. Never fails the log.
+async function logPurchase(userId, options) {
+  const result = await logPurchaseCore(userId, options);
+  const id = result?.inventory?.id;
+  if (id) {
+    await require('../email/linkLogged').linkLoggedPurchases(prisma, userId, [id])
+      .catch((err) => console.error('[email] linking a logged purchase failed:', err?.code || err?.name));
+  }
+  return result;
 }
 
 module.exports = { logPurchase, findLoggedOrder };

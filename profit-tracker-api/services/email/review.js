@@ -63,6 +63,25 @@ async function undoIfOpen(userId, entry) {
   }
 }
 
+// The link and everything the email did through it (the fill is logged just
+// before the link), newest first; other open link entries of the order go too.
+async function takeBackLink(userId, orderId, entryId) {
+  const related = await prisma.activityLog.findMany({ where: { user_id: userId, source: 'email', undone_at: null }, orderBy: { created_at: 'desc' }, take: 500 });
+  for (const other of related) {
+    if (other.id === entryId || isCreate(other)) continue;
+    if (other.kind === 'event') {
+      if (other.record_type === 'email_link' && other.record_id === orderId && !other.review_state) {
+        await prisma.activityLog.update({ where: { id: other.id }, data: { review_state: 'rejected', reviewed_at: new Date() } });
+      }
+      continue;
+    }
+    if ((other.detail || {}).email_order_id !== orderId) continue;
+    await undoIfOpen(userId, other);
+    await prisma.activityLog.update({ where: { id: other.id }, data: { review_state: 'rejected', reviewed_at: new Date() } });
+  }
+  await unlink(userId, orderId, { declined: false });
+}
+
 async function rejectEntry(userId, entryId) {
   const entry = await prisma.activityLog.findFirst({ where: { id: entryId, user_id: userId, source: 'email' } });
   if (!entry) throw requestError(404, 'This change was not found.');
@@ -73,22 +92,18 @@ async function rejectEntry(userId, entryId) {
   }
   const orderId = await orderIdFor(userId, entry);
 
-  if (entry.record_type === 'email_sort') {
+  if (entry.record_type === 'email_sort' && entry.detail?.action === 'restored') {
+    // "Moved from Personal" because the user logged it -> it's personal after
+    // all: the link that came with it is taken back and the order set aside again.
+    if (orderId) {
+      await takeBackLink(userId, orderId, entry.id);
+      await prisma.emailOrder.updateMany({ where: { id: orderId, user_id: userId }, data: { match_state: 'dismissed' } });
+    }
+  } else if (entry.record_type === 'email_sort') {
     // Set aside as personal -> it's business after all.
     await prisma.emailOrder.updateMany({ where: { id: entry.record_id, user_id: userId, match_state: 'dismissed' }, data: { match_state: 'unmatched', leaning: 'kept', leaning_reason: "You said it's business" } });
   } else if (entry.record_type === 'email_link') {
-    // The link and everything the email did through it (the fill is logged
-    // just before the link), newest first.
-    if (orderId) {
-      const related = await prisma.activityLog.findMany({ where: { user_id: userId, source: 'email', undone_at: null, kind: { not: 'event' } }, orderBy: { created_at: 'desc' }, take: 500 });
-      for (const other of related) {
-        if (other.id === entry.id || isCreate(other)) continue;
-        if ((other.detail || {}).email_order_id !== orderId) continue;
-        await undoIfOpen(userId, other);
-        await prisma.activityLog.update({ where: { id: other.id }, data: { review_state: 'rejected', reviewed_at: new Date() } });
-      }
-      await unlink(userId, orderId, { declined: false });
-    }
+    if (orderId) await takeBackLink(userId, orderId, entry.id);
   } else {
     await undoIfOpen(userId, entry);
     // A record made from the email: never made again on its own.
@@ -113,8 +128,9 @@ function emailUrl(account, messageId) {
   return `https://mail.google.com/mail/?authuser=${encodeURIComponent(account.email_address)}#search/rfc822msgid%3A${encodeURIComponent(id)}`;
 }
 // Order pages whose address is the order number (others have no such page).
+// Not Amazon: its order page opens in whichever account is signed in, which
+// is often not the one that placed the order.
 const ORDER_PAGES = {
-  amazon: (n) => /^\d{3}-\d{7}-\d{7}$/.test(n) && `https://www.amazon.com/gp/your-account/order-details?orderID=${n}`,
   walmart: (n) => /^\d{7}-?\d{8}$/.test(n) && `https://www.walmart.com/orders/${n.replace('-', '')}`,
   target: (n) => /^\d{12,15}$/.test(n) && `https://www.target.com/orders/${n}`,
 };

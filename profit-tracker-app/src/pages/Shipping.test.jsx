@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import Shipping from './Shipping';
+import { TransactionDetailsContext } from '../context/TransactionDetailsContext';
 
 const mocks = vi.hoisted(() => ({
   inventory: { data: [], isLoading: false },
@@ -13,6 +14,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../hooks/useApi', () => ({
   useInventory: () => mocks.inventory,
   useSales: () => mocks.sales,
+  // Amazon has two accounts; Best Buy has one.
+  usePlatforms: () => ({ data: [{ id: 'v1', name: 'Store', accounts: [{ id: 'acc1' }, { id: 'acc2' }] }, { id: 'amz', name: 'Amazon', accounts: [{ id: 'a1' }, { id: 'a2' }] }, { id: 'bb', name: 'Best Buy', accounts: [{ id: 'b1' }] }] }),
   apiFetch: mocks.apiFetch,
   useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate }),
 }));
@@ -87,6 +90,18 @@ describe('Inbound Shipping', () => {
     expect(tabCount(INBOUND, TRACKED)).toBe('0');
     openNeedsTab(INBOUND);
     expect(inSection(INBOUND).getByText('Pre-shipment item')).toBeTruthy();
+  });
+
+  it('lists a shipped (INBOUND) purchase with no tracking number under Needs Tracking #, marked as shipped, with no tracking link', () => {
+    setData({ inventory: [purchase({ receiving_status: 'INBOUND', tracking_number: null, product_name: 'Shipped, no number' })] });
+    render(<Shipping />);
+    expect(tabCount(INBOUND, NEEDS)).toBe('1');
+    expect(tabCount(INBOUND, TRACKED)).toBe('0');
+    openNeedsTab(INBOUND);
+    const section = inSection(INBOUND);
+    expect(section.getByText('Shipped, no number')).toBeTruthy();
+    expect(section.getByText('Shipped. Add the tracking number when you have it.')).toBeTruthy();
+    expect(section.queryByRole('link')).toBeNull();
   });
 
   it('lists an INBOUND purchase under Tracked', () => {
@@ -419,5 +434,143 @@ describe('correcting a tracking number on a Tracked row', () => {
       method: 'PUT',
       body: JSON.stringify({ tracking_number: FEDEX }),
     })));
+  });
+});
+
+// Outbound rows say which store account the item was bought on, and where the
+// package is going in its own Sent to column.
+describe('Outbound store account and Sent to', () => {
+  const shipped = (overrides = {}) => saleRecord({ workflow_status: 'OUTBOUND', tracking_number: UPS, ...overrides });
+  const header = (name) => inSection(OUTBOUND).queryByRole('columnheader', { name });
+
+  it('shows the store account by the item and the platform under Sent to', () => {
+    setData({ sales: [shipped({
+      inventory: { product_name: 'Echo Dot', vendor_id: 'amz', vendor: { id: 'amz', name: 'Amazon' }, account: { name: 'CBAmazon' } },
+      platform: { name: 'EB' },
+    })] });
+    render(<Shipping />);
+    expect(header('Sent to')).toBeTruthy();
+    expect(inSection(OUTBOUND).getByText('from Amazon · CBAmazon')).toBeTruthy();
+    const row = inSection(OUTBOUND).getByText('Echo Dot').closest('tr');
+    const cells = within(row).getAllByRole('cell');
+    // Item, Tracking #, Sent to, Status, Actions.
+    expect(cells).toHaveLength(5);
+    expect(cells[2].textContent).toContain('EB');
+    // The Inbound section has no Sent to column.
+    expect(inSection(INBOUND).queryByRole('columnheader', { name: 'Sent to' })).toBeNull();
+  });
+
+  it('hides the account for a store with one account, and shows it on an inbound purchase from a store with several', () => {
+    setData({
+      inventory: [{ ...purchase({ id: 'in1', product_name: 'Inbound echo', tracking_number: UPS }), vendor_id: 'amz', vendor: { id: 'amz', name: 'Amazon' }, account: { name: 'CBAmazon' } }],
+      sales: [shipped({ inventory: { product_name: 'Best Buy item', vendor_id: 'bb', vendor: { id: 'bb', name: 'Best Buy' }, account: { name: 'Main' } } })],
+    });
+    render(<Shipping />);
+    expect(section(OUTBOUND).querySelector('[data-store-account]')).toBeNull();
+    expect(section(INBOUND).querySelector('[data-store-account]').textContent).toBe(' · CBAmazon');
+  });
+
+  it('names the buyer for a sale with no platform, and leaves Sent to blank when neither is known', () => {
+    setData({ sales: [
+      shipped({ id: 's1', tracking_number: '1Z999AA10123456701', platform: null, buyer: { name: 'Jamie' }, inventory: { product_name: 'Local sale' } }),
+      shipped({ id: 's2', tracking_number: '1Z999AA10123456702', platform: null, buyer: null, inventory: { product_name: 'Nowhere sale' } }),
+    ] });
+    render(<Shipping />);
+    const cellsOf = (name) => within(inSection(OUTBOUND).getByText(name).closest('tr')).getAllByRole('cell');
+    expect(cellsOf('Local sale')[2].textContent).toContain('Jamie');
+    expect(cellsOf('Nowhere sale')[2].textContent).toBe('Sent to');
+    expect(inSection(OUTBOUND).queryByText('—')).toBeNull();
+  });
+
+  it('shows no account line when the purchase had none, and the account on the Needs Tracking # tab too', () => {
+    setData({ sales: [
+      shipped({ inventory: { product_name: 'Plain item', vendor: { name: 'Store' } } }),
+      saleRecord({ id: 'w1', inventory: { product_name: 'Waiting item', vendor_id: 'amz', vendor: { id: 'amz', name: 'Amazon' }, account: { name: 'Second' } } }),
+    ] });
+    render(<Shipping />);
+    expect(section(OUTBOUND).querySelector('[data-store-account]')).toBeNull();
+    openNeedsTab(OUTBOUND);
+    expect(inSection(OUTBOUND).getByText('from Amazon · Second')).toBeTruthy();
+  });
+
+  it('a package shared by several sales lists every place it goes', () => {
+    setData({ sales: [
+      shipped({ id: 's1', inventory: { product_name: 'A' }, platform: { name: 'EB' } }),
+      shipped({ id: 's2', inventory: { product_name: 'B' }, platform: { name: 'eBay' } }),
+    ] });
+    render(<Shipping />);
+    const row = inSection(OUTBOUND).getByText('2 items').closest('tr');
+    expect(within(row).getAllByRole('cell')[2].textContent).toContain('EB, eBay');
+  });
+});
+
+// A sale in several boxes: each box beyond the first has its own Check Status.
+describe('checking each extra box', () => {
+  const boxed = (overrides = {}) => saleRecord({
+    workflow_status: 'OUTBOUND', tracking_number: '551202675442',
+    extra_tracking_numbers: ['TBA337081833547'], extra_tracking_info: null, ...overrides,
+  });
+
+  it('checks just that box through the sale track route and refreshes the sales', async () => {
+    setData({ sales: [boxed()] });
+    mocks.apiFetch.mockResolvedValue(new Response(JSON.stringify({ id: 'sale1', rate_limit: { remaining: 9, resetAt: new Date(Date.now() + 3600e3).toISOString() } })));
+    render(<Shipping />);
+    expect(inSection(OUTBOUND).getByText('· Not checked yet')).toBeTruthy();
+    fireEvent.click(inSection(OUTBOUND).getByRole('button', { name: 'Check status of box 2' }));
+    await waitFor(() => expect(mocks.invalidate).toHaveBeenCalled());
+    expect(mocks.apiFetch).toHaveBeenCalledWith('/api/sales/sale1/track', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ box: 'TBA337081833547' }),
+    }));
+  });
+
+  it('shows the last result of each box, including why a carrier cannot be checked', () => {
+    setData({ sales: [boxed({
+      extra_tracking_numbers: ['TBA337081833547', '1Z999AA10123456785'],
+      extra_tracking_info: {
+        TBA337081833547: { trackable: false, reason: 'not_configured' },
+        '1Z999AA10123456785': { trackable: true, status: 'In Transit' },
+      },
+    })] });
+    render(<Shipping />);
+    expect(inSection(OUTBOUND).getByText('· Carrier API not set up')).toBeTruthy();
+    expect(inSection(OUTBOUND).getByText('· In Transit')).toBeTruthy();
+    expect(inSection(OUTBOUND).queryByText('· Not checked yet')).toBeNull();
+    expect(inSection(OUTBOUND).getAllByRole('button', { name: /^Check status of box/ })).toHaveLength(2);
+  });
+
+  it('turns every check off once the hourly limit is hit', async () => {
+    setData({ sales: [boxed()] });
+    mocks.apiFetch.mockResolvedValue(new Response(JSON.stringify({ error: 'Too many tracking checks.', retryAfterSeconds: 600 }), { status: 429 }));
+    render(<Shipping />);
+    fireEvent.click(inSection(OUTBOUND).getByRole('button', { name: 'Check status of box 2' }));
+    await waitFor(() => expect(inSection(OUTBOUND).getByRole('button', { name: 'Check status of box 2' }).disabled).toBe(true));
+    expect(toast.error).toHaveBeenCalled();
+    expect(inSection(OUTBOUND).getByRole('button', { name: /Check Status/ }).disabled).toBe(true);
+  });
+});
+
+describe('Shipping item names', () => {
+  it('open the purchase or sale tapped, and the row\x27s Save still saves', async () => {
+    setData({
+      inventory: [purchase({ id: 'inv1', product_name: 'Inbound Widget' })],
+      sales: [saleRecord({ id: 'sale1', inventory_id: 'inv9', inventory: { id: 'inv9', product_name: 'Sold Widget' } })],
+    });
+    const open = vi.fn();
+    render(<TransactionDetailsContext.Provider value={open}><Shipping /></TransactionDetailsContext.Provider>);
+
+    openNeedsTab(INBOUND);
+    fireEvent.click(inSection(INBOUND).getByRole('button', { name: 'Inbound Widget' }));
+    expect(open).toHaveBeenLastCalledWith({ inventoryId: 'inv1', saleId: null });
+
+    openNeedsTab(OUTBOUND);
+    fireEvent.click(inSection(OUTBOUND).getByRole('button', { name: 'Sold Widget' }));
+    expect(open).toHaveBeenLastCalledWith({ inventoryId: 'inv9', saleId: 'sale1' });
+    expect(open).toHaveBeenCalledTimes(2);
+
+    const outbound = inSection(OUTBOUND);
+    fireEvent.change(outbound.getByRole('textbox'), { target: { value: UPS } });
+    fireEvent.click(outbound.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalled());
+    expect(open).toHaveBeenCalledTimes(2);
   });
 });

@@ -3,8 +3,13 @@ import {
   ShoppingCart, DollarSign, Tag, TrendingUp, Percent,
   Gauge, BarChart2, Receipt, Warehouse,
   ShoppingBag, Send, Package, ScanLine, CircleCheck, ListChecks,
-  Undo2, AlertTriangle, XCircle, Hourglass, Truck, Shield, Clock
+  Undo2, AlertTriangle, XCircle, Hourglass, Truck, Shield, Clock, Wallet
 } from 'lucide-react';
+
+// The money-on-its-way cards: { value, units } from the API, or nothing from an
+// older answer.
+const moneyOf = (s, key) => s[key] || { value: 0, units: 0 };
+const unitsText = (n) => `${n} ${n === 1 ? 'unit' : 'units'}`;
 
 const grossOf = (s) => s.grossProfit ?? ((s.totalRevenue || 0) - (s.soldCost || 0));
 // Net Profit = Gross Profit + cashback on the units sold.
@@ -171,6 +176,56 @@ export const STAT_CARD_REGISTRY = {
   },
 };
 
+// The money on its way: unpaid sales at their expected payout, and stock on
+// its way to you. Right now, whatever the date filter, like the Status
+// Pipeline's in-progress steps. `to` is the page the card opens.
+Object.assign(STAT_CARD_REGISTRY, {
+  waitingForPayment: {
+    label: 'Waiting for Payment',
+    icon: Hourglass,
+    color: 'amber',
+    scope: 'sold',
+    to: '/statuses',
+    formula: ['Expected Payout of Each Sale in Waiting for Payment'],
+    description: 'Sales delivered or handed over whose payment has not arrived yet, at their expected payout (sale price less fees). This is right now, so the date filter does not change it.',
+    getValue: (s) => `$${formatMoney(moneyOf(s, 'waitingForPayment').value)}`,
+    getSubtext: (s) => `${unitsText(moneyOf(s, 'waitingForPayment').units)} delivered, not paid`,
+  },
+  latePayouts: {
+    label: 'Late Payouts',
+    icon: AlertTriangle,
+    color: 'red',
+    scope: 'sold',
+    to: '/statuses',
+    formula: ['Expected Payout of Sales Waiting for Payment 7+ Days'],
+    description: 'Sales that have been waiting for payment for 7 days or more. These are the payouts worth chasing. This is right now, so the date filter does not change it.',
+    getValue: (s) => `$${formatMoney(moneyOf(s, 'latePayouts').value)}`,
+    getSubtext: (s) => `${unitsText(moneyOf(s, 'latePayouts').units)} waiting 7+ days`,
+  },
+  owedToYou: {
+    label: 'Owed to You',
+    icon: Wallet,
+    color: 'teal',
+    scope: 'sold',
+    to: '/cashflow',
+    formula: ['Expected Payout of Sales Taken In, Not Paid Yet'],
+    description: 'What you are owed right now, as on Cash Flow: sales the buyer or cash-out provider has taken in (scanned in, handed over or waiting for payment) that have not been paid yet, at their expected payout. Sales still on their way to them are not counted yet. This is right now, so the date filter does not change it.',
+    getValue: (s) => `$${formatMoney(moneyOf(s, 'owedToYou').value)}`,
+    getSubtext: (s) => `${unitsText(moneyOf(s, 'owedToYou').units)} taken in, not paid`,
+  },
+  inbound: {
+    label: 'Inbound',
+    icon: Truck,
+    color: 'purple',
+    scope: 'all',
+    to: '/shipping',
+    formula: ['Cost of Each Unit on Its Way to You'],
+    description: 'Stock you bought that is on its way to you, at what it cost. This is right now, so the date and Cashout/Marketplace filters do not change it.',
+    getValue: (s) => `$${formatMoney(moneyOf(s, 'inbound').value)}`,
+    getSubtext: (s) => `${unitsText(moneyOf(s, 'inbound').units)} on the way`,
+  },
+});
+
 // ── Pipeline Card Registry ─────────────────────────────────────────────────────
 export const PIPELINE_CARD_REGISTRY = {
   'Pre Order':      { label: 'Pre Ordered',               icon: Clock,         color: 'indigo', description: 'Items ordered before they are available. The vendor has not sent them yet.' },
@@ -250,8 +305,31 @@ export const CHART_SERIES_REGISTRY = {
   },
 };
 
+// The Status Pipeline's steps, in workflow order, for its show/hide settings.
+// Every step any view (All, Cashout, Marketplace) can show.
+export const PIPELINE_STEPS = [
+  'PRE_ORDER', 'PURCHASED', 'INBOUND', 'ON_HAND',
+  'AWAITING_SHIPMENT', 'AWAITING_HANDOFF', 'OUTBOUND', 'HANDED_OVER',
+  'DELIVERED_TO_PROVIDER', 'DELIVERED_TO_AUTHENTICATOR', 'SCANNED_IN',
+  'AUTHENTICATING', 'WAITING_FOR_PAYMENT', 'PAID',
+];
+
+// Empty steps: hidden on the All view only (it has the most steps), always, or never.
+export const PIPELINE_EMPTY_STEP_OPTIONS = [
+  ['all', 'Hide on All only'],
+  ['always', 'Always hide'],
+  ['never', 'Always show'],
+];
+
+export const RECENT_SALES_ROW_OPTIONS = [5, 10, 20];
+export const RECENT_SALES_SHOW_OPTIONS = [
+  ['all', 'All sales'],
+  ['unpaid', 'Only unpaid'],
+];
+
 export const DASHBOARD_SECTION_REGISTRY = {
   statCards: { label: 'Summary Cards' },
+  todo: { label: 'To-Do' },
   pipeline: { label: 'Status Pipeline' },
   goals: { label: 'Goals' },
   trendChart: { label: 'Middle Graph' },
@@ -279,7 +357,10 @@ export const DEFAULT_DASHBOARD_SETTINGS = {
     { id: 'trendChart', visible: true, order: 3 },
     { id: 'paymentMethods', visible: true, order: 4 },
     { id: 'recentSales', visible: true, order: 5 },
+    { id: 'todo', visible: true, order: 6 },
   ],
+  pipeline: { hiddenSteps: [], emptySteps: 'all' },
+  recentSales: { rows: 10, show: 'all' },
   statCards: [
     { id: 'totalCost',      visible: true,  order: 0 },
     { id: 'grossProfit',    visible: true,  order: 1 },
@@ -297,6 +378,10 @@ export const DEFAULT_DASHBOARD_SETTINGS = {
     { id: 'inventoryQty',   visible: false, order: 13 },
 
     { id: 'unitsSold',      visible: false, order: 15 },
+    { id: 'waitingForPayment', visible: false, order: 16 },
+    { id: 'latePayouts',    visible: false, order: 17 },
+    { id: 'owedToYou',      visible: false, order: 18 },
+    { id: 'inbound',        visible: false, order: 19 },
   ],
   pipelineCards: [
     { id: 'Pre Order',       visible: true,  order: 0 },

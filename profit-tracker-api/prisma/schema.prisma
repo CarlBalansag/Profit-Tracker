@@ -56,6 +56,7 @@ model User {
   notification_settings  NotificationSettings?
   notifications_sent     NotificationSent[]
   import_batches         ImportBatch[]
+  client_requests        ClientRequest[]
   invites                Invite[]
   tax_year_settings      TaxYearSetting[]
   tax_forms_1099k        TaxForm1099K[]
@@ -360,6 +361,11 @@ model Inventory {
   is_listed                     Boolean        @default(false)
   received_at                   DateTime?
   cancelled_at                  DateTime?
+  // How a cancel was settled: 'not_charged' (the order never cost anything --
+  // left out of every money total and stock) or 'refunded' (charged, then a
+  // full refund was recorded). NULL on a live purchase, and on an old cancel
+  // still waiting on the owner's review.
+  cancel_kind                   String?
   // Why the purchase was voided (MCP void_purchase). NULL unless voided.
   void_reason                   String?
   correction_note               String?
@@ -1416,10 +1422,21 @@ model EmailMessage {
   parser_version   Int?
   extracted_at     DateTime?
   extract_error    String?
+  // A read email that couldn't be fetched again for a newer reader keeps its
+  // earlier read; this is when that last failed (tried again after a week).
+  fetch_failed_at  DateTime?
   attachment_name  String? // a PDF invoice was attached (name only; E6)
   // Where the order ships, as "CITY, ST" only (never the name or street).
   // Read from Amazon emails, where it tells resale (shipped out of state) from personal.
   ship_to          String?
+  // Amazon: the name on the "<name> - CITY, ST" line, the raw "Arriving ..." text,
+  // and the address the email was sent to (lower-case).
+  ship_name        String?
+  arriving         String?
+  recipient        String?
+  // An email with several orders is one row (the first order) plus one row per
+  // extra order; those point back at the first row's id here and are never fetched.
+  part_of          String?
   order_id         String?
   order            EmailOrder? @relation(fields: [order_id], references: [id], onDelete: SetNull)
 
@@ -1429,6 +1446,7 @@ model EmailMessage {
   @@index([user_id, order_number])
   @@index([account_id, status])
   @@index([order_id])
+  @@index([part_of])
 }
 
 // Every email about one order (confirmation, shipped, delivered, refund...)
@@ -1461,11 +1479,16 @@ model EmailOrder {
   applied_status   String?
   attention        String?
   ship_to          String? // "CITY, ST" from the order's emails (Amazon)
+  ship_name        String? // the name the order ships to (Amazon)
+  arriving         String? // "Arriving ..." text from the latest email that has one
+  recipient        String? // the address the order's emails were sent to
+  store_account_id String? // the store account this order was placed under
   // For a store order with no matching purchase: "resale" (add it), "ask"
   // (a To-Do asks), "personal" (set aside as Not business), or "kept" (the
   // user said it's business, so it's never set aside again). With why.
   leaning          String?
   leaning_reason   String?
+  cashout_connection_id String? // the cash-out an Amazon order's ship-to name belongs to (leaning cashout)
   updated_at       DateTime       @updatedAt
   created_at       DateTime       @default(now())
   messages         EmailMessage[]
@@ -1562,4 +1585,21 @@ model ErrorReport {
   notified_count   Int       @default(0)
 
   @@index([last_seen])
+}
+
+// One save per tap: the result of a create sent with a request_id (one per
+// form fill), so the same request sent again (a double tap, a retry after a
+// lost reply) returns the first result instead of saving a second record.
+// result is NULL while a Log Purchase with that id is still running.
+model ClientRequest {
+  id         String   @id @default(uuid())
+  user_id    String
+  user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  request_id String
+  kind       String // 'inventory' | 'inventory_batch' | 'cashout_log_purchase'
+  result     Json?
+  created_at DateTime @default(now())
+
+  @@unique([user_id, request_id])
+  @@index([created_at])
 }

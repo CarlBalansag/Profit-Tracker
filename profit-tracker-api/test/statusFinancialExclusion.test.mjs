@@ -10,11 +10,11 @@
 // which have workflow_status = NULL, is classified exactly as it was before.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { isRealizedSale as isRealizedSaleShared } from '../../shared/finance.mjs';
+import { isRealizedSale as isRealizedSaleShared, expectedPayout as expectedPayoutShared } from '../../shared/finance.mjs';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
-const { isRealizedSale } = require('../services/decimalFinance.js');
+const { isRealizedSale, expectedPayout } = require('../services/decimalFinance.js');
 const {
   EXCLUDED_FROM_FINANCIALS,
   WORKFLOW_TO_LEGACY_SALE_STATUS,
@@ -132,6 +132,13 @@ describe('isRealizedSale: the new workflow_status column', () => {
 });
 
 describe('shared/finance.mjs stays identical to services/decimalFinance.js', () => {
+  it('agrees on the expected payout, with and without a card-paid label', () => {
+    const base = { quantity: 2, unit_price: 150, commission_fee: 15, sale_shipping: 12, refunded_amount: 30 };
+    for (const sale of [base, { ...base, sale_shipping_payment_method_id: 'card' }, {}]) {
+      expect(expectedPayoutShared(sale)).toBe(expectedPayout(sale).toNumber());
+    }
+  });
+
   it('agrees on every combination of the two columns', () => {
     const workflowInputs = [...UNSET_WORKFLOW_STATUS, ...SALE_EXCEPTION_STATUSES, ...Object.values(SALE_STATUSES_BY_WORKFLOW).flat(), 'cancelled'];
     for (const workflow_status of workflowInputs) {
@@ -219,9 +226,11 @@ describe('exception actions write both status columns', () => {
     expect(harness.db.sales[0]).toMatchObject({ workflow_status: 'AUTHENTICATION_FAILED', status: 'SOLD' });
   });
 
-  it('writes the legacy column when a correction lands on an exception status, and not otherwise', async () => {
+  // A correction can't land on Disputed any more (Report Dispute does);
+  // the action writes both columns.
+  it('writes the legacy column when an action lands on an exception status, and not on a normal correction', async () => {
     seedSale();
-    expect((await act(harness.ids.sale, 'correct_status', { workflow_status: 'DISPUTED' })).status).toBe(200);
+    expect((await act(harness.ids.sale, 'report_dispute')).status).toBe(200);
     expect(harness.db.sales[0]).toMatchObject({ workflow_status: 'DISPUTED', status: 'DISPUTED' });
 
     seedSale();

@@ -39,4 +39,14 @@ async function resolveStoreAccountUpdate(existing, incoming, userId) {
   return account && account.platform_id === vendorId ? undefined : null;
 }
 
-module.exports = { requireOwned, requireStoreAccount, resolveStoreAccountUpdate };
+// Runs independent checks at the same time (one database round trip instead
+// of one each) but fails the way running them in order would: with the first
+// check's error, in the order given. -> each check's value
+async function checkInOrder(checks) {
+  const settled = await Promise.allSettled(checks);
+  const failed = settled.find((r) => r.status === 'rejected');
+  if (failed) throw failed.reason;
+  return settled.map((r) => r.value);
+}
+
+module.exports = { requireOwned, requireStoreAccount, resolveStoreAccountUpdate, checkInOrder };

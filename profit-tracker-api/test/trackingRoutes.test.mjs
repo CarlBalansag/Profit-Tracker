@@ -77,3 +77,64 @@ describe('tracking check rate limit', () => {
     expect(Number(eleventh.retryAfter)).toBeGreaterThan(0);
   });
 });
+
+// A sale shipped in more than one box: each extra box has its own Check Status.
+describe('POST /api/sales/:id/track with { box }', () => {
+  const { refreshOneExtraBox } = require('../services/tracking');
+  const SECOND_SALE = '99999999-9999-4999-8999-000000000003';
+  const send = async (path, body) => {
+    const response = await fetch(`${baseUrl}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  };
+  const sale = () => harness.db.sales.find(s => s.id === harness.ids.sale);
+  const boxed = (extra) => {
+    Object.assign(sale(), { tracking_number: '999999999999', extra_tracking_numbers: ['1Z999AA10123456785', 'TBA337081833547'], workflow_status: 'OUTBOUND', ...extra });
+    // Another item of the same sale, shipped in the same boxes.
+    harness.db.sales.push({ ...sale(), id: SECOND_SALE, extra_tracking_info: { TBA337081833547: { trackable: true, status: 'In Transit' } } });
+  };
+
+  it('checks only that box and stores it on every sale with the same first box, keeping their other boxes', async () => {
+    boxed();
+    const res = await send(`/api/sales/${harness.ids.sale}/track`, { box: 'TBA337081833547' });
+    expect(res.status).toBe(200);
+    expect(res.body.box_info).toMatchObject({ carrier: 'Amazon', trackable: false, reason: 'not_configured' });
+    expect(res.body.extra_tracking_info.TBA337081833547).toMatchObject({ reason: 'not_configured' });
+    expect(res.body.rate_limit).toMatchObject({ remaining: 9 });
+    // The first box was not checked.
+    expect(sale().tracking_info ?? null).toBeNull();
+    const other = harness.db.sales.find(s => s.id === SECOND_SALE);
+    expect(other.extra_tracking_info.TBA337081833547).toMatchObject({ reason: 'not_configured' });
+    expect(Object.keys(other.extra_tracking_info)).toEqual(['TBA337081833547']);
+  });
+
+  it('refuses a box that is not on the sale, without spending a check', async () => {
+    boxed();
+    const res = await send(`/api/sales/${harness.ids.sale}/track`, { box: 'NOT-ON-SALE' });
+    expect(res.status).toBe(400);
+    const blank = await send(`/api/sales/${harness.ids.sale}/track`, { box: '  ' });
+    expect(blank.status).toBe(400);
+    const next = await send(`/api/sales/${harness.ids.sale}/track`, { box: 'TBA337081833547' });
+    expect(next.body.rate_limit.remaining).toBe(9);
+  });
+
+  it("can't check a box on another user's sale", async () => {
+    boxed();
+    harness.db.inventory.find(i => i.id === harness.ids.inventory).user_id = harness.ids.other;
+    const res = await send(`/api/sales/${harness.ids.sale}/track`, { box: 'TBA337081833547' });
+    expect(res.status).toBe(404);
+    expect(sale().extra_tracking_info ?? null).toBeNull();
+  });
+
+  it('marks the sale delivered when the last box arrives and the first already has', async () => {
+    const delivered = { trackable: true, status: 'Delivered' };
+    boxed({ tracking_info: delivered, extra_tracking_info: { '1Z999AA10123456785': delivered } });
+    const clients = { UPS: { isConfigured: () => true, trackByNumber: async () => ({ status: 'Delivered', events: [], deliveredAt: '2026-12-01T10:00:00Z' }) } };
+    // The last box not yet delivered on the first sale is the UPS one... make it so.
+    sale().extra_tracking_info = { TBA337081833547: delivered };
+    const result = await refreshOneExtraBox({ prisma: harness.prisma, userId: harness.ids.user, sale: sale(), boxNumber: '1Z999AA10123456785', clients });
+    expect(result.advanced.map(a => a.id)).toEqual([harness.ids.sale]);
+    expect(sale().workflow_status).not.toBe('OUTBOUND');
+    // The other item's TBA box is still in transit, so it stays shipped.
+    expect(harness.db.sales.find(s => s.id === SECOND_SALE).workflow_status).toBe('OUTBOUND');
+  });
+});

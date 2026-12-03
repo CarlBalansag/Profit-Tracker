@@ -22,9 +22,10 @@ const { logPurchase } = require('../services/cashouts/logPurchase');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const prisma = require('../prisma');
 const { logCashout } = require('../services/cashouts/activityEvents');
+const clientRequest = require('../services/clientRequest');
 const importSold = require('../services/cashouts/importSold');
 const importHistory = require('../services/cashouts/importHistory');
-const { publishCalendarFeed } = require('../services/calendarFeed');
+const { queueCalendarFeed } = require('../services/calendarFeed');
 const fillCosts = require('../services/storeOrders/fillCosts');
 const { pullReceivedItems } = require('../services/cashouts/service');
 
@@ -355,7 +356,7 @@ router.delete('/commitments/:id', isAuthenticated, async (req, res, next) => {
     // the purchase and sale it was logged with, undoable from Activity.
     if (req.query.delete_purchase === 'true') {
       const removed = await commitsService.removePendingWithPurchase(req.user.id, req.params.id);
-      if (removed.purchase_deleted) await publishCalendarFeed(req.user.id);
+      if (removed.purchase_deleted) queueCalendarFeed(req.user.id);
       await logCashout(req.user.id, 'withdraw', removed, { name: removed.sale?.inventory?.product_name });
       return res.json(removed);
     }
@@ -460,7 +461,7 @@ router.get('/imports/:id', isAuthenticated, async (req, res) => {
 router.post('/imports/:id/undo', isAuthenticated, async (req, res) => {
   try {
     const result = await importHistory.undo(req.user.id, req.params.id);
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json(result);
   } catch (err) {
     sendCashoutError(res, err);
@@ -511,31 +512,38 @@ router.post('/import/costs/commit', isAuthenticated, async (req, res) => {
 router.post('/connections/:id/log-purchase', isAuthenticated, async (req, res, next) => {
   try {
     const b = req.body;
-    const result = await logPurchase(req.user.id, {
-      connectionId: req.params.id,
-      dealId: b.deal_id,
-      itemId: b.item_id,
-      dealName: b.deal_name,
-      itemName: b.item_name,
-      quantity: b.quantity,
-      trackingCodes: b.tracking_codes,
-      insuredValue: b.insured_value,
-      vendorId: b.vendor_id,
-      accountId: b.account_id,
-      paymentMethodId: b.payment_method_id,
-      unitCost: b.unit_cost,
-      taxExempt: b.tax_exempt,
-      salesTax: b.sales_tax,
-      cashbackRate: b.cashback_rate,
-      cashbackEarned: b.cashback_earned,
-      purchaseDate: b.purchase_date,
-      unitPayout: b.unit_payout,
-      saleDate: b.sale_date,
-      platformId: b.platform_id,
-      orderNumber: b.order_number,
-    });
-    await logCashout(req.user.id, 'log_purchase', result.commitment, {
-      name: result.inventory?.product_name || b.item_name || b.deal_name, quantity: b.quantity,
+    // The same Log Purchase sent again with its request_id (a double tap, a
+    // retry after a lost reply) answers with the first one instead of
+    // committing or saving a second time.
+    const requestId = clientRequest.parseRequestId(b.request_id);
+    const { result } = await clientRequest.claimed(prisma, req.user.id, requestId, 'cashout_log_purchase', async () => {
+      const logged = await logPurchase(req.user.id, {
+        connectionId: req.params.id,
+        dealId: b.deal_id,
+        itemId: b.item_id,
+        dealName: b.deal_name,
+        itemName: b.item_name,
+        quantity: b.quantity,
+        trackingCodes: b.tracking_codes,
+        insuredValue: b.insured_value,
+        vendorId: b.vendor_id,
+        accountId: b.account_id,
+        paymentMethodId: b.payment_method_id,
+        unitCost: b.unit_cost,
+        taxExempt: b.tax_exempt,
+        salesTax: b.sales_tax,
+        cashbackRate: b.cashback_rate,
+        cashbackEarned: b.cashback_earned,
+        purchaseDate: b.purchase_date,
+        unitPayout: b.unit_payout,
+        saleDate: b.sale_date,
+        platformId: b.platform_id,
+        orderNumber: b.order_number,
+      });
+      await logCashout(req.user.id, 'log_purchase', logged.commitment, {
+        name: logged.inventory?.product_name || b.item_name || b.deal_name, quantity: b.quantity,
+      });
+      return logged;
     });
     res.status(201).json(result);
   } catch (err) {

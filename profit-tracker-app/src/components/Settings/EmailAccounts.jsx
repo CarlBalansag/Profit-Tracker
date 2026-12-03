@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { useEmailAccounts, useEmailMutations, useEmailSetup } from '../../hooks/useApi';
 import { FoundInEmail } from './FoundInEmail';
 import { EmailOrders } from './EmailOrders';
+import EmailStoreSwitches from './EmailStoreSwitches';
 import { EmailRules } from './EmailRules';
 import { EmailStores } from './EmailStores';
 
@@ -276,6 +277,7 @@ export function EmailAccounts({ ordersTab }) {
           : <button type="button" onClick={() => setAdding(true)} className="page-btn page-btn-primary"><Plus size={14} aria-hidden="true" /> {accounts.length ? 'Connect another email' : 'Connect an email'}</button>)}
       </section>
 
+      {accounts.length > 0 && <EmailStoreSwitches />}
       <EmailOrders found={found} openTab={ordersTab} />
       {accounts.length > 0 && <EmailRules />}
       {accounts.length > 0 && <EmailStores />}

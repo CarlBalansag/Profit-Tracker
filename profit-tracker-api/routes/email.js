@@ -15,9 +15,9 @@ const keepSyncing = (accountId) => catchUp(accountId, deps, { maxRuns: deps.catc
 const { linkMatch, rejectMatch } = require('../services/email/match');
 const { linkPreview, willFill } = require('../services/email/linkPreview');
 const { toConfirmCount, confirmEntries, rejectEntry, namePurchase } = require('../services/email/review');
-const { getSettings, saveSettings, DEFAULTS } = require('../services/email/settings');
+const { getSettings, saveSettings, DEFAULTS, READY_STORES } = require('../services/email/settings');
 const { createExpenseFromOrder, suggestRules, normalizeDomain, labelFor } = require('../services/email/rules');
-const { createPurchasesFromOrder, applyCashoutReceipts, payCheck, declineCheck } = require('../services/email/automations');
+const { createPurchasesFromOrder, setOrderTracking, applyCashoutReceipts, payCheck, declineCheck } = require('../services/email/automations');
 
 // A cash-out receipt the user just linked marks its sales paid right away.
 const payLinkedReceipts = async (userId) => applyCashoutReceipts(prisma, userId, await getSettings(prisma, userId));
@@ -424,6 +424,10 @@ const automationBody = z.object({
   ...Object.fromEntries(Object.keys(DEFAULTS).filter((k) => typeof DEFAULTS[k] === 'boolean').map((k) => [k, z.boolean().optional()])),
   homeState: z.string().trim().regex(/^[A-Za-z]{2}$/).nullable().optional(),
   personalWords: z.array(z.string().trim().max(40)).max(50).optional(),
+  enabledStores: z.array(z.string().trim().max(40)).max(100).optional(),
+  cashoutNames: z.array(z.object({ name: z.string().trim().max(60), connectionId: z.string().max(100) }).strict()).max(50).optional(),
+  personalNames: z.array(z.string().trim().max(60)).max(50).optional(),
+  trackingTodos: z.enum(['cashout', 'all']).optional(),
 }).strict();
 router.put('/automation', isAuthenticated, validateBody(automationBody), async (req, res, next) => {
   try { res.json(await saveSettings(prisma, req.user.id, req.body)); } catch (err) { next(err); }
@@ -455,7 +459,8 @@ router.get('/rules', isAuthenticated, async (req, res, next) => {
       prisma.emailMerchantRule.findMany({ where: { user_id: req.user.id }, orderBy: { label: 'asc' } }),
       suggestRules(prisma, req.user.id),
     ]);
-    res.json({ rules, suggestions, stores: SENDERS.map((s) => ({ key: s.key, label: s.label })) });
+    // ready: can be turned on now; the rest (cash-out sites too) are coming later.
+    res.json({ rules, suggestions, stores: SENDERS.map((s) => ({ key: s.key, label: s.label, ready: READY_STORES.includes(s.key) })) });
   } catch (err) { next(err); }
 });
 
@@ -520,6 +525,101 @@ router.post('/orders/:id/expense', isAuthenticated, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// What the Add Transaction form is filled with from an order email. Shared by
+// the To-Do's "Log purchase" and the recent-orders picker, so both fill the same.
+// vendors: the user's vendor platforms (name ordered); accounts: Map of id -> account row.
+function prefillFor(order, vendors, accounts, cashouts = new Map()) {
+  const named = (v) => v.name.trim().toLowerCase();
+  const vendor = vendors.find((v) => named(v) === order.merchant) || vendors.find((v) => named(v).includes(order.merchant));
+  const account = order.store_account_id ? accounts.get(order.store_account_id) : null;
+  const items = Array.isArray(order.items) ? order.items.filter((i) => i && i.name && !i.more) : [];
+  const qty = items.reduce((n, i) => n + (Number(i.quantity) > 0 ? Number(i.quantity) : 1), 0);
+  const when = order.first_seen || order.created_at;
+  return {
+    order_id: order.id,
+    order_number: order.order_number || null,
+    purchase_date: new Date(when).toISOString().slice(0, 10),
+    first_seen: new Date(when).toISOString(),
+    vendor_id: vendor?.id || null,
+    // Only an account that belongs to the matched store.
+    account_id: account && vendor && account.platform_id === vendor.id ? account.id : null,
+    qty: qty > 0 ? qty : null,
+    total: order.total != null ? Number(order.total).toFixed(2) : null,
+    ship: [order.ship_name, order.ship_to].filter(Boolean).join(' - ') || null,
+    cashout_connection_id: order.cashout_connection_id || null,
+    // The cash-out it ships to, by name ("LA"), and the cash-out group its sale goes to.
+    cashout_name: cashouts.get(order.cashout_connection_id)?.name || null,
+    cashout_platform_id: cashouts.get(order.cashout_connection_id)?.platformId || null,
+  };
+}
+
+// A cash-out connection's name and the user's cash-out group for it: the
+// connection's linked group, else one named like it ("EarnFromBuying (LA)" ->
+// an "EarnFromBuying" group, "Points4Days" -> "POINTS4DAYS").
+const nameKey = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+function cashoutOf(conn, groups) {
+  const { ADAPTERS } = require('../services/cashouts/registry');
+  const adapter = ADAPTERS[conn.provider] || {};
+  const name = conn.display_name || adapter.name || String(conn.provider || '').toUpperCase();
+  if (conn.platform_id && groups.some((g) => g.id === conn.platform_id)) return { name, platformId: conn.platform_id };
+  const wanted = [conn.display_name, adapter.name, adapter.settingsName, String(adapter.settingsName || '').replace(/\s*\(.*\)\s*$/, ''), conn.provider]
+    .map(nameKey).filter(Boolean);
+  for (const key of wanted) {
+    const group = groups.find((g) => nameKey(g.name) === key);
+    if (group) return { name, platformId: group.id };
+  }
+  return { name, platformId: null };
+}
+
+async function prefillContext(userId, orders) {
+  const vendors = await prisma.platform.findMany({ where: { user_id: userId, type: { equals: 'vendor', mode: 'insensitive' } }, select: { id: true, name: true }, orderBy: { name: 'asc' } });
+  const ids = [...new Set(orders.map((o) => o.store_account_id).filter(Boolean))];
+  const rows = ids.length ? await prisma.account.findMany({ where: { id: { in: ids }, user_id: userId }, select: { id: true, platform_id: true } }) : [];
+  const connIds = [...new Set(orders.map((o) => o.cashout_connection_id).filter(Boolean))];
+  const [conns, groups] = connIds.length ? await Promise.all([
+    prisma.cashoutConnection.findMany({ where: { user_id: userId, id: { in: connIds } }, select: { id: true, display_name: true, provider: true, platform_id: true } }),
+    prisma.platform.findMany({ where: { user_id: userId, type: { equals: 'cashout', mode: 'insensitive' } }, select: { id: true, name: true } }),
+  ]) : [[], []];
+  return { vendors, accounts: new Map(rows.map((a) => [a.id, a])), cashouts: new Map(conns.map((c) => [c.id, cashoutOf(c, groups)])) };
+}
+
+// Recent order emails the user hasn't logged yet, for the picker in Add
+// Transaction (before /orders/:id/... so "recent" isn't read as an id).
+router.get('/orders/recent', isAuthenticated, async (req, res, next) => {
+  try {
+    // A missing merchant means Amazon; an unknown one is a 400.
+    const merchant = String(req.query.merchant || 'amazon').toLowerCase();
+    if (!SENDERS.some((s) => s.key === merchant)) return res.status(400).json({ error: 'Unknown store.' });
+    const orders = await prisma.emailOrder.findMany({
+      where: {
+        user_id: req.user.id, merchant, type: 'purchase',
+        // Linked or in review: a purchase is (or may already be) logged for it.
+        match_state: { notIn: ['linked', 'review'] }, status: { not: 'cancelled' },
+        first_seen: { gte: new Date(Date.now() - 30 * 86400000) },
+      },
+      orderBy: { first_seen: 'desc' },
+      take: 20,
+    });
+    const { vendors, accounts, cashouts } = await prefillContext(req.user.id, orders);
+    res.json(orders.map((o) => ({
+      ...prefillFor(o, vendors, accounts, cashouts),
+      items: (Array.isArray(o.items) ? o.items : []).filter((i) => i && i.name && !i.more).map((i) => ({ name: i.name, quantity: Number(i.quantity) > 0 ? Number(i.quantity) : 1, category: !!i.category })),
+      ship_to: o.ship_to || null,
+    })));
+  } catch (err) { next(err); }
+});
+
+router.get('/orders/:id/prefill', isAuthenticated, async (req, res, next) => {
+  try {
+    const order = await prisma.emailOrder.findFirst({ where: { id: req.params.id, user_id: req.user.id } });
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    // Its purchase is logged already: filling the form again would log it twice.
+    if (order.match_state === 'linked') return res.status(409).json({ error: 'This order is already logged.' });
+    const { vendors, accounts, cashouts } = await prefillContext(req.user.id, [order]);
+    res.json(prefillFor(order, vendors, accounts, cashouts));
+  } catch (err) { next(err); }
+});
+
 // "Create purchase" for an order email with no matching purchase.
 router.post('/orders/:id/purchase', isAuthenticated, async (req, res, next) => {
   try {
@@ -531,6 +631,20 @@ router.post('/orders/:id/purchase', isAuthenticated, async (req, res, next) => {
     if (!rows) return res.status(409).json({ error: 'This order is already linked to a purchase.' });
     res.status(201).json({ purchase_ids: rows.map((r) => r.id) });
   } catch (err) { next(err); }
+});
+
+// "Add Tracking Number" on an Amazon shipped To-Do: every purchase linked to
+// the order that has no number gets it (logged, with Undo).
+router.post('/orders/:id/tracking', isAuthenticated, async (req, res, next) => {
+  try {
+    const order = await prisma.emailOrder.findFirst({ where: { id: req.params.id, user_id: req.user.id, type: 'purchase' } });
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    if (order.match_state !== 'linked') return res.status(409).json({ error: 'This order is not linked to a purchase.' });
+    res.json(await setOrderTracking(prisma, req.user.id, order, typeof req.body?.tracking_number === 'string' ? req.body.tracking_number : ''));
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
 });
 
 // A cash-out check's To-Do: "Mark paid" marks the sales it pays (they were

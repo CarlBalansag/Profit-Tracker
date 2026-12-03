@@ -18,6 +18,23 @@
 
 export const AI_GUIDE_UPDATES = [
   {
+    version: '1.65',
+    date: '2026-12-02',
+    notes: [
+      'Email automation reads only Amazon for now, and only after the user turns Amazon on in Settings > Email (it starts off). Other stores and Points4Days payout emails are not read.',
+      'Once Amazon is on, add_purchase and log_cashout_purchase refuse an Amazon purchase without order_number (3-7-7 digits, e.g. 111-1234567-1234567, from Your Orders > order details). Ask the user for it first. Other stores don’t need one, and edits are never blocked.',
+      'A logged Amazon purchase with its order number links to that order’s email. Amazon’s shipped email moves it to Inbound with no tracking number; add the first one with update_shipment if the user gives it.',
+      'get_todos has new email items: "New Amazon Purchase" (an Amazon order not logged yet), "Amazon Shipped · Add Tracking Number", and an Amazon order delivered to another state with no cash-out sale logged (log the sale, or mark the purchase received if it’s the user’s). Point the user to the To-Do page, or do it with the usual tools after they confirm.',
+      'add_sale to a cash-out or marketplace marked Tax Exempt now saves the sale as tax exempt on its own.',
+      'LA deals no longer come from Discord posts: LA and Points4Days deals are checked once a day.',
+      'void_purchase takes charged: true when the store charged the card and refunded it (the rest of the charge is recorded as one refund dated today). Leave it out when the order was never charged: the purchase then counts in no total and is not stock. Ask the user which.',
+      'Cancelled purchases that were never charged are left out of list_inventory and every total. get_todos may list status_review items about old Cancelled, Returned or Disputed records; the user answers those in the app.',
+      'update_shipment no longer sets CANCELLED, RETURNED or DISPUTED, since they move money and stock: use void_sale for a sale that was never real; the user does real cancels, returns and disputes in the app.',
+      'update_purchase: changing qty keeps an on-hand count the user corrected by hand, and a new cost or quantity updates the saved cashback. A cashout added with add_platform gets the cash-out steps.',
+      'Credit card purchase lists now name the store account each purchase was made on.',
+    ],
+  },
+  {
     version: '1.64',
     date: '2026-11-30',
     notes: [
@@ -118,14 +135,19 @@ GROUND RULES
 
 HOW THE DATA FITS TOGETHER
 - A purchase (inventory row) is one order of an item: qty, unit cost, store, card used, plus optional sales tax, inbound shipping, fees and gift card. Its total cost is worked out, never stored: unit_cost x qty + tax + shipping + fees - gift card - store refunds. To change it, change those parts.
+- Amazon purchases need order_number once the user has turned Amazon on in Settings > Email (it starts off; for now Amazon is the only store email reads) (add_purchase and log_cashout_purchase are refused without it, and nothing is saved). It is the 3-7-7 digit number in Your Orders > order details or the order confirmation email, e.g. 111-1234567-1234567 (spaces or dashes both work). Ask the user for it before logging an Amazon purchase. Other stores don't need one, and editing an old purchase is never blocked.
+- A logged Amazon purchase with its order number links to that order's email right away (and brings the order back if the user had set it aside as personal), so the email's shipping updates reach it.
+- An Amazon purchase can be Inbound with no tracking number: Amazon's shipped email has none, so it moves to Inbound on its own. Its first tracking number can still be added with update_shipment (it stays Inbound).
 - A sale belongs to one purchase (inventory_id / purchase_id) and sells some of its units on a platform.
 - "buyer" in these tools means the sale's platform -- the marketplace or cashout (eBay, Windy City...), not a person.
 - A sale's net = sale price x qty - platform fee - shipping label - refunds to the buyer. That is what it should pay out.
 - Profit = net - cost of the units sold (+ card cashback for net profit). Profit uses net, never the payout amount, so a short payment shows up as money owed, not lower profit.
 - Cancelled, returned and disputed sales count toward no totals.
+- A cancelled purchase is one of two kinds. Not charged: the order never happened, so it counts in no total (cash flow, cards, profit, stock) and can't be sold. Charged: the store charged and refunded it, so it keeps the charge and a refund for the rest. Old cancels with no answer yet count nowhere until the user settles them in the app.
+- A sale whose buyer sent back only some units stays a sale for the units they kept; the units back return to stock and the money given back is a refund on the sale.
 
 SALE STATUS VS PAYMENT
-- status is the workflow step. Depending on the platform's workflow: AWAITING_SHIPMENT -> OUTBOUND -> WAITING_FOR_PAYMENT -> PAID (marketplaces; authenticated ones add DELIVERED_TO_AUTHENTICATOR and AUTHENTICATING; cashouts add DELIVERED_TO_PROVIDER and SCANNED_IN; a cashout sale moves to WAITING_FOR_PAYMENT when the cashout sends its receipt, and to PAID only when the money arrives, often weeks later), or AWAITING_HANDOFF -> HANDED_OVER -> WAITING_FOR_PAYMENT -> PAID (local deals). Exceptions: CANCELLED, RETURN_IN_PROGRESS, RETURNED, DISPUTED, AUTHENTICATION_FAILED.
+- status is the workflow step. Depending on the platform's workflow: AWAITING_SHIPMENT -> OUTBOUND -> WAITING_FOR_PAYMENT -> PAID (marketplaces; authenticated ones add DELIVERED_TO_AUTHENTICATOR and AUTHENTICATING; cashouts add DELIVERED_TO_PROVIDER and SCANNED_IN; a cashout sale moves to WAITING_FOR_PAYMENT when the cashout sends its receipt, and to PAID only when the money arrives, often weeks later), or AWAITING_HANDOFF -> HANDED_OVER -> WAITING_FOR_PAYMENT -> PAID (local deals). Exceptions: CANCELLED, RETURN_IN_PROGRESS, RETURNED, DISPUTED, AUTHENTICATION_FAILED. CANCELLED, RETURNED and DISPUTED move money and stock, so no status edit sets them (update_shipment refuses them): a sale entered by mistake is void_sale; a real cancel, return received or dispute is done by the user in the app.
 - payout_status answers "was I paid": unpaid, partial (paid but short; payout_short_amount says by how much) or paid. Always use payout_status for this, not status.
 - payout_date = the day the money arrived. payout_amount = this sale's share of the deposit. payout_account = where it landed. payout_reference = a note identifying the deposit.
 - There is no separate deposit record: one deposit covering several sales shows as the same payout_date, payout_account and payout_reference on each.
@@ -159,7 +181,7 @@ LOGGING A CASHOUT PURCHASE
 
 TOOLS -- READ ONLY
 - get_ai_guide: this guide, or only what changed since you last read it.
-- get_todos: the user's To-Do list -- what needs them now (unshipped sales, late payouts, cash-out tracking, card bills, unlisted stock, their reminders), by urgency, plus money owed by each payer and what got done this week. Several items sold together as one sale show as one to-do ("Item + 2 more", the whole sale's amount). A to-do clears on its own once its record is fixed; to act on one, change the record with the usual tools after the user confirms. Snoozing and dismissing happen only in the app. Email automation never adds, cancels or pays money on its own: to-dos from email ask to add an order as a purchase or a receipt as an expense, or to mark sales paid from a cash-out check. Point the user to the To-Do page for those, or, if they ask you to, do the same with the usual tools after they confirm. Good for "what should I do today?".
+- get_todos: the user's To-Do list -- what needs them now (unshipped sales, late payouts, cash-out tracking, card bills, unlisted stock, their reminders), by urgency, plus money owed by each payer and what got done this week. Several items sold together as one sale show as one to-do ("Item + 2 more", the whole sale's amount). A to-do clears on its own once its record is fixed; to act on one, change the record with the usual tools after the user confirms. Snoozing and dismissing happen only in the app. Review to-dos (type status_review) ask about old records marked Cancelled, Returned or Disputed without the real change (were you charged? put the units back? does this sale count?); the user answers those in the app. Email automation never adds, cancels or pays money on its own: to-dos from email ask to add an order as a purchase or a receipt as an expense, or to mark sales paid from a cash-out check, and one asks about an order delivered to another state with no cash-out sale logged (log the sale, or mark the purchase received if it's the user's). For now email reads only Amazon, once the user turns it on in Settings > Email. Point the user to the To-Do page for those, or, if they ask you to, do the same with the usual tools after they confirm. Good for "what should I do today?".
 - list_sales: sales by date range, platform (buyer) or payout_status, with net, fees, cost and payout fields.
 - list_inventory: purchases, paged; filter by receiving status, availability, or return window closing soon.
 - list_expenses: manual expenses, with notes and external_id.
@@ -188,11 +210,11 @@ TOOLS -- READ ONLY
 TOOLS -- CHANGE DATA (confirm with the user first)
 - add_purchase, update_purchase: log or edit a purchase. The store is created if new; the card must already exist.
 - add_sale, update_sale: log or edit a sale against a purchase; the platform must already exist. update_sale never touches payout fields. A new sale to a platform marked Tax Exempt (Settings > Cashouts) is saved as not taxable, customer exempt, type Resale; the same goes for cashout purchases logged with their sale.
-- update_shipment: tracking number, carrier or shipping status on a purchase or sale (not PAID).
+- update_shipment: tracking number, carrier or shipping status on a purchase or sale (not PAID, CANCELLED, RETURNED or DISPUTED).
 - mark_sale_paid: record a payout (see above).
 - add_expense, update_expense: log or edit a general expense.
 - add_refund, delete_refund: a refund on a purchase (money back from the store) or a sale (money back to the buyer), instead of deleting anything; delete_refund removes one entered by mistake.
-- void_sale, void_purchase: cancel a sale or purchase entered by mistake (void a purchase's sales first).
+- void_sale, void_purchase: cancel a sale or purchase entered by mistake (void a purchase's sales first). Ask the user whether the store charged them for a purchase: pass charged: true when it charged and refunded the card (the rest of the charge is recorded as one refund dated today); leave it out when it never charged (the purchase then counts nowhere).
 - add_note, update_note, delete_note, add_attachment: dated notes and links on a purchase or sale.
 - set_market_value: a purchase's current per-unit market value.
 - add_platform: a new marketplace, cashout or vendor.

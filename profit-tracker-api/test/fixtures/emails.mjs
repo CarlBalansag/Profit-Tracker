@@ -214,3 +214,13 @@ export function mimeWithPdf({ from, subject, html, pdf, filename = 'invoice.pdf'
     `--${b}--`, '',
   ].join('\r\n'));
 }
+
+// The app can only turn Amazon on for now (READY_STORES), and every store
+// starts off. Tests that sync store emails read every built-in store, so the
+// readers for the other stores stay covered for when they're turned on.
+export function readAllStores(require) {
+  const settings = require('../services/email/settings.js');
+  const keys = require('../services/email/config').SENDERS.map((s) => s.key);
+  settings.READY_STORES.splice(0, settings.READY_STORES.length, ...keys);
+  settings.DEFAULTS.enabledStores = keys;
+}

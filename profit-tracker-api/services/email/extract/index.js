@@ -48,6 +48,8 @@ async function parseSource(source, { maxBytes = MAX_SOURCE } = {}) {
     authResults: (mail.headerLines || []).filter((h) => h.key === 'authentication-results').map((h) => h.line),
     html,
     text,
+    // Lower-cased addresses the email was sent to (the To header).
+    to: ((Array.isArray(mail.to) ? mail.to : [mail.to]).flatMap((t) => (t?.value || []).map((a) => String(a.address || '').toLowerCase()))).filter(Boolean),
     attachments: (mail.attachments || []).map((a) => ({ filename: a.filename || null, contentType: a.contentType, size: a.size, content: a.content })),
   };
 }
@@ -81,7 +83,7 @@ function firstMatch(patterns, text) {
 }
 
 // merchant: the allow-list key from the sender. subject/html/text from parseSource.
-function extractEmail({ merchant, subject = '', html = '', text = '' }) {
+function extractEmail({ merchant, subject = '', html = '', text = '', to = [] }) {
   const template = MERCHANTS[merchant] || {};
   const schema = fromSchemaOrg(html);
   const out = { confidence: {} };
@@ -126,6 +128,9 @@ function extractEmail({ merchant, subject = '', html = '', text = '' }) {
     set('total', own.total, CONF.template);
     set('order_number', own.order_number, CONF.template);
     set('ship_to', own.ship_to, CONF.template);
+    set('ship_name', own.ship_name, CONF.template);
+    set('arriving', own.arriving, CONF.template);
+    set('parts', own.parts, CONF.template);
     sources.push(`${merchant}@${template.version}`);
   }
 
@@ -176,6 +181,11 @@ function extractEmail({ merchant, subject = '', html = '', text = '' }) {
     tracking_numbers: out.tracking_numbers || [],
     items: out.items ? out.items.slice(0, 50) : null,
     ship_to: out.ship_to ? String(out.ship_to).slice(0, 80) : null,
+    ship_name: out.ship_name ? String(out.ship_name).slice(0, 60) : null,
+    arriving: out.arriving ? String(out.arriving).slice(0, 60) : null,
+    // Only when the email holds 2+ distinct orders (Amazon): one block each.
+    parts: out.parts || null,
+    recipient: to && to[0] ? String(to[0]).toLowerCase() : null,
     payment_hint: out.payment_hint || null,
     confidence: out.confidence,
     parser: [...new Set(sources)].join(' + '),

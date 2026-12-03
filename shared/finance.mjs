@@ -12,6 +12,17 @@ export const isExcludedFromFinancials = status => EXCLUDED_FROM_FINANCIALS.inclu
 // the new status-workflow actions write workflow_status, the legacy status
 // dropdown still writes `status`, and a sale excluded by either must not count.
 export const isRealizedSale = sale => !isExcludedFromFinancials(sale.workflow_status) && !isExcludedFromFinancials(sale.status);
+// Whether a purchase counts toward money totals and stock. Mirrors
+// countsAsPurchase in profit-tracker-api/services/decimalFinance.js (pinned by
+// test/cancelledPurchaseRule.test.mjs): a cancel you weren't charged for never
+// counts, a charged-and-refunded cancel counts (its refund nets it), and old
+// cancels with no cancel_kind don't count until reviewed.
+const isCancelledLabel = value => String(value || '').toUpperCase() === 'CANCELLED';
+export const countsAsPurchase = (inv = {}) => {
+  if (inv.cancel_kind === 'refunded') return true;
+  if (inv.cancel_kind === 'not_charged') return false;
+  return !(inv.cancelled_at || isCancelledLabel(inv.status) || isCancelledLabel(inv.receiving_status));
+};
 // What the purchase cost before any refund -- the amount on the receipt and
 // the amount the card was originally charged.
 export function grossBatchCost(inventory = {}) {
@@ -24,6 +35,12 @@ export function grossBatchCost(inventory = {}) {
 // the batch, so the remaining cost is spread over the units actually kept.
 export function batchCost(inventory = {}) {
   return grossBatchCost(inventory) - number(inventory.refunded_amount);
+}
+// The store refunded the whole cost but the item was kept and is still in
+// stock: it sells at $0 cost (and $0 cashback). Shown as a tag, not an error.
+export function isRefundedInFull(inventory = {}) {
+  const gross = grossBatchCost(inventory);
+  return gross > 0 && number(inventory.refunded_amount) >= gross - 0.005 && number(inventory.qty_on_hand) > 0;
 }
 export const keptQuantity = (inventory = {}) => number(inventory.qty_purchased) - number(inventory.refunded_qty);
 export function allocatedCost(inventory = {}, quantity = 0) {
@@ -80,7 +97,8 @@ export function roundCents(value) {
   return (Math.sign(amount) * Number(`${cents}e-2`)) || 0;
 }
 export function saleEconomics(inventory = {}, sale = {}, rate = effectiveCashbackRate(inventory)) {
-  const kept = keptSaleQuantity(sale);
+  // Units a partial return put back in stock aren't this sale's cost any more.
+  const kept = heldSaleQuantity(sale);
   const cost = allocatedCost(inventory, kept);
   // Refunds to the buyer come off revenue; fees and the label stay as costs.
   const revenue = number(sale.unit_price) * number(sale.quantity) - number(sale.commission_fee) - number(sale.sale_shipping)
@@ -88,6 +106,12 @@ export function saleEconomics(inventory = {}, sale = {}, rate = effectiveCashbac
   const cashback = allocatedCashback(inventory, kept, rate);
   const grossProfit = revenue - cost;
   return { cost, revenue, cashback, grossProfit, netProfit: grossProfit + cashback };
+}
+// Mirror of services/decimalFinance.js expectedPayout: revenue, plus the
+// label when a card paid it (it never came out of the payout).
+export function expectedPayout(sale = {}) {
+  const { revenue } = saleEconomics({}, sale);
+  return sale.sale_shipping_payment_method_id ? revenue + number(sale.sale_shipping) : revenue;
 }
 export function realizedSummary(inventory = {}, sales = [], rate = effectiveCashbackRate(inventory)) {
   return sales.filter(isRealizedSale).reduce((totals, sale) => {

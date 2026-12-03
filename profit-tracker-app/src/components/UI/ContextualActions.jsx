@@ -4,6 +4,7 @@ import useRecordActions from '../../hooks/useRecordActions';
 import ConfirmDialog from './ConfirmDialog';
 import MarkPaidModal from './MarkPaidModal';
 import ActionFormModal from './ActionFormModal';
+import CancelPurchaseDialog from './CancelPurchaseDialog';
 import { actionNeedsFormFields, consequenceFor, NAVIGATE_ACTIONS, actionButtonLabel } from '../../data/statusActions';
 
 // inline-flex items-center justify-center: a <button> centers its text by
@@ -41,6 +42,11 @@ const ContextualActions = ({ record, kind, actions, onSuccess, className = '' })
   // Nothing is ever fired straight from a click unless the registry says the
   // action needs neither a form nor a confirmation.
   const activate = (descriptor) => {
+    // Cancelling a purchase asks whether the store charged you.
+    if (descriptor.action === 'cancel' && kind === 'inventory') {
+      setDialog({ mode: 'cancel', descriptor });
+      return;
+    }
     if (descriptor.action === 'mark_paid') {
       setDialog({ mode: 'paid', descriptor });
       return;
@@ -124,6 +130,16 @@ const ContextualActions = ({ record, kind, actions, onSuccess, className = '' })
           consequence={dialog.descriptor.destructive ? consequenceFor(dialog.descriptor.action, kind, record) : null}
           busy={busy(dialog.descriptor)}
           onSubmit={submitDialog}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.mode === 'cancel' && (
+        <CancelPurchaseDialog
+          open
+          record={record}
+          busy={busy(dialog.descriptor)}
+          onChoose={(charged) => submitDialog({ charged })}
           onClose={() => setDialog(null)}
         />
       )}

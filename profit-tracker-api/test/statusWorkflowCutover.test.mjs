@@ -286,9 +286,11 @@ describe('inbound auto-advance through the transition service', () => {
         unit_purchase_cost: 10, qty_purchased: 1, qty_on_hand: 1, status: 'PURCHASED', receiving_status: 'PURCHASED',
       },
     });
-    const res = await put(`/api/inventory/${created.id}`, { tracking_number: UPS, status: 'CANCELLED' });
+    // CANCELLED can't be set by an edit any more (Cancel does), so this uses
+    // an explicit status that leaves the arrival step alone.
+    const res = await put(`/api/inventory/${created.id}`, { tracking_number: UPS, status: 'PURCHASED' });
     expect(res.status).toBe(200);
-    expect(res.body.status).toBe('CANCELLED');
+    expect(res.body.status).toBe('PURCHASED');
     expect(harness.db.inventory.find((i) => i.id === created.id).receiving_status).toBe('PURCHASED');
   });
 
@@ -564,7 +566,7 @@ describe('creation stamps the last-status-updated timestamp', () => {
   it('stamps the sale a purchase is created with, from the same moment as the purchase', async () => {
     const res = await post('/api/inventory', {
       product_name: 'Bought and sold at once', vendor_id: harness.ids.vendor,
-      unit_purchase_cost: 10, qty_purchased: 2, sale_price: 40, qty_sold: 1,
+      unit_purchase_cost: 10, qty_purchased: 2, has_sale: true, sale_price: 40, qty_sold: 1,
       sale_tab: 'marketplace', marketplace_platform_id: harness.ids.platform,
     });
     expect(res.status).toBe(200);

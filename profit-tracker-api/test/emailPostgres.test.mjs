@@ -9,9 +9,10 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import EmbeddedPostgres from 'embedded-postgres';
-import { mime, makePdf, mimeWithPdf } from './fixtures/emails.mjs';
+import { mime, makePdf, mimeWithPdf, readAllStores } from './fixtures/emails.mjs';
 
 const require = createRequire(import.meta.url);
+readAllStores(require);
 const { PrismaClient } = require('@prisma/client');
 
 let pg, prisma, server, base, user, other, actingUser, router, sync;

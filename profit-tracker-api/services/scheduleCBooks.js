@@ -23,7 +23,7 @@
 //   year is the previous December 31.
 //
 // Everything is Decimal internally and rounded to cents once, on output.
-const { Decimal, decimal, isRealizedSale, batchCost, keptQuantity, keptSaleQuantity, effectiveCashbackRate, inventoryCashback, saleEconomics } = require('./decimalFinance');
+const { Decimal, decimal, isRealizedSale, countsAsPurchase, batchCost, keptQuantity, keptSaleQuantity, effectiveCashbackRate, inventoryCashback, saleEconomics } = require('./decimalFinance');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const { mileageForYear, assetsForYear, homeOfficeForYear, vehicleInfo, strip } = require('./scheduleCRecords');
 
@@ -31,9 +31,9 @@ const ZERO = new Decimal(0);
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const yearOf = (value) => new Date(value).getUTCFullYear();
 const money = (d) => decimal(d).toDecimalPlaces(2).toFixed(2);
-const isCancelledPurchase = (inv) => Boolean(inv.cancelled_at)
-  || inv.receiving_status === 'CANCELLED'
-  || String(inv.status || '').toUpperCase() === 'CANCELLED';
+// A purchase that doesn't count (see decimalFinance.countsAsPurchase): its
+// cost and stock leave the books, but any sale of it still counts.
+const isCancelledPurchase = (inv) => !countsAsPurchase(inv);
 // Units a sale keeps out of stock (mirrors shared/finance.mjs heldSaleQuantity).
 const unitsOut = (sale) => Math.max(0, num(sale.quantity) - num(sale.refunded_qty) - num(sale.restored_qty));
 const DEC_CUTOFF_DAY = 25; // sales on Dec 25-31 are listed for the payout cutoff check
@@ -122,7 +122,7 @@ function untrackedInventory(settings = [], year) {
  * assets, setting (this year's TaxYearSetting row), mileageRates, wages }.
  */
 function scheduleCBooks({ inventories = [], year, worksheet, expensesInYear = [], untracked = untrackedInventory([], year), forms1099K = [], platforms = [], records = null }) {
-  const batches = inventories.filter((inv) => !isCancelledPurchase(inv)).map(batchFacts);
+  const batches = inventories.map((inv) => ({ ...batchFacts(inv), counts: !isCancelledPurchase(inv) }));
   let gross = ZERO; let purchases = ZERO; let beginning = ZERO; let ending = ZERO;
   let cashbackOnPurchases = ZERO; let salesTaxCollected = ZERO;
   // Gift cards on this year's purchases: with a cost entered, and without one.
@@ -135,15 +135,17 @@ function scheduleCBooks({ inventories = [], year, worksheet, expensesInYear = []
   let earliestPurchaseYear = null;
 
   for (const b of batches) {
-    if (earliestPurchaseYear === null || b.purchaseYear < earliestPurchaseYear) earliestPurchaseYear = b.purchaseYear;
-    if (b.purchaseYear === year) {
+    if (b.counts && (earliestPurchaseYear === null || b.purchaseYear < earliestPurchaseYear)) earliestPurchaseYear = b.purchaseYear;
+    if (b.counts && b.purchaseYear === year) {
       purchases = purchases.plus(b.taxCost);
       cashbackOnPurchases = cashbackOnPurchases.plus(b.cashback);
       if (b.giftCardCost) { giftCards.costed = giftCards.costed.plus(b.giftCardAmount); giftCards.cost = giftCards.cost.plus(b.giftCardCost); }
       else if (b.hasGiftCard) { giftCards.uncosted = giftCards.uncosted.plus(b.giftCardAmount); giftCards.uncostedCount++; }
     }
-    beginning = beginning.plus(b.unit.times(heldAtYearEnd(b, year - 1)));
-    ending = ending.plus(b.unit.times(heldAtYearEnd(b, year)));
+    if (b.counts) {
+      beginning = beginning.plus(b.unit.times(heldAtYearEnd(b, year - 1)));
+      ending = ending.plus(b.unit.times(heldAtYearEnd(b, year)));
+    }
     const outEver = b.sales.reduce((n, s) => n + unitsOut(s), 0);
     if (b.kept > 0 && outEver > b.kept) issues.oversold.push({ inventory_id: b.inv.id, product_name: b.inv.product_name });
 
@@ -164,7 +166,9 @@ function scheduleCBooks({ inventories = [], year, worksheet, expensesInYear = []
       appRevenue = appRevenue.plus(econ.revenue).plus(decimal(sale.commission_fee || 0)).plus(decimal(sale.sale_shipping || 0));
       appCost = appCost.plus(econ.cost);
       appCashback = appCashback.plus(econ.cashback);
-      if (num(sale.restored_qty) > 0) issues.restoredOnRealized++;
+      // A partial return keeps the sale for the kept units; only a counted
+      // sale with nothing left out of stock is odd.
+      if (num(sale.restored_qty) > 0 && unitsOut(sale) === 0) issues.restoredOnRealized++;
       if (new Date(sale.sale_date) < new Date(b.inv.purchase_date)) issues.soldBeforePurchase.push({ sale_id: sale.id, product_name: b.inv.product_name });
       const d = new Date(sale.sale_date);
       if (d.getUTCMonth() === 11 && d.getUTCDate() >= DEC_CUTOFF_DAY && (!sale.paid_at || yearOf(sale.paid_at) > year)) {

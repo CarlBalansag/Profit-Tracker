@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../prisma');
 const { randomUUID } = require('crypto');
-const { getCalendarFeedUrl, publishCalendarFeed } = require('../services/calendarFeed');
+const { getCalendarFeedUrl, publishCalendarFeed, queueCalendarFeed } = require('../services/calendarFeed');
 const { occurrences } = require('../services/reminders');
 const { validateBody } = require('../middleware/validate');
 const { calendarEvent, updateCalendarEvent } = require('../validation/schemas');
@@ -414,7 +414,7 @@ router.post('/', isAuthenticated, validateBody(calendarEvent), async (req, res, 
       },
     })));
 
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.status(201).json({ ...event, activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
@@ -453,7 +453,7 @@ router.put('/:id', isAuthenticated, validateBody(updateCalendarEvent), async (re
       },
     })));
 
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ ...updated, activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
@@ -473,7 +473,7 @@ router.delete('/:id', isAuthenticated, async (req, res, next) => {
     const { activity } = await prisma.$transaction((tx) => activityLog.trackSetupChange(tx, req.user.id, {
       action: 'delete', recordType: 'calendar_event', id: req.params.id,
     }, () => tx.calendarEvent.delete({ where: { id: req.params.id } })));
-    await publishCalendarFeed(req.user.id);
+    queueCalendarFeed(req.user.id);
     res.json({ success: true, activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);

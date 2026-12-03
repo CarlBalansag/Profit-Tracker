@@ -3,6 +3,7 @@ import { formatMoney, formatDollars } from '../utils/money';
 import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch } from '../hooks/useApi';
 import { useCacheArrivals, useOptionalQueryClient } from '../hooks/usePageCache';
+import { countsAsPurchase } from '../../../shared/finance.mjs';
 
 // The same cache entries Inventory, Shipping and Statuses fill (useInventory,
 // useSales), so this page can show at once when they're already loaded.
@@ -12,6 +13,7 @@ const exemptOnly = (inventory) => inventory.filter(i => i.tax_exempt === true);
 import { Search, Package, DollarSign, Info } from 'lucide-react';
 import { PageLoader } from '../components/PageLoader';
 import LoadError from '../components/UI/LoadError';
+import ItemNameButton from '../components/UI/ItemNameButton';
 
 function InfoTooltip({ text }) {
   const [show, setShow] = useState(false);
@@ -175,7 +177,8 @@ const TaxExempt = () => {
   // Stats use period-filtered data too
   const periodSales = taxRelatedSales.filter(s => inPeriod(s.sale_date));
   const periodAllSales = sales.filter(s => inPeriod(s.sale_date));
-  const periodItems = items.filter(i => inPeriod(i.purchase_date));
+  // A cancel you weren't charged for is not spend and owes no use tax.
+  const periodItems = items.filter(i => inPeriod(i.purchase_date) && countsAsPurchase(i));
 
   // Stats scoped to the selected period
   const nonTaxableSales = periodSales.filter(s => !s.taxable);
@@ -354,7 +357,7 @@ const TaxExempt = () => {
               {filteredPurchases.map(item => (
                 <li key={item.id} className="px-4 py-3">
                   <div className="flex items-start justify-between gap-3">
-                    <p className="min-w-0 text-white font-medium leading-snug">{item.product_name}</p>
+                    <p className="min-w-0 text-white font-medium leading-snug"><ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{item.product_name}</ItemNameButton></p>
                     <p className="shrink-0 text-right text-white font-semibold tabular-nums">${formatMoney(purchaseTotal(item))}</p>
                   </div>
                   <p className="mt-1 text-xs text-gray-400">
@@ -387,7 +390,7 @@ const TaxExempt = () => {
                     const totalCost = purchaseTotal(item);
                     return (
                       <tr key={item.id} className="hover:bg-white/[0.02] transition-colors">
-                        <td className="px-4 py-3 text-white font-medium">{item.product_name}</td>
+                        <td className="px-4 py-3 text-white font-medium"><ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{item.product_name}</ItemNameButton></td>
                         <td className="px-4 py-3 text-gray-400">
                           {new Date(item.purchase_date).toLocaleDateString()}
                         </td>
@@ -424,7 +427,7 @@ const TaxExempt = () => {
               {filteredSales.map(sale => (
                 <li key={sale.id} className="px-4 py-3">
                   <div className="flex items-start justify-between gap-3">
-                    <p className="min-w-0 text-white font-medium leading-snug">{sale._inv.product_name}</p>
+                    <p className="min-w-0 text-white font-medium leading-snug"><ItemNameButton inventoryId={sale.inventory_id || sale._inv.id} saleId={sale.id} lines={0} account={sale._inv.account?.name} storeId={sale._inv.vendor_id}>{sale._inv.product_name}</ItemNameButton></p>
                     <p className="shrink-0 text-right text-green-400 font-semibold tabular-nums">${formatMoney(sale.unit_price * sale.quantity)}</p>
                   </div>
                   <p className="mt-1 text-xs text-gray-400">
@@ -458,7 +461,7 @@ const TaxExempt = () => {
                     const saleTotal = sale.unit_price * sale.quantity;
                     return (
                       <tr key={sale.id} className="hover:bg-white/[0.02] transition-colors">
-                        <td className="px-4 py-3 text-white font-medium">{sale._inv.product_name}</td>
+                        <td className="px-4 py-3 text-white font-medium"><ItemNameButton inventoryId={sale.inventory_id || sale._inv.id} saleId={sale.id} lines={0} account={sale._inv.account?.name} storeId={sale._inv.vendor_id}>{sale._inv.product_name}</ItemNameButton></td>
                         <td className="px-4 py-3 text-gray-400">
                           {new Date(sale.sale_date).toLocaleDateString()}
                         </td>

@@ -50,7 +50,7 @@ describe('WorkflowPipeline', () => {
     fireEvent.click(step);
     expect(step).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('PS5 Pro ×2')).toBeInTheDocument();
-    expect(screen.getByText('Points4Days')).toBeInTheDocument();
+    expect(screen.getByText(/Points4Days/)).toBeInTheDocument();
 
     // Rows no longer open Statuses on a click (they have their own status
     // dropdown); the link under the list still does.
@@ -65,12 +65,55 @@ describe('WorkflowPipeline', () => {
     await waitFor(() => expect(screen.queryByText('PS5 Pro ×2')).not.toBeInTheDocument());
   });
 
-  it('says when a step lists only its newest items, and when a step is empty', () => {
+  it('says when a step sends only part of its items, and when a step is empty', () => {
     render(<WorkflowPipeline pipeline={pipeline} />);
     fireEvent.click(screen.getByRole('button', { name: /^Completed/ }));
-    expect(screen.getByText('Newest 20 of 25')).toBeInTheDocument();
+    expect(screen.getByText('Showing 20 of 25. The rest are on Statuses.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^Outbound/ }));
     expect(screen.getByText('Nothing in this step.')).toBeInTheDocument();
+  });
+
+  it('lists the first 20 items and the rest behind Show all', () => {
+    const many = {
+      stages: [{
+        status: 'WAITING_FOR_PAYMENT', count: 26, value: 2600, itemCount: 26,
+        items: Array.from({ length: 26 }, (_, i) => ({ id: `sale-w${i}`, name: `Waiting ${i}`, quantity: 1, value: 100, since: null })),
+      }],
+    };
+    render(<WorkflowPipeline pipeline={many} />);
+    fireEvent.click(screen.getByRole('button', { name: /Waiting for Payment/ }));
+    expect(screen.queryByText('Waiting 20')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 26' }));
+    expect(screen.getByText('Waiting 25')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Show all/ })).not.toBeInTheDocument();
+  });
+
+  it('says how long each item has waited, flags a long wait, and dates Completed by payment', () => {
+    const daysAgo = (n) => new Date(Date.now() - n * 24 * 60 * 60 * 1000 - 60_000).toISOString();
+    const timed = {
+      stages: [
+        {
+          status: 'WAITING_FOR_PAYMENT', count: 2, value: 200, itemCount: 2,
+          items: [
+            { id: 'sale-a', name: 'Old one', party: 'EB', quantity: 1, value: 100, since: daysAgo(8) },
+            { id: 'sale-b', name: 'New one', party: 'EB', quantity: 1, value: 100, since: daysAgo(2) },
+          ],
+        },
+        {
+          status: 'PAID', count: 1, value: 100, itemCount: 1,
+          items: [{ id: 'sale-c', name: 'Done one', quantity: 1, value: 100, since: '2026-11-28T12:00:00Z' }],
+        },
+      ],
+    };
+    const { container } = render(<WorkflowPipeline pipeline={timed} />);
+    fireEvent.click(screen.getByRole('button', { name: /Waiting for Payment/ }));
+    expect(screen.getByText('Longest waiting first')).toBeInTheDocument();
+    const whens = [...container.querySelectorAll('[data-pipeline-when]')];
+    expect(whens.map((w) => w.textContent)).toEqual(['8 days', '2 days']);
+    expect(whens[0].className).toContain('--dp-warning-text');
+    expect(whens[1].className).not.toContain('--dp-warning-text');
+    fireEvent.click(screen.getByRole('button', { name: /^Completed/ }));
+    expect(screen.getByText(/Paid Nov 28/)).toBeInTheDocument();
   });
 
   it('calls the Paid step Completed, in green', () => {

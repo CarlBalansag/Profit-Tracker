@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Eye, EyeOff, ChevronUp, ChevronDown, Info, Plus, Minus } from 'lucide-react';
 import { toast } from 'sonner';
 import { useModalKeyboard } from '../hooks/useModalKeyboard';
@@ -9,7 +10,12 @@ import {
   DASHBOARD_SECTION_REGISTRY,
   RECENT_SALES_COLUMN_REGISTRY,
   DEFAULT_DASHBOARD_SETTINGS,
+  PIPELINE_STEPS,
+  PIPELINE_EMPTY_STEP_OPTIONS,
+  RECENT_SALES_ROW_OPTIONS,
+  RECENT_SALES_SHOW_OPTIONS,
 } from '../data/dashboardRegistry';
+import { displayLabel } from '../data/statusWorkflow';
 
 const DATE_OPTIONS = ['7 Days', '30 Days', 'YTD', 'All Time'];
 const GLASS_METRIC_OPTIONS = [
@@ -73,17 +79,76 @@ function FormulaPopup({ formula = [], label, description, onClose }) {
         )}
         <div>
           <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--dp-text-label)]">What It Means</p>
-          <p className="mt-1 text-xs leading-relaxed text-gray-300">{description || `${label} is available in the selected dashboard view.`}</p>
+          <p className="mt-1 text-xs leading-relaxed text-[var(--dp-text-primary)]">{description || `${label} is available in the selected dashboard view.`}</p>
         </div>
       </div>
       <ul className="hidden" aria-hidden="true">
         {formula.map((line, i) => (
           <li key={i} className="flex items-start gap-1.5">
-            <span className="mt-px text-[11px] text-purple-400">›</span>
-            <span className="text-[11px] leading-relaxed text-gray-300">{line}</span>
+            <span className="mt-px text-[11px] text-[var(--dp-accent-text)]">›</span>
+            <span className="text-[11px] leading-relaxed text-[var(--dp-text-primary)]">{line}</span>
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+// Paid is called Completed on the pipeline.
+const stepLabel = (step) => (step === 'PAID' ? 'Completed' : displayLabel(step));
+
+// A row of choices, one picked. Wraps on a narrow screen.
+function Choice({ label, options, value, onChange }) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-wrap gap-1.5">
+      {options.map(([optionValue, optionLabel]) => (
+        <button
+          key={optionValue}
+          type="button"
+          aria-pressed={value === optionValue}
+          onClick={() => onChange(optionValue)}
+          className={`min-h-8 rounded-full border px-3 text-[12px] font-medium transition-colors ${
+            value === optionValue
+              ? 'border-[color:var(--dp-accent)] bg-[var(--dp-accent-bg)] text-[var(--dp-accent-text)]'
+              : 'border-[color:var(--dp-border)] text-[var(--dp-text-secondary)] hover:bg-[var(--dp-hover-bg)] hover:text-[var(--dp-text-primary)]'
+          }`}
+        >
+          {optionLabel}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// Show / hide eye button.
+function EyeToggle({ visible, label, onClick, className = 'h-8 w-8' }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${visible ? 'Hide' : 'Show'} ${label}`}
+      aria-pressed={visible}
+      title={`${visible ? 'Hide' : 'Show'} ${label}`}
+      className={`flex shrink-0 items-center justify-center rounded-lg transition-colors ${className} ${
+        visible
+          ? 'text-[var(--dp-accent-text)] hover:bg-[var(--dp-accent-bg)]'
+          : 'text-[var(--dp-text-label)] hover:bg-[var(--dp-hover-bg)] hover:text-[var(--dp-text-primary)]'
+      }`}
+    >
+      {visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+    </button>
+  );
+}
+
+// A dashboard part with only an on/off switch (no options of its own).
+function InlineToggle({ label, visible, onToggle }) {
+  return (
+    <div className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-bg)] py-2 pl-3 pr-1.5 sm:min-w-[200px] sm:gap-4 sm:px-4 sm:py-4">
+      <div className="min-w-0">
+        <p className="text-[11px] font-bold uppercase tracking-widest text-[var(--dp-text-label)]">{label}</p>
+        <p className="mt-0.5 text-[11px] text-[var(--dp-text-secondary)]">{visible ? 'Shown' : 'Hidden'}</p>
+      </div>
+      <EyeToggle visible={visible} label={label} onClick={onToggle} />
     </div>
   );
 }
@@ -96,16 +161,16 @@ function CardRow({ item, def, onToggle, onMoveUp, onMoveDown, isFirst, isLast })
   const iconStyle = typeof def.color === 'string' && def.color.startsWith('#') ? { color: def.color } : undefined;
 
   return (
-    <div className={`relative flex items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors ${
+    <div className={`relative flex items-center gap-2 rounded-lg border px-2 py-2 sm:gap-3 sm:px-3 sm:py-2.5 transition-colors ${
       item.visible
-        ? 'border-white/[0.08] bg-white/[0.03]'
-        : 'border-white/[0.03] bg-transparent'
+        ? 'border-[color:var(--dp-border)] bg-[var(--dp-card-bg)]'
+        : 'border-transparent bg-transparent'
     } ${!item.visible && !showInfo ? 'opacity-50' : 'opacity-100'} ${showInfo ? 'z-50' : 'z-0'}`}>
       <div className="flex flex-col gap-0.5">
         <button aria-label="Move up"
           onClick={onMoveUp}
           disabled={isFirst}
-          className="text-gray-500 transition-colors hover:text-gray-300 disabled:cursor-not-allowed disabled:opacity-45"
+          className="text-[var(--dp-text-label)] transition-colors hover:text-[var(--dp-text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
           type="button"
         >
           <ChevronUp className="h-3 w-3" />
@@ -113,24 +178,24 @@ function CardRow({ item, def, onToggle, onMoveUp, onMoveDown, isFirst, isLast })
         <button aria-label="Move down"
           onClick={onMoveDown}
           disabled={isLast}
-          className="text-gray-500 transition-colors hover:text-gray-300 disabled:cursor-not-allowed disabled:opacity-45"
+          className="text-[var(--dp-text-label)] transition-colors hover:text-[var(--dp-text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
           type="button"
         >
           <ChevronDown className="h-3 w-3" />
         </button>
       </div>
 
-      <div className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md bg-white/[0.05]">
-        <Icon className="h-3.5 w-3.5 text-gray-400" style={iconStyle} />
+      <div className="hidden h-7 w-7 flex-shrink-0 items-center justify-center rounded-md bg-[var(--dp-bg)] sm:flex">
+        <Icon className="h-3.5 w-3.5 text-[var(--dp-text-secondary)]" style={iconStyle} />
       </div>
 
-      <span className={`min-w-0 flex-1 truncate text-sm ${item.visible ? 'text-gray-300' : 'text-gray-400'}`}>{def.label}</span>
+      <span className={`min-w-0 flex-1 line-clamp-2 text-sm sm:truncate ${item.visible ? 'text-[var(--dp-text-primary)]' : 'text-[var(--dp-text-secondary)]'}`}>{def.label}</span>
 
       {hasInfo && (
         <button
           onClick={() => setShowInfo(v => !v)}
           className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
-            showInfo ? 'bg-purple-500/10 text-purple-400' : 'text-gray-500 hover:bg-white/[0.04] hover:text-gray-300'
+            showInfo ? 'bg-[var(--dp-accent-bg)] text-[var(--dp-accent-text)]' : 'text-[var(--dp-text-label)] hover:bg-[var(--dp-hover-bg)] hover:text-[var(--dp-text-primary)]'
           }`}
           type="button"
           title={`About ${def.label}`}
@@ -139,17 +204,7 @@ function CardRow({ item, def, onToggle, onMoveUp, onMoveDown, isFirst, isLast })
         </button>
       )}
 
-      <button
-        onClick={onToggle}
-        className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-          item.visible
-            ? 'text-purple-400 hover:bg-purple-500/10'
-            : 'text-gray-500 hover:bg-white/[0.04] hover:text-gray-300'
-        }`}
-        type="button"
-      >
-        {item.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-      </button>
+      <EyeToggle visible={item.visible} label={def.label} onClick={onToggle} />
 
       {showInfo && hasInfo && (
         <FormulaPopup formula={def.formula} label={def.label} description={def.description} onClose={() => setShowInfo(false)} />
@@ -172,13 +227,13 @@ function SectionPanel({
   onToggleVisible,
 }) {
   return (
-    <section className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+    <section className="rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-bg)] p-4">
       <div className={`flex items-center gap-3 ${collapsed ? '' : 'mb-3'}`}>
         <div className="flex flex-col gap-0.5">
           <button
             onClick={onMoveUp}
             disabled={isFirst}
-            className="text-gray-500 transition-colors hover:text-gray-300 disabled:cursor-not-allowed disabled:opacity-45"
+            className="text-[var(--dp-text-label)] transition-colors hover:text-[var(--dp-text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
             type="button"
             title="Move section up"
           >
@@ -187,7 +242,7 @@ function SectionPanel({
           <button
             onClick={onMoveDown}
             disabled={isLast}
-            className="text-gray-500 transition-colors hover:text-gray-300 disabled:cursor-not-allowed disabled:opacity-45"
+            className="text-[var(--dp-text-label)] transition-colors hover:text-[var(--dp-text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
             type="button"
             title="Move section down"
           >
@@ -199,29 +254,18 @@ function SectionPanel({
           onClick={onToggle}
           className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
         >
-          <p className={`truncate text-[11px] font-bold uppercase tracking-widest ${visible === false ? 'text-gray-600' : 'text-gray-500'}`}>{title}</p>
+          <p className={`truncate text-[11px] font-bold uppercase tracking-widest ${visible === false ? 'text-[var(--dp-text-secondary)]' : 'text-[var(--dp-text-label)]'}`}>{title}</p>
           <span className="flex shrink-0 items-center gap-2">
-            {meta && <span className="text-[11px] text-gray-600">{meta}</span>}
+            {meta && <span className="text-[11px] text-[var(--dp-text-secondary)]">{meta}</span>}
             {collapsed ? (
-              <ChevronDown className="h-3.5 w-3.5 text-gray-600" />
+              <ChevronDown className="h-3.5 w-3.5 text-[var(--dp-text-secondary)]" />
             ) : (
-              <ChevronUp className="h-3.5 w-3.5 text-gray-500" />
+              <ChevronUp className="h-3.5 w-3.5 text-[var(--dp-text-label)]" />
             )}
           </span>
         </button>
         {onToggleVisible !== undefined && (
-          <button
-            type="button"
-            onClick={onToggleVisible}
-            className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-              visible !== false
-                ? 'text-purple-400 hover:bg-purple-500/10'
-                : 'text-gray-500 hover:bg-white/[0.04] hover:text-gray-300'
-            }`}
-            title={visible !== false ? 'Hide on dashboard' : 'Show on dashboard'}
-          >
-            {visible !== false ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-          </button>
+          <EyeToggle visible={visible !== false} label={title} onClick={onToggleVisible} />
         )}
       </div>
       {!collapsed && children}
@@ -231,10 +275,10 @@ function SectionPanel({
 
 function InfoPreviewCard({ variant, title, children }) {
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#151820] p-4 shadow-xl">
+    <div className="rounded-xl border border-[color:var(--dp-border)] bg-[#151820] p-4 shadow-xl">
       <div className="mb-3 flex items-center justify-between gap-3">
-        <p className="text-[11px] font-bold uppercase tracking-widest text-gray-500">Style {variant}</p>
-        <span className="rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[11px] text-gray-500">
+        <p className="text-[11px] font-bold uppercase tracking-widest text-[var(--dp-text-label)]">Style {variant}</p>
+        <span className="rounded-full border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] px-2 py-0.5 text-[11px] text-[var(--dp-text-label)]">
           {title}
         </span>
       </div>
@@ -245,23 +289,23 @@ function InfoPreviewCard({ variant, title, children }) {
 
 function InfoPopoverPreviews() {
   return (
-    <section className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+    <section className="rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-bg)] p-4">
       <div className="mb-3">
-        <p className="text-[11px] font-bold uppercase tracking-widest text-gray-500">Info Popover Preview</p>
-        <p className="mt-1 text-[11px] text-gray-600">Visual options for the small explanation popups on dashboard metrics.</p>
+        <p className="text-[11px] font-bold uppercase tracking-widest text-[var(--dp-text-label)]">Info Popover Preview</p>
+        <p className="mt-1 text-[11px] text-[var(--dp-text-secondary)]">Visual options for the small explanation popups on dashboard metrics.</p>
       </div>
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
         <InfoPreviewCard variant="1" title="Formula Card">
           <p className="text-xs font-semibold uppercase tracking-wider text-blue-300">Total Cost</p>
           <div className="mt-3 rounded-lg bg-black/20 p-3">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Formula</p>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--dp-text-label)]">Formula</p>
             <p className="mt-1 text-sm font-semibold text-white">Item Cost + Tax + Shipping</p>
           </div>
-          <div className="mt-3 space-y-1.5 text-xs text-gray-400">
-            <p><span className="text-gray-300">Item Cost</span> = Unit Price x Quantity</p>
-            <p><span className="text-gray-300">Tax</span> = Purchase sales tax</p>
-            <p><span className="text-gray-300">Shipping</span> = Inbound shipping cost</p>
+          <div className="mt-3 space-y-1.5 text-xs text-[var(--dp-text-secondary)]">
+            <p><span className="text-[var(--dp-text-primary)]">Item Cost</span> = Unit Price x Quantity</p>
+            <p><span className="text-[var(--dp-text-primary)]">Tax</span> = Purchase sales tax</p>
+            <p><span className="text-[var(--dp-text-primary)]">Shipping</span> = Inbound shipping cost</p>
           </div>
         </InfoPreviewCard>
 
@@ -269,10 +313,10 @@ function InfoPopoverPreviews() {
           <p className="text-xs font-semibold uppercase tracking-wider text-blue-300">Total Cost</p>
           <p className="mt-3 text-sm font-medium text-white">The full amount spent to buy this inventory.</p>
           <div className="mt-4">
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-gray-500">Includes</p>
+            <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[var(--dp-text-label)]">Includes</p>
             <div className="flex flex-wrap gap-2">
               {['Item price', 'Sales tax', 'Inbound shipping'].map(item => (
-                <span key={item} className="rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-xs text-gray-300">{item}</span>
+                <span key={item} className="rounded-md border border-[color:var(--dp-border)] bg-white/[0.04] px-2 py-1 text-xs text-[var(--dp-text-primary)]">{item}</span>
               ))}
             </div>
           </div>
@@ -282,16 +326,16 @@ function InfoPopoverPreviews() {
           <p className="text-xs font-semibold uppercase tracking-wider text-blue-300">Total Cost</p>
           <div className="mt-3 space-y-3">
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Definition</p>
-              <p className="mt-1 text-xs leading-relaxed text-gray-300">Total purchase spend for inventory in the selected date range.</p>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--dp-text-label)]">Definition</p>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--dp-text-primary)]">Total purchase spend for inventory in the selected date range.</p>
             </div>
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Calculation</p>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--dp-text-label)]">Calculation</p>
               <p className="mt-1 text-xs font-semibold text-white">(Unit Price x Qty) + Tax + Shipping</p>
             </div>
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Used For</p>
-              <p className="mt-1 text-xs leading-relaxed text-gray-300">Tracking how much cash went into inventory.</p>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--dp-text-label)]">Used For</p>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--dp-text-primary)]">Tracking how much cash went into inventory.</p>
             </div>
           </div>
         </InfoPreviewCard>
@@ -302,20 +346,20 @@ function InfoPopoverPreviews() {
             {['Item cost', '+ Tax', '+ Shipping'].map((line, index) => (
               <div key={line} className="flex items-center gap-2">
                 <span className={`h-1.5 w-1.5 rounded-full ${index === 0 ? 'bg-blue-400' : 'bg-gray-500'}`} />
-                <span className={`text-sm ${index === 0 ? 'font-semibold text-white' : 'text-gray-300'}`}>{line}</span>
+                <span className={`text-sm ${index === 0 ? 'font-semibold text-white' : 'text-[var(--dp-text-primary)]'}`}>{line}</span>
               </div>
             ))}
           </div>
-          <p className="mt-4 border-t border-white/[0.06] pt-3 text-xs text-gray-500">Full purchase cost of inventory.</p>
+          <p className="mt-4 border-t border-[color:var(--dp-border)] pt-3 text-xs text-[var(--dp-text-label)]">Full purchase cost of inventory.</p>
         </InfoPreviewCard>
 
         <InfoPreviewCard variant="5" title="Example-Based">
           <p className="text-xs font-semibold uppercase tracking-wider text-blue-300">Total Cost</p>
-          <p className="mt-3 text-xs text-gray-500">Formula</p>
+          <p className="mt-3 text-xs text-[var(--dp-text-label)]">Formula</p>
           <p className="mt-1 text-sm font-semibold text-white">Item Cost + Tax + Shipping</p>
           <div className="mt-4 rounded-lg border border-emerald-400/15 bg-emerald-400/[0.04] p-3">
             <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">Example</p>
-            <p className="mt-1 text-xs leading-relaxed text-gray-300">$100 item + $8 tax + $5 shipping = <span className="font-semibold text-emerald-300">$113 total cost</span></p>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--dp-text-primary)]">$100 item + $8 tax + $5 shipping = <span className="font-semibold text-emerald-300">$113 total cost</span></p>
           </div>
         </InfoPreviewCard>
       </div>
@@ -342,6 +386,8 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
     pipelineCards: [...settings.pipelineCards].sort((a, b) => a.order - b.order),
     chartSeries: [...(settings.chartSeries || [])].sort((a, b) => a.order - b.order),
     recentSalesColumns: [...(settings.recentSalesColumns || DEFAULT_DASHBOARD_SETTINGS.recentSalesColumns)].sort((a, b) => a.order - b.order),
+    pipeline: { ...DEFAULT_DASHBOARD_SETTINGS.pipeline, ...(settings.pipeline || {}) },
+    recentSales: { ...DEFAULT_DASHBOARD_SETTINGS.recentSales, ...(settings.recentSales || {}) },
     glass: {
       metricPanelCount: 1,
       metricPanels: [DEFAULT_GLASS_METRIC_PANEL],
@@ -360,7 +406,6 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
     graph: false,
     paymentMethods: false,
     recentSales: false,
-    future: false,
   });
 
   function toggleSection(section) {
@@ -381,6 +426,28 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
       ...prev,
       [listName]: prev[listName].map(item => item.id === id ? { ...item, visible: !item.visible } : item),
     }));
+  }
+
+  function togglePipelineStep(step) {
+    setLocal(prev => {
+      const hidden = prev.pipeline.hiddenSteps || [];
+      return {
+        ...prev,
+        pipeline: {
+          ...prev.pipeline,
+          hiddenSteps: hidden.includes(step) ? hidden.filter(s => s !== step) : [...hidden, step],
+        },
+      };
+    });
+  }
+
+  function setOption(group, key, value) {
+    setLocal(prev => ({ ...prev, [group]: { ...prev[group], [key]: value } }));
+  }
+
+  function sectionVisible(sectionId) {
+    const section = local.dashboardSections.find(s => s.id === sectionId);
+    return section ? section.visible !== false : true;
   }
 
   function moveListItem(listName, index, dir) {
@@ -517,7 +584,7 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
         <SectionPanel
           key={section.id}
           title={isGlass ? 'Radar Graph Statuses' : DASHBOARD_SECTION_REGISTRY.pipeline.label}
-          meta="Toggle and reorder"
+          meta={isGlass ? 'Toggle and reorder' : `${PIPELINE_STEPS.length - (local.pipeline.hiddenSteps || []).length} of ${PIPELINE_STEPS.length} steps`}
           collapsed={collapsedSections.pipeline}
           onToggle={() => toggleSection('pipeline')}
           onMoveUp={() => moveSection(index, -1)}
@@ -527,14 +594,53 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
           visible={section.visible !== false}
           onToggleVisible={() => toggleSectionVisible(section.id)}
         >
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {renderRows(local.pipelineCards, PIPELINE_CARD_REGISTRY, 'pipelineCards')}
-          </div>
+          {isGlass ? (
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+              {renderRows(local.pipelineCards, PIPELINE_CARD_REGISTRY, 'pipelineCards')}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div>
+                <p className="mb-2 text-[12px] text-[var(--dp-text-secondary)]">Steps to show. Each view (All, Cashout, Marketplace) shows the ones that belong to it.</p>
+                <div role="group" aria-label="Pipeline steps" className="flex flex-wrap gap-1.5">
+                  {PIPELINE_STEPS.map(step => {
+                    const shown = !(local.pipeline.hiddenSteps || []).includes(step);
+                    return (
+                      <button
+                        key={step}
+                        type="button"
+                        aria-pressed={shown}
+                        onClick={() => togglePipelineStep(step)}
+                        className={`inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${
+                          shown
+                            ? 'border-[color:var(--dp-accent)] bg-[var(--dp-accent-bg)] text-[var(--dp-accent-text)]'
+                            : 'border-[color:var(--dp-border)] text-[var(--dp-text-label)] line-through hover:bg-[var(--dp-hover-bg)]'
+                        }`}
+                      >
+                        {shown ? <Eye className="h-3 w-3" aria-hidden="true" /> : <EyeOff className="h-3 w-3" aria-hidden="true" />}
+                        {stepLabel(step)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div>
+                <p className="mb-2 text-[11px] font-bold uppercase tracking-widest text-[var(--dp-text-label)]">Empty steps</p>
+                <Choice
+                  label="Empty steps"
+                  options={PIPELINE_EMPTY_STEP_OPTIONS}
+                  value={local.pipeline.emptySteps}
+                  onChange={(value) => setOption('pipeline', 'emptySteps', value)}
+                />
+              </div>
+            </div>
+          )}
         </SectionPanel>
       );
     }
 
     if (section.id === 'goals') return null; // handled by inline toggle above
+    if (section.id === 'todo') return null; // handled by inline toggle above
 
     if (section.id === 'trendChart') {
       return (
@@ -551,7 +657,7 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
           visible={section.visible !== false}
           onToggleVisible={() => toggleSectionVisible(section.id)}
         >
-          <p className="mb-3 text-[11px] text-gray-600">Choose which lines appear in the Profit & Cost Trend chart.</p>
+          <p className="mb-3 text-[11px] text-[var(--dp-text-secondary)]">Choose which lines appear in the Profit & Cost Trend chart.</p>
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {renderRows(local.chartSeries, CHART_SERIES_REGISTRY, 'chartSeries')}
           </div>
@@ -567,7 +673,7 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
         <SectionPanel
           key={section.id}
           title={DASHBOARD_SECTION_REGISTRY.recentSales.label}
-          meta={`${visibleRecentSalesColumnCount}/7 visible`}
+          meta={`${visibleRecentSalesColumnCount}/7 columns`}
           collapsed={collapsedSections.recentSales}
           onToggle={() => toggleSection('recentSales')}
           onMoveUp={() => moveSection(index, -1)}
@@ -577,7 +683,27 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
           visible={section.visible !== false}
           onToggleVisible={() => toggleSectionVisible(section.id)}
         >
-          <p className="mb-3 text-[11px] text-gray-600">Choose which columns appear in the Recent Sales table.</p>
+          <div className="mb-4 flex flex-wrap gap-x-6 gap-y-3">
+            <div>
+              <p className="mb-2 text-[11px] font-bold uppercase tracking-widest text-[var(--dp-text-label)]">Rows</p>
+              <Choice
+                label="Rows"
+                options={RECENT_SALES_ROW_OPTIONS.map(n => [n, String(n)])}
+                value={local.recentSales.rows}
+                onChange={(value) => setOption('recentSales', 'rows', value)}
+              />
+            </div>
+            <div>
+              <p className="mb-2 text-[11px] font-bold uppercase tracking-widest text-[var(--dp-text-label)]">Show</p>
+              <Choice
+                label="Which sales"
+                options={RECENT_SALES_SHOW_OPTIONS}
+                value={local.recentSales.show}
+                onChange={(value) => setOption('recentSales', 'show', value)}
+              />
+            </div>
+          </div>
+          <p className="mb-3 text-[11px] text-[var(--dp-text-secondary)]">Choose which columns appear in the Recent Sales table.</p>
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {renderRows(local.recentSalesColumns, RECENT_SALES_COLUMN_REGISTRY, 'recentSalesColumns')}
           </div>
@@ -610,14 +736,14 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
           isLast={isLast}
           visible
         >
-          <p className="mb-3 text-[11px] text-gray-600">Choose the four metrics shown in this separate 2x2 group.</p>
+          <p className="mb-3 text-[11px] text-[var(--dp-text-secondary)]">Choose the four metrics shown in this separate 2x2 group.</p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {Array.from({ length: 4 }).map((__, metricIndex) => (
               <select
                 key={metricIndex}
                 value={panel[metricIndex] || DEFAULT_GLASS_METRIC_PANEL[metricIndex]}
                 onChange={(event) => updateGlassMetric(panelIndex, metricIndex, event.target.value)}
-                className="w-full appearance-none rounded-lg border border-white/[0.08] bg-[#0d0d10] px-3 py-2 text-xs text-gray-300 transition-colors focus:border-purple-500/50 focus:outline-none"
+                className="w-full appearance-none rounded-lg border border-[color:var(--dp-border)] bg-[#0d0d10] px-3 py-2 text-xs text-[var(--dp-text-primary)] transition-colors focus:border-[color:var(--dp-accent)] focus:outline-none"
               >
                 {GLASS_METRIC_OPTIONS.map(option => (
                   <option key={option.id} value={option.id}>{option.label}</option>
@@ -692,7 +818,7 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
           visible={visible}
           onToggleVisible={() => toggleSectionVisible(sectionId)}
         >
-          <p className="mb-3 text-[11px] text-gray-600">Choose which lines appear in the Profit & Cost Trend chart.</p>
+          <p className="mb-3 text-[11px] text-[var(--dp-text-secondary)]">Choose which lines appear in the Profit & Cost Trend chart.</p>
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {renderRows(local.chartSeries, CHART_SERIES_REGISTRY, 'chartSeries')}
           </div>
@@ -715,7 +841,7 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
           visible={visible}
           onToggleVisible={() => toggleSectionVisible(sectionId)}
         >
-          <p className="text-[11px] text-gray-600">Payment Methods uses the live payment-card totals from dashboard analytics.</p>
+          <p className="text-[11px] text-[var(--dp-text-secondary)]">Payment Methods uses the live payment-card totals from dashboard analytics.</p>
         </SectionPanel>
       );
     }
@@ -735,7 +861,7 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
           visible={visible}
           onToggleVisible={() => toggleSectionVisible(sectionId)}
         >
-          <p className="mb-3 text-[11px] text-gray-600">Choose which columns appear in the Recent Sales table.</p>
+          <p className="mb-3 text-[11px] text-[var(--dp-text-secondary)]">Choose which columns appear in the Recent Sales table.</p>
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {renderRows(local.recentSalesColumns, RECENT_SALES_COLUMN_REGISTRY, 'recentSalesColumns')}
           </div>
@@ -746,11 +872,12 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
     return null;
   }
 
-  return (
+  // Drawn at the page root so the sidebar can't sit on top of it.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-[var(--dp-modal-backdrop)] backdrop-blur-xs" onClick={onClose} />
 
-      <div ref={modalRef} className="relative flex h-[90vh] sm:h-[80vh] w-full sm:w-[min(1180px,92vw)] flex-col overflow-hidden sm:rounded-2xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] dp-elevated text-[var(--dp-text-primary)]">
+      <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Dashboard Settings" className="relative flex h-[90vh] sm:h-[80vh] w-full sm:w-[min(1180px,92vw)] flex-col overflow-hidden sm:rounded-2xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] dp-elevated text-[var(--dp-text-primary)]">
         <div className="flex shrink-0 items-center justify-between border-b border-[color:var(--dp-border)] px-4 sm:px-6 py-4">
           <div>
             <h2 className="text-base font-semibold text-[var(--dp-text-primary)]">Dashboard Settings</h2>
@@ -767,94 +894,47 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
 
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 theme-scrollbar">
           <div className="space-y-5">
-            <div className="flex flex-wrap gap-3">
-              <div className="w-full max-w-xs rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
-                <p className="mb-2 text-[11px] font-bold uppercase tracking-widest text-gray-500">Default Time Frame</p>
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:gap-3">
+              <div className="col-span-2 w-full sm:max-w-xs rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-bg)] p-4">
+                <p className="mb-2 text-[11px] font-bold uppercase tracking-widest text-[var(--dp-text-label)]">Default Time Frame</p>
                 <select
                   value={local.defaultDateFilter}
                   onChange={e => setLocal(prev => ({ ...prev, defaultDateFilter: e.target.value }))}
-                  className="w-full appearance-none rounded-lg border border-white/[0.08] bg-white/[0.02] px-3 py-2 text-sm text-gray-300 transition-colors focus:border-purple-500/50 focus:outline-none"
+                  className="w-full appearance-none rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-bg)] px-3 py-2 text-sm text-[var(--dp-text-primary)] transition-colors focus:border-[color:var(--dp-accent)] focus:outline-none"
                 >
                   {DATE_OPTIONS.map(option => <option key={option} value={option}>{option}</option>)}
                 </select>
               </div>
 
-              {/* Payment Methods — compact inline toggle */}
-              {!isGlass && (() => {
-                const pmSection = local.dashboardSections.find(s => s.id === 'paymentMethods');
-                const isVisible = pmSection ? pmSection.visible !== false : true;
-                return (
-                  <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-4 self-stretch min-w-[200px]">
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-widest text-gray-500">Payment Methods</p>
-                      <p className="mt-0.5 text-[11px] text-gray-600">{isVisible ? 'Visible on dashboard' : 'Hidden from dashboard'}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => toggleSectionVisible('paymentMethods')}
-                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
-                        isVisible
-                          ? 'text-purple-400 hover:bg-purple-500/10'
-                          : 'text-gray-500 hover:bg-white/[0.04] hover:text-gray-300'
-                      }`}
-                      title={isVisible ? 'Hide Payment Methods' : 'Show Payment Methods'}
-                    >
-                      {isVisible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                );
-              })()}
-
-              {/* Goals — compact inline toggle */}
-              {!isGlass && (() => {
-                const goalsSection = local.dashboardSections.find(s => s.id === 'goals');
-                const isVisible = goalsSection ? goalsSection.visible !== false : true;
-                return (
-                  <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-4 self-stretch min-w-[200px]">
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-widest text-gray-500">Goals</p>
-                      <p className="mt-0.5 text-[11px] text-gray-600">{isVisible ? 'Visible on dashboard' : 'Hidden from dashboard'}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => toggleSectionVisible('goals')}
-                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
-                        isVisible
-                          ? 'text-purple-400 hover:bg-purple-500/10'
-                          : 'text-gray-500 hover:bg-white/[0.04] hover:text-gray-300'
-                      }`}
-                      title={isVisible ? 'Hide Goals' : 'Show Goals'}
-                    >
-                      {isVisible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                );
-              })()}
+              {/* Parts with only an on/off switch. */}
+              {!isGlass && [['todo', 'To-Do'], ['goals', 'Goals'], ['paymentMethods', 'Payment Methods']].map(([id, label]) => (
+                <InlineToggle key={id} label={label} visible={sectionVisible(id)} onToggle={() => toggleSectionVisible(id)} />
+              ))}
 
               {isGlass && (() => {
                 const count = local.glass?.metricPanelCount || 1;
                 return (
-                  <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-4 self-stretch min-w-[280px]">
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-bg)] px-4 py-4 self-stretch min-w-[280px]">
                     <div>
-                      <p className="text-[11px] font-bold uppercase tracking-widest text-gray-500">Glass Metric</p>
-                      <p className="mt-0.5 text-[11px] text-gray-600">{count} tile group{count > 1 ? 's' : ''}</p>
+                      <p className="text-[11px] font-bold uppercase tracking-widest text-[var(--dp-text-label)]">Glass Metric</p>
+                      <p className="mt-0.5 text-[11px] text-[var(--dp-text-secondary)]">{count} tile group{count > 1 ? 's' : ''}</p>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => updateGlassMetricPanelCount(-1)}
                         disabled={count <= 1}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-white/[0.04] hover:text-gray-300 disabled:cursor-not-allowed disabled:opacity-40"
+                        className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--dp-text-label)] transition-colors hover:bg-[var(--dp-hover-bg)] hover:text-[var(--dp-text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                         title="Remove metric tile group"
                       >
                         <Minus className="h-3.5 w-3.5" />
                       </button>
-                      <span className="min-w-5 text-center text-xs font-semibold text-gray-300">{count}</span>
+                      <span className="min-w-5 text-center text-xs font-semibold text-[var(--dp-text-primary)]">{count}</span>
                       <button
                         type="button"
                         onClick={() => updateGlassMetricPanelCount(1)}
                         disabled={count >= 4}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-white/[0.04] hover:text-gray-300 disabled:cursor-not-allowed disabled:opacity-40"
+                        className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--dp-text-label)] transition-colors hover:bg-[var(--dp-hover-bg)] hover:text-[var(--dp-text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                         title="Add metric tile group"
                       >
                         <Plus className="h-3.5 w-3.5" />
@@ -871,47 +951,27 @@ export default function DashboardSettingsModal({ settings, onClose, onSave, uiSt
                 )
               : local.dashboardSections.map((section, index) => renderSection(section, index))}
 
-            <SectionPanel
-              title="Future Dashboard Areas"
-              meta="Reserved"
-              collapsed={collapsedSections.future}
-              onToggle={() => toggleSection('future')}
-              onMoveUp={() => {}}
-              onMoveDown={() => {}}
-              isFirst
-              isLast
-            >
-              <div className="grid gap-3 md:grid-cols-2">
-                <div className="rounded-lg border border-dashed border-white/[0.08] bg-white/[0.015] p-4">
-                  <p className="text-sm font-medium text-gray-300">Right Column</p>
-                  <p className="mt-1 text-xs text-gray-600">Space reserved for Top Cards, inventory alerts, and quick insights.</p>
-                </div>
-                <div className="rounded-lg border border-dashed border-white/[0.08] bg-white/[0.015] p-4">
-                  <p className="text-sm font-medium text-gray-300">Bottom Tables</p>
-                  <p className="mt-1 text-xs text-gray-600">Space reserved for recent sales, inventory on hand, and custom table presets.</p>
-                </div>
-              </div>
-            </SectionPanel>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-3 border-t border-white/[0.06] px-4 sm:px-6 py-4">
+        <div className="flex shrink-0 items-center justify-end gap-3 border-t border-[color:var(--dp-border)] px-4 sm:px-6 py-4">
           <button
             onClick={onClose}
-            className="rounded-xl border border-white/[0.08] px-5 py-2 text-sm font-medium text-gray-400 transition-colors hover:bg-white/[0.05] hover:text-white"
+            className="page-btn page-btn-secondary"
             type="button"
           >
             Cancel
           </button>
           <button
             onClick={() => onSave(local)}
-            className="rounded-xl bg-purple-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-purple-500"
+            className="page-btn page-btn-primary"
             type="button"
           >
             Save Changes
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

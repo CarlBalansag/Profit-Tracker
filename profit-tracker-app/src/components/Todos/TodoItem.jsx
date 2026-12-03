@@ -8,8 +8,23 @@ import TodoRecordActions from './TodoRecordActions';
 import EmailMatchActions from './EmailMatchActions';
 import EmailOrderActions from './EmailOrderActions';
 import EmailCheckActions from './EmailCheckActions';
+import EmailTrackingActions from './EmailTrackingActions';
 import EmailAttentionModal from './EmailAttentionModal';
+import EmailTrackingModal from './EmailTrackingModal';
+import StatusReviewActions from './StatusReviewActions';
 
+
+// "10 Electronics · Amz One · Order #111-0000001-0000001": the order number
+// never breaks at its dashes; the other parts wrap as usual.
+function Headline({ text }) {
+  const parts = String(text).split(' · ');
+  return parts.map((part, i) => (
+    <React.Fragment key={i}>
+      {i > 0 && ' · '}
+      {/^Order #/.test(part) ? <span className="whitespace-nowrap">{part}</span> : part}
+    </React.Fragment>
+  ));
+}
 
 export function GroupIcon({ group, urgency }) {
   const { icon: Icon } = GROUP_BY_ID[group] || GROUP_BY_ID.bookkeeping;
@@ -34,6 +49,8 @@ function TodoActions({ entry, busy, onAct, onEdit }) {
       {entry.email_match && <EmailMatchActions entry={entry} />}
       {entry.email_order && <EmailOrderActions entry={entry} />}
       {entry.email_check && <EmailCheckActions entry={entry} />}
+      {entry.email_tracking && <EmailTrackingActions entry={entry} />}
+      {entry.type === 'status_review' && entry.choices?.length > 0 && <StatusReviewActions entry={entry} />}
       {has('mark_paid') && (
         <button type="button" disabled={busy} onClick={() => onAct(entry, 'done')} className="page-btn page-btn-primary !h-9 !px-3 !text-xs">
           <CircleCheck className="h-3.5 w-3.5" aria-hidden="true" /> Mark paid
@@ -52,7 +69,7 @@ function TodoActions({ entry, busy, onAct, onEdit }) {
       {/* Named by hidden text, not aria-label: touch screens give text
           buttons the full 44px height (index.css, pointer: coarse). */}
       {entry.link && (
-        <button type="button" onClick={() => (entry.email_attention ? setReviewing(true) : openTodoLink(navigate, entry.link))} className="page-btn page-btn-secondary !h-9 !px-3 !text-xs">
+        <button type="button" onClick={() => (entry.email_attention || entry.email_tracking ? setReviewing(true) : openTodoLink(navigate, entry.link))} className="page-btn page-btn-secondary !h-9 !px-3 !text-xs">
           <span aria-hidden="true">Open</span><span className="sr-only">Open {entry.title}, {entry.detail}</span>
         </button>
       )}
@@ -64,7 +81,8 @@ function TodoActions({ entry, busy, onAct, onEdit }) {
       {(has('snooze') || has('dismiss')) && (
         <SnoozeMenu entry={entry} canSnooze={has('snooze')} canDismiss={has('dismiss')} canHold={has('hold')} canWaitPaid={has('until_paid')} busy={busy} onAct={onAct} />
       )}
-      {reviewing && <EmailAttentionModal entry={entry} busy={busy} onAct={onAct} onClose={() => setReviewing(false)} />}
+      {reviewing && entry.email_attention && <EmailAttentionModal entry={entry} busy={busy} onAct={onAct} onClose={() => setReviewing(false)} />}
+      {reviewing && entry.email_tracking && <EmailTrackingModal entry={entry} onClose={() => setReviewing(false)} />}
     </div>
   );
 }
@@ -78,10 +96,21 @@ export default function TodoItem({ entry, busy, onAct, onEdit, nested = false, a
     return (
       <li data-todo={entry.key} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:gap-4">
         <div className="min-w-0 flex-1">
-          <p className="break-words text-sm text-gray-200">
-            {alike ? (entry.lot || entry.detail) : entry.detail}
-            {entry.amount != null && <span className="ml-2 text-xs tabular-nums text-gray-400">{money(entry.amount)}</span>}
-          </p>
+          {entry.headline ? (
+            <>
+              {/* Order number first, then account · items · where it goes (two lines at most). */}
+              <p className="break-words text-sm font-medium text-gray-200">
+                <Headline text={entry.headline} />
+                {entry.amount != null && <span className="ml-2 text-xs font-normal tabular-nums text-gray-400">{money(entry.amount)}</span>}
+              </p>
+              {entry.detail && <p className="mt-0.5 line-clamp-2 text-xs text-gray-400">{entry.detail}</p>}
+            </>
+          ) : (
+            <p className="line-clamp-3 break-words text-sm text-gray-200">
+              {alike ? (entry.lot || entry.detail) : entry.detail}
+              {entry.amount != null && <span className="ml-2 text-xs tabular-nums text-gray-400">{money(entry.amount)}</span>}
+            </p>
+          )}
           {!alike && entry.lot && <p className="mt-0.5 text-xs text-gray-500">{entry.lot}</p>}
         </div>
         <TodoActions entry={entry} busy={busy} onAct={onAct} onEdit={onEdit} />
@@ -100,6 +129,7 @@ export default function TodoItem({ entry, busy, onAct, onEdit, nested = false, a
               <span className="rounded-full border border-white/10 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-gray-300">{money(entry.amount)}</span>
             )}
           </div>
+          {entry.headline && <p className="mt-0.5 break-words text-xs font-medium text-gray-300"><Headline text={entry.headline} /></p>}
           <p className="mt-0.5 break-words text-xs text-gray-400">{entry.detail}</p>
         </div>
       </div>

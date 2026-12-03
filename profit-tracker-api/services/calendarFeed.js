@@ -130,4 +130,38 @@ async function publishCalendarFeed(userId, token) {
   }
 }
 
-module.exports = { buildCalendarFeed, getCalendarFeedUrl, publishCalendarFeed };
+// After a save: publish the feed in the background so the save's answer
+// doesn't wait on rebuilding it and uploading it. Saves close together
+// (a receipt, then Log another) share one publish, run QUEUE_DELAY_MS after
+// the last one. A publish never runs twice at once for one person: a save
+// made while one runs queues one more, so the feed ends up current.
+const QUEUE_DELAY_MS = 1500;
+const queued = new Map(); // userId -> { timer, running, again }
+
+function queueCalendarFeed(userId) {
+  if (!userId) return;
+  const entry = queued.get(userId) || { timer: null, running: false, again: false };
+  queued.set(userId, entry);
+  if (entry.running) { entry.again = true; return; }
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(async () => {
+    entry.timer = null;
+    entry.running = true;
+    try {
+      await publishCalendarFeed(userId);
+    } catch (error) {
+      console.error('[calendar-feed] queued publish failed:', error?.message);
+    }
+    entry.running = false;
+    if (entry.again) {
+      entry.again = false;
+      queueCalendarFeed(userId);
+    } else {
+      queued.delete(userId);
+    }
+  }, QUEUE_DELAY_MS);
+  // A queued publish never keeps the process (or a test run) alive.
+  entry.timer.unref?.();
+}
+
+module.exports = { buildCalendarFeed, getCalendarFeedUrl, publishCalendarFeed, queueCalendarFeed };

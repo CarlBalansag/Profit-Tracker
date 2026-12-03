@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../hooks/useApi', () => ({
   useInventory: () => mocks.inventory,
   useSales: () => mocks.sales,
+  // Store v1 and Amazon have two accounts each; Best Buy has one.
+  usePlatforms: () => ({ data: [{ id: 'v1', name: 'Store', accounts: [{ id: 'acc1' }, { id: 'acc2' }] }, { id: 'amz', name: 'Amazon', accounts: [{ id: 'a1' }, { id: 'a2' }] }, { id: 'bb', name: 'Best Buy', accounts: [{ id: 'b1' }] }] }),
   apiFetch: mocks.apiFetch,
   useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate }),
 }));
@@ -23,7 +25,7 @@ const act = (action, label, flags = {}) =>
 
 const purchase = (overrides = {}) => ({
   id: 'inv1', product_name: 'Widget', receiving_status: 'PURCHASED',
-  qty_purchased: 5, qty_on_hand: 5, vendor: { name: 'Store' },
+  qty_purchased: 5, qty_on_hand: 5, vendor_id: 'v1', vendor: { id: 'v1', name: 'Store' },
   allowed_actions: [act('mark_on_hand', 'Mark On Hand')],
   ...overrides,
 });
@@ -229,6 +231,16 @@ describe('Statuses board', () => {
     expect(column('Outbound').querySelectorAll('[data-store-account]')).toHaveLength(1);
   });
 
+  it('hides the account when the store has only one', () => {
+    const base = saleRecord();
+    setData({
+      inventory: [purchase({ vendor_id: 'bb', vendor: { id: 'bb', name: 'Best Buy' }, account: { id: 'b1', name: 'Main' } })],
+      sales: [saleRecord({ inventory: { ...base.inventory, vendor_id: 'bb', vendor: { id: 'bb', name: 'Best Buy' }, account: { id: 'b1', name: 'Main' } } })],
+    });
+    renderPage();
+    expect(document.querySelector('[data-store-account]')).toBeNull();
+  });
+
   it('ignores an account on the sale itself: only the purchase account counts', () => {
     setData({ sales: [saleRecord({ account: { id: 'acc1', name: 'Business Prime' } })] });
     renderPage();
@@ -312,7 +324,7 @@ describe('Statuses board', () => {
     const nameRow = purchaseStamp.parentElement;
     expect(nameRow.className).toContain('justify-between');
     expect(within(nameRow).getByText('Widget')).toBeTruthy();
-    expect(nameRow.querySelector('p').className).toContain('truncate');
+    expect(within(nameRow).getByText('Widget').className).toContain('truncate');
     expect(purchaseStamp.className).toContain('shrink-0');
   });
 
@@ -888,17 +900,21 @@ describe('Statuses board', () => {
   // follows that precedent rather than inventing a different rule, so an
   // exception status is one select + one apply press away. The dedicated Cancel
   // Sale / Void buttons still carry their full consequence dialogs.
-  it('lets an exception status be picked, matching the existing correction form', async () => {
-    setData({ sales: [saleRecord({ allowed_actions: [CORRECT_WORKFLOW] })] });
+  // Cancelled is an action: picking it opens Cancel Sale with its consequence,
+  // and only confirming sends anything.
+  it('opens Cancel Sale when Cancelled is picked', async () => {
+    const cancelSale = { action: 'cancel_sale', label: 'Cancel Sale', requiresForm: false, destructive: true, secondary: true };
+    setData({ sales: [saleRecord({ allowed_actions: [CORRECT_WORKFLOW, cancelSale] })] });
     renderPage();
 
     fireEvent.change(quick('Outbound', 'sale-sale1'), { target: { value: 'CANCELLED' } });
     fireEvent.click(applyButton('Outbound', 'sale-sale1'));
 
+    const dialog = await screen.findByRole('dialog', { name: 'Cancel Sale' });
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel Sale' }));
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledOnce());
-    expect(JSON.parse(mocks.apiFetch.mock.calls[0][1].body)).toEqual({ workflow_status: 'CANCELLED' });
-    // No consequence dialog on this path, same as the form-based correction.
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.apiFetch.mock.calls[0][0]).toBe('/api/sales/sale1/actions/cancel_sale');
   });
 
   it('puts no dropdown on a record whose allowed actions do not include a correction', () => {
@@ -935,7 +951,7 @@ describe('Statuses board', () => {
     // The form keeps its own placeholder-first option list; the dropdown has not
     // replaced or reshaped it.
     expect(optionValues(screen.getByLabelText('Workflow step'))).toEqual([
-      '', 'AWAITING_HANDOFF', 'HANDED_OVER', 'WAITING_FOR_PAYMENT', 'PAID', ...SALE_EXCEPTIONS,
+      '', 'AWAITING_HANDOFF', 'HANDED_OVER', 'WAITING_FOR_PAYMENT', 'PAID', 'RETURN_IN_PROGRESS', 'AUTHENTICATION_FAILED',
     ]);
     fireEvent.change(screen.getByLabelText('Workflow step'), { target: { value: 'PAID' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -1160,6 +1176,23 @@ describe('Statuses board', () => {
 
       expect(groups('Outbound')).toEqual([TN]);
       expect(within(group('Outbound', TN)).getByText('2 entries · 3 units')).toBeTruthy();
+    });
+
+    it('a sale of several items with no tracking yet is one card in Outbound', () => {
+      setData({
+        sales: [
+          saleRecord({ id: 'sale1', workflow_status: 'AWAITING_SHIPMENT', sale_group_id: 'g1', quantity: 1, inventory: { product_name: 'Echo Dot' }, allowed_actions: [] }),
+          saleRecord({ id: 'sale2', workflow_status: 'AWAITING_SHIPMENT', sale_group_id: 'g1', quantity: 1, inventory: { product_name: 'PS5 Pro' }, allowed_actions: [] }),
+          saleRecord({ id: 'sale3', workflow_status: 'AWAITING_SHIPMENT', sale_group_id: 'g2', quantity: 1, allowed_actions: [] }),
+        ],
+      });
+      renderPage();
+
+      expect(groups('Outbound')).toEqual(['sale-group:g1']);
+      expect(within(group('Outbound', 'sale-group:g1')).getByText('2 items sold to Market')).toBeTruthy();
+      expect(within(group('Outbound', 'sale-group:g1')).queryByText('sale-group:g1')).toBeNull();
+      // A sale group of one item stays a plain card.
+      expect(cardKeys('Outbound')).toEqual(['sale-sale3']);
     });
 
     // Two records that merely both lack a number are not the same package.

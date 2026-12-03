@@ -9,8 +9,10 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import EmbeddedPostgres from 'embedded-postgres';
+import { readAllStores } from './fixtures/emails.mjs';
 
 const require = createRequire(import.meta.url);
+readAllStores(require);
 const { PrismaClient } = require('@prisma/client');
 
 let pg, prisma, server, base, user, other, actingUser, sync, activity, account, vendor, ebay, card;
@@ -269,7 +271,9 @@ describe('email orders and matching on Postgres', () => {
   });
 
   describe('order updates and purchases from email (E5)', () => {
-    const { listTodos } = require('../services/todos.js');
+    // Loaded when called, not here: todos.js pulls in the activity log, which
+    // must see the test database swapped in by beforeAll.
+    const listTodos = (...args) => require('../services/todos.js').listTodos(...args);
     const linkedWalmart = async (extra = {}) => {
       const row = await purchase({ product_name: 'Pokemon Booster Bundle', order_number: '2000123-45678901', unit_purchase_cost: 29.97, qty_purchased: 2, qty_on_hand: 2, sales_tax: 4.8, receiving_status: 'PURCHASED', ...extra });
       await email({ merchant: 'walmart', kind: 'order', order_number: '2000123-45678901', total: '64.74', sent_at: new Date('2026-03-02T16:00:00Z') });
@@ -400,19 +404,20 @@ describe('email orders and matching on Postgres', () => {
     });
 
     it('sorts orders with no purchase: personal ones set aside and logged, resale ones asked about on the To-Do', async () => {
-      await send('PUT', '/api/email/automation', { homeState: 'ca', personalWords: [' Purina ', 'purina'] });
+      const conn = await prisma.cashoutConnection.create({ data: { user_id: user.id, provider: 'eb', display_name: 'EB', encrypted_key: 'x', key_last4: '1234' } });
+      await send('PUT', '/api/email/automation', { personalNames: ['Nick'], cashoutNames: [{ name: 'CSG', connectionId: conn.id }], personalWords: [' Purina ', 'purina'] });
       const recent = new Date(Date.now() - 2 * 86400000);
-      await email({ merchant: 'amazon', kind: 'order', order_number: '113-0000000-0000001', total: '24.99', ship_to: 'SACRAMENTO, CA', items: [{ name: 'Pet Supplies', quantity: 1, category: true }], sent_at: recent });
-      await email({ merchant: 'amazon', kind: 'order', order_number: '113-0000000-0000002', total: '558.00', ship_to: 'MIDDLETOWN, DE', items: [{ name: 'Jewelry', quantity: 1, category: true }], sent_at: recent });
+      await email({ merchant: 'amazon', kind: 'order', order_number: '113-0000000-0000001', total: '24.99', ship_to: 'SACRAMENTO, CA', ship_name: 'Nick', items: [{ name: 'Pet Supplies', quantity: 1, category: true }], sent_at: recent });
+      await email({ merchant: 'amazon', kind: 'order', order_number: '113-0000000-0000002', total: '558.00', ship_to: 'MIDDLETOWN, DE', ship_name: 'CSG', items: [{ name: 'Jewelry', quantity: 1, category: true }], sent_at: recent });
       await email({ merchant: 'amazon', kind: 'order', order_number: '113-0000000-0000003', total: '12.00', ship_to: 'MIDDLETOWN, DE', items: [{ name: 'Purina Friskies', quantity: 1 }], sent_at: recent });
       const result = await sync.organize(prisma, user.id);
-      expect(result.sorted).toEqual({ resale: 1, personal: 2, ask: 0 });
+      expect(result.sorted).toEqual({ resale: 0, cashout: 1, personal: 2, ask: 0 });
 
       const byNumber = async (n) => prisma.emailOrder.findFirst({ where: { order_number: n } });
-      expect([(await byNumber('113-0000000-0000001')).match_state, (await byNumber('113-0000000-0000001')).leaning_reason]).toEqual(['dismissed', 'Ships to SACRAMENTO, CA']);
+      expect([(await byNumber('113-0000000-0000001')).match_state, (await byNumber('113-0000000-0000001')).leaning_reason]).toEqual(['dismissed', 'Ships to Nick']);
       expect((await byNumber('113-0000000-0000003')).leaning_reason).toBe('Has "Purina"');
       const logged = await prisma.activityLog.findMany({ where: { user_id: user.id, record_type: 'email_sort' } });
-      expect(logged.map((e) => e.detail.reason).sort()).toEqual(['Has "Purina"', 'Ships to SACRAMENTO, CA']);
+      expect(logged.map((e) => e.detail.reason).sort()).toEqual(['Has "Purina"', 'Ships to Nick']);
       expect(logged.every((e) => e.source === 'email')).toBe(true);
       // Sorting again changes nothing and logs nothing new.
       await sync.organize(prisma, user.id);
@@ -422,7 +427,7 @@ describe('email orders and matching on Postgres', () => {
       const today = new Date().toISOString().slice(0, 10);
       let todos = await listTodos(prisma, user.id, today);
       expect(todos.items.find((t) => t.key === `email-add:${resale.id}`)).toMatchObject({
-        title: 'Add this Amazon order as a purchase?', detail: 'Jewelry · Ships to MIDDLETOWN, DE', amount: 558, email_order: { id: resale.id },
+        title: 'New Amazon Purchase', headline: '1 Jewelry · Order #113-0000000-0000002', detail: 'Ships to cash-out EB (CSG - MIDDLETOWN, DE)', amount: 558, email_order: { id: resale.id, merchant: 'amazon', cashout_connection_id: conn.id },
       });
 
       // "It's business" brings a personal one back for good; "Personal" sets one aside.
@@ -629,7 +634,8 @@ describe('email orders and matching on Postgres', () => {
       const again = await review().attachSources(user.id, entries);
       expect(again.find((e) => e.record_type === 'email_link').email_source.email).toMatchObject({ subject: 'Thanks for your order', url: null });
       expect(review().storeOrderUrl('lowes', '9101')).toBe(null);
-      expect(review().storeOrderUrl('amazon', '113-5291515-4133865')).toBe('https://www.amazon.com/gp/your-account/order-details?orderID=113-5291515-4133865');
+      // No Amazon order page: it opens in whichever Amazon account is signed in.
+      expect(review().storeOrderUrl('amazon', '111-0000000-0000001')).toBe(null);
     });
 
     it('names a purchase made from an email once its items are read, unless the user renamed it', async () => {
@@ -685,8 +691,8 @@ describe('email orders and matching on Postgres', () => {
     });
 
     it('"No" on an order set aside as personal brings it back as business', async () => {
-      await send('PUT', '/api/email/automation', { homeState: 'CA' });
-      await email({ merchant: 'amazon', kind: 'order', order_number: '113-0000000-0000001', total: '24.99', ship_to: 'SACRAMENTO, CA', items: [{ name: 'Pet Supplies', quantity: 1, category: true }], sent_at: new Date(Date.now() - 2 * 86400000) });
+      await send('PUT', '/api/email/automation', { personalNames: ['Nick'] });
+      await email({ merchant: 'amazon', kind: 'order', order_number: '113-0000000-0000001', total: '24.99', ship_to: 'SACRAMENTO, CA', ship_name: 'Nick', items: [{ name: 'Pet Supplies', quantity: 1, category: true }], sent_at: new Date(Date.now() - 2 * 86400000) });
       await sync.organize(prisma, user.id);
       const sorted = await prisma.activityLog.findFirst({ where: { record_type: 'email_sort' } });
       await review().rejectEntry(user.id, sorted.id);
@@ -822,6 +828,78 @@ describe('email orders and matching on Postgres', () => {
       expect(await prisma.inventory.count()).toBe(0);
       // Still there to add by hand.
       expect((await send('POST', `/api/email/orders/${(await byNumber('2000123-45678901')).id}/purchase`)).status).toBe(201);
+    });
+  });
+
+  describe('the Amazon account an order came from', () => {
+    const accountOf = (name) => prisma.account.create({ data: { user_id: user.id, platform_id: vendor.id, name } });
+    const amazonOrder = (data) => prisma.emailOrder.create({ data: {
+      user_id: user.id, key: `amazon:${data.order_number}`, merchant: 'amazon', type: 'purchase', status: 'order', tracking_numbers: [],
+      total: '100.00', first_seen: new Date('2026-03-02T15:30:00Z'), ...data,
+    } });
+
+    it('same order number but a different store account is never linked automatically', async () => {
+      const [a, b] = [await accountOf('Amazon A'), await accountOf('Amazon B')];
+      const row = await purchase({ product_name: 'Widget', vendor_id: vendor.id, account_id: a.id, order_number: '112-5-5', unit_purchase_cost: 100 });
+      const o = await amazonOrder({ order_number: '112-5-5', store_account_id: b.id, items: [{ name: 'Widget', quantity: 1 }] });
+      const { matchOrders } = require('../services/email/match.js');
+      expect(await matchOrders(prisma, user.id, [o.id], { autoLink: true })).toMatchObject({ linked: 0, review: 1 });
+      expect((await prisma.emailOrder.findUnique({ where: { id: o.id } })).match_state).toBe('review');
+      const match = await prisma.emailMatch.findFirst({ where: { order_id: o.id } });
+      expect(match.record_ids).toEqual([row.id]);
+      expect(match.reasons).toContainEqual({ code: 'account_conflict', text: 'Different Amazon account', points: -40 });
+    });
+
+    it('scoring: same account +10, conflict -40, either side blank adds nothing', () => {
+      const { scorePurchases } = require('../services/email/match.js');
+      const order = { merchant: 'amazon', order_number: '112-5-5', tracking_numbers: [], items: [], store_account_id: 'a1' };
+      const row = (account_id) => ({ order_number: '112-5-5', account_id, qty_purchased: 1, unit_purchase_cost: 1, purchase_date: new Date() });
+      const codes = (o, rows) => scorePurchases(o, rows).reasons.filter((r) => r.code.startsWith('account'));
+      expect(codes(order, [row('a1')])).toEqual([{ code: 'account', text: 'Same account', points: 10 }]);
+      expect(codes(order, [row('a2')])).toEqual([{ code: 'account_conflict', text: 'Different Amazon account', points: -40 }]);
+      expect(codes(order, [row(null)])).toEqual([]);
+      expect(codes({ ...order, store_account_id: null }, [row('a1')])).toEqual([]);
+    });
+
+    it('sortOrders saves the cash-out an Amazon ship-to name belongs to, with its label', async () => {
+      const conn = await prisma.cashoutConnection.create({ data: { user_id: user.id, provider: 'eb', display_name: 'EB', encrypted_key: 'x', key_last4: '1234' } });
+      const o = await amazonOrder({ order_number: '112-8-8', ship_name: 'CSG', items: [{ name: 'Electronics', category: true }] });
+      const { sortOrders } = require('../services/email/sorting.js');
+      const settings = { cashoutNames: [{ name: 'csg', connectionId: conn.id }], personalNames: [], personalWords: [] };
+      expect(await sortOrders(prisma, user.id, settings)).toMatchObject({ cashout: 1 });
+      expect(await prisma.emailOrder.findUnique({ where: { id: o.id } })).toMatchObject({ leaning: 'cashout', leaning_reason: 'Ships to CSG (EB)', cashout_connection_id: conn.id, match_state: 'unmatched' });
+      // The name is removed from the list: the order is sorted again, with no cash-out left on it.
+      await sortOrders(prisma, user.id, { ...settings, cashoutNames: [] });
+      expect(await prisma.emailOrder.findUnique({ where: { id: o.id } })).toMatchObject({ leaning: 'ask', cashout_connection_id: null });
+    });
+
+    it('same account still links automatically', async () => {
+      const a = await accountOf('Amazon A');
+      const row = await purchase({ product_name: 'Widget', vendor_id: vendor.id, account_id: a.id, order_number: '112-6-6', unit_purchase_cost: 100 });
+      const o = await amazonOrder({ order_number: '112-6-6', store_account_id: a.id, items: [{ name: 'Widget', quantity: 1 }] });
+      const { matchOrders } = require('../services/email/match.js');
+      expect(await matchOrders(prisma, user.id, [o.id], { autoLink: true })).toMatchObject({ linked: 1 });
+      expect((await prisma.emailMatch.findFirst({ where: { order_id: o.id } })).reasons.map((r) => r.code)).toContain('account');
+      expect(row.id).toBeTruthy();
+    });
+
+    it('purchaseFills fills a blank account only on a purchase from the same store', async () => {
+      const { purchaseFills } = require('../services/email/match.js');
+      const order = { merchant: 'amazon', tracking_numbers: [], order_number: null, store_account_id: 'a1' };
+      expect(purchaseFills({ account_id: null, vendor: { name: 'Amazon' } }, order)).toEqual({ account_id: 'a1' });
+      expect(purchaseFills({ account_id: null, vendor: null }, order)).toEqual({});
+      expect(purchaseFills({ account_id: null, vendor: { name: 'Walmart' } }, order)).toEqual({});
+      expect(purchaseFills({ account_id: 'a2', vendor: { name: 'Amazon' } }, order)).toEqual({});
+      expect(purchaseFills({ account_id: null, vendor: { name: 'Amazon' } }, { ...order, store_account_id: null })).toEqual({});
+    });
+
+    it('linking writes the account on a purchase that had none', async () => {
+      const a = await accountOf('Amazon A');
+      const row = await purchase({ product_name: 'Widget', vendor_id: vendor.id, order_number: '112-7-7', unit_purchase_cost: 100 });
+      const o = await amazonOrder({ order_number: '112-7-7', store_account_id: a.id, items: [{ name: 'Widget', quantity: 1 }] });
+      const { matchOrders } = require('../services/email/match.js');
+      expect(await matchOrders(prisma, user.id, [o.id], { autoLink: true })).toMatchObject({ linked: 1 });
+      expect((await prisma.inventory.findUnique({ where: { id: row.id } })).account_id).toBe(a.id);
     });
   });
 });

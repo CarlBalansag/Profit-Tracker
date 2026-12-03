@@ -8,7 +8,7 @@
 // days shows the same figure.
 const prisma = require('../prisma');
 const {
-  Decimal, decimal, isRealizedSale, batchCost, effectiveCashbackRate, saleEconomics, keptSaleQuantity,
+  Decimal, decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, batchCost, effectiveCashbackRate, saleEconomics, heldSaleQuantity,
 } = require('./decimalFinance');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 
@@ -81,7 +81,7 @@ async function measure(db, userId, goal, from, toExclusive) {
       for (const sale of sales) {
         const e = saleEconomics(sale.inventory, sale, effectiveCashbackRate(sale.inventory));
         revenue = revenue.plus(e.revenue); cost = cost.plus(e.cost); cashback = cashback.plus(e.cashback);
-        units += keptSaleQuantity(sale);
+        units += heldSaleQuantity(sale);
       }
       const profit = revenue.minus(cost).plus(cashback);
       if (goal.metric === 'netProfit') return profit;
@@ -100,14 +100,14 @@ async function measure(db, userId, goal, from, toExclusive) {
       return new Decimal(sales.reduce((n, sale) => {
         const bought = sale.inventory?.purchase_date ? new Date(sale.inventory.purchase_date) : null;
         const held = bought ? (new Date(sale.sale_date) - bought) / DAY : 0;
-        return held >= days ? n + keptSaleQuantity(sale) : n;
+        return held >= days ? n + heldSaleQuantity(sale) : n;
       }, 0));
     }
     case 'cardSpend': {
       if (!goal.payment_method_id) return zero;
       // Purchases on the card, refunds taken off (as on every other screen).
       const purchases = await db.inventory.findMany({
-        where: { user_id: userId, payment_method_id: goal.payment_method_id, purchase_date: { gte: from, lt: toExclusive } },
+        where: { user_id: userId, payment_method_id: goal.payment_method_id, purchase_date: { gte: from, lt: toExclusive }, ...COUNTING_PURCHASE_WHERE },
       });
       let total = purchases.map(exactInventory).reduce((sum, inv) => sum.plus(batchCost(inv)), zero);
       if (goal.include_expenses) {

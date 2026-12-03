@@ -2060,3 +2060,34 @@ nav[aria-label="Main"] :is(a, button):focus-visible {
   font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
   color: var(--dp-accent-text); background: color-mix(in srgb, var(--dp-accent) 14%, transparent);
 }
+
+/* An item's name that opens its purchase or sale (ItemNameButton). Reads as
+   the plain name until pointed at or focused; touch screens get a 44px row. */
+.item-name-btn {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.item-name-btn > span { min-width: 0; }
+.item-name-btn:hover > span,
+.item-name-btn:focus-visible > span {
+  color: var(--dp-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.item-name-btn:focus-visible {
+  outline: 2px solid var(--dp-accent);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .item-name-btn { min-height: 44px; }
+}

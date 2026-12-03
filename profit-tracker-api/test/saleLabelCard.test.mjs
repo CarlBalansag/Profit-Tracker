@@ -84,7 +84,7 @@ describe('label card on sales: every write path', () => {
   it('POST /api/inventory with a sold section (Add Transaction) stores the card on the new sale', async () => {
     const res = await request('POST', '/api/inventory', {
       product_name: 'Label card item', unit_purchase_cost: 10, qty_purchased: 1, purchase_date: '2026-09-05',
-      sale_price: 30, sale_tab: 'marketplace', marketplace_platform_id: harness.ids.platform, sale_shipping: 4.4,
+      has_sale: true, sale_price: 30, sale_tab: 'marketplace', marketplace_platform_id: harness.ids.platform, sale_shipping: 4.4,
       sale_shipping_payment_method_id: harness.ids.card,
     });
     expect(res.status).toBe(200);
@@ -95,7 +95,7 @@ describe('label card on sales: every write path', () => {
   it('POST /api/inventory rejects another user\'s label card and creates nothing', async () => {
     const counts = [harness.db.inventory.length, harness.db.sales.length];
     const res = await request('POST', '/api/inventory', {
-      product_name: 'Sneaky', unit_purchase_cost: 10, qty_purchased: 1, sale_price: 30, sale_shipping_payment_method_id: FOREIGN_CARD,
+      product_name: 'Sneaky', unit_purchase_cost: 10, qty_purchased: 1, has_sale: true, sale_price: 30, sale_shipping_payment_method_id: FOREIGN_CARD,
     });
     expect(res.status).toBe(404);
     expect([harness.db.inventory.length, harness.db.sales.length]).toEqual(counts);
@@ -191,10 +191,19 @@ describe('label card spend on the Credit Card and Payment Methods pages', () => 
   });
 
   it('does not change Dashboard revenue or profit (the label is already subtracted from the sale)', async () => {
+    // Taken in and waiting for its payout, so it counts in Owed to You.
+    sale().workflow_status = 'WAITING_FOR_PAYMENT';
     const before = (await get('/api/analytics/dashboard?mode=All&date=All%20Time')).body.stats;
     sale().sale_shipping_payment_method_id = harness.ids.card;
     const after = (await get('/api/analytics/dashboard?mode=All&date=All%20Time')).body.stats;
-    expect(after).toEqual(before);
+    // Owed to You, Waiting for Payment and Late Payouts are the payout still coming: a label
+    // paid by card no longer comes out of it, so only those cards move.
+    const { owedToYou: owedBefore, waitingForPayment: waitingBefore, latePayouts: lateBefore, ...restBefore } = before;
+    const { owedToYou: owedAfter, waitingForPayment: waitingAfter, latePayouts: lateAfter, ...restAfter } = after;
+    expect(restAfter).toEqual(restBefore);
+    expect(owedAfter.value).toBeGreaterThan(owedBefore.value);
+    expect(waitingAfter.value).toBe(owedAfter.value);
+    expect(lateAfter.value).toBe(owedAfter.value);
   });
 
   it('clears the label card when that payment method is deleted (the label then counts as from the payout)', async () => {

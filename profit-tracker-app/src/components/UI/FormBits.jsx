@@ -8,7 +8,7 @@ import { Minus, Plus } from 'lucide-react';
 // A label for whatever control is inside, plus that control's error once the
 // form is submitted with it empty or out of range. `required` text replaces the
 // browser's generic "Please fill out this field."
-export const Field = ({ label, children, className, tip, requiredText, hint }) => {
+export const Field = ({ label, children, className, tip, requiredText, hint, serverError }) => {
   const generatedId = useId();
   const errorId = `${generatedId}-error`;
   const wrapperRef = useRef(null);
@@ -17,6 +17,7 @@ export const Field = ({ label, children, className, tip, requiredText, hint }) =
 
   // Fields hold anything from a plain input to a wrapped or swapped control, so
   // the label links to whichever real control is inside after each render.
+  const shownError = error || serverError || '';
   useEffect(() => {
     const control = wrapperRef.current?.querySelector('input:not([type="hidden"]), select, textarea');
     if (!control) {
@@ -32,7 +33,7 @@ export const Field = ({ label, children, className, tip, requiredText, hint }) =
     control.addEventListener('invalid', onInvalid);
     control.addEventListener('input', onEdit);
     control.addEventListener('change', onEdit);
-    if (error) {
+    if (shownError) {
       control.setAttribute('aria-invalid', 'true');
       control.setAttribute('aria-describedby', errorId);
     } else {
@@ -57,8 +58,8 @@ export const Field = ({ label, children, className, tip, requiredText, hint }) =
         <label ref={labelRef} className="pt-label mb-1.5">{label}</label>
       )}
       {children}
-      {error
-        ? <p id={errorId} className="pt-field-error">{error}</p>
+      {shownError
+        ? <p id={errorId} className="pt-field-error">{shownError}</p>
         : hint && <p className="pt-field-hint">{hint}</p>}
     </div>
   );

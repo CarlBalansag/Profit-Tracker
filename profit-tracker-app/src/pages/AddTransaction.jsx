@@ -10,10 +10,13 @@ import CountUp from '../components/UI/CountUp';
 import { useMatchMedia } from '../hooks/useMatchMedia';
 import { Field, QtyStepper, SlideTabs, SectionTitle, SumRow, SaveResult } from '../components/UI/FormBits';
 import { inputCls, useFirstInvalidFocus } from '../utils/formHelpers';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import AutoFilledMark from '../components/AutoFilledMark';
+import RecentEmailOrders from '../components/RecentEmailOrders';
 import { addDays, localToday } from '../utils/returnWindow';
 import { usePaymentMethods, usePlatforms, useBuyers, useInvalidate, apiFetch, useProductNote, useProductNoteMutations, useProductNames, useRecentTransaction } from '../hooks/useApi';
 import { toastWithUndo } from '../utils/undoToast';
+import { useAmazonOrderRule, isAmazonStore } from '../hooks/useAmazonOrderRule';
 import InfoTip from '../components/UI/InfoTip';
 import { GIFT_CARD_COST_TIP } from '../utils/giftCardCost';
 import { accountsForStore, accountLabel, validAccountId } from '../utils/storeAccounts';
@@ -32,6 +35,32 @@ const programOf = (card) => card?.rewards_label || 'points';
 import { MAX_RECEIPT_BYTES, RECEIPT_ACCEPT, saveInventoryWithReceipt, saveInventoryBatchWithReceipt, validateReceiptFile } from '../hooks/receiptUpload';
 import { lineSubtotal, splitReceipt } from '../utils/receiptSplit';
 import { taxBoxesFor } from '../utils/saleTax';
+import { newRequestId } from '../utils/requestId';
+
+// An order email's prefill (from the To-Do or the recent-orders picker): the date
+// is the local day the email arrived, the form fields it fills, and the names
+// that get a "From email" mark. One place, so both ways fill the same.
+const normalizePrefill = (p) => ({ ...p, purchase_date: p.first_seen ? localToday(new Date(p.first_seen)) : p.purchase_date });
+const prefillFormFields = (p) => ({
+  ...(p.order_number ? { order_number: p.order_number } : {}),
+  ...(p.purchase_date ? { purchase_date: p.purchase_date } : {}),
+  ...(p.vendor_id ? { vendor_id: p.vendor_id } : {}),
+  ...(p.account_id ? { account_id: p.account_id } : {}),
+  ...(p.qty ? { qty_purchased: p.qty } : {}),
+  // Bought for a cash-out: it's sold to that cash-out the same day, with no
+  // shipping or fees on the sale (Amazon ships it to them).
+  ...(p.cashout_platform_id ? {
+    sale_tab: 'cashout', cashout_platform_id: p.cashout_platform_id,
+    ...(p.purchase_date ? { sale_date: p.purchase_date } : {}), sale_shipping: '0', commission_fee: '0',
+    ...(p.qty ? { qty_sold: p.qty } : {}),
+  } : {}),
+});
+const prefillMarks = (p) => new Set([
+  p?.order_number && 'order_number', p?.purchase_date && 'purchase_date',
+  p?.vendor_id && 'vendor_id', p?.account_id && 'account_id', p?.qty && 'qty_purchased',
+  ...(p?.cashout_platform_id ? ['cashout_platform_id', 'sale_shipping', 'commission_fee',
+    p.purchase_date && 'sale_date', p.qty && 'qty_sold'] : []),
+].filter(Boolean));
 
 const CATEGORIES = ['Electronics', 'Apparel', 'Home', 'Grocery', 'Auto', 'Sports', 'Other'];
 const newLineKey = () => `line-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -92,14 +121,34 @@ const ItemLine = ({ number, line, share, onChange, onDuplicate, onRemove, listId
 
 const AddTransaction = () => {
   const [showExtra, setShowExtra] = useState(false);
+  // The server's message when it refuses an Amazon purchase with no valid order number.
+  const [orderError, setOrderError] = useState('');
   const navigate = useNavigate();
+  // Opened from a New Amazon Purchase To-Do: the order's details, filled in.
+  const location = useLocation();
+  // Taken once, then cleared from the history entry so a reload or Back doesn't refill it.
+  const [emailPrefill, setEmailPrefill] = useState(() => {
+    const p = location.state?.emailPrefill;
+    if (!p) return null;
+    return normalizePrefill(p);
+  });
+  useEffect(() => {
+    if (location.state?.emailPrefill) navigate(location.pathname, { replace: true, state: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const fileInputRef = useRef(null);
   const prevCashbackKeyRef = useRef(null);
   const noteAutoFilledRef = useRef(false);
   const noteDebounceRef = useRef(null);
   const [debouncedProductName, setDebouncedProductName] = useState('');
 
-  const DRAFT_KEY = 'add_transaction_draft';
+  // Fields that only describe a sale recorded with the purchase.
+const SALE_FIELDS = [
+  'sale_price', 'payout_date', 'sale_tab', 'cashout_platform_id', 'marketplace_platform_id', 'buyer_id',
+  'commission_fee', 'sale_shipping', 'sale_shipping_payment_method_id', 'sale_date', 'qty_sold',
+  'taxable', 'sale_tax_collected', 'customer_tax_exempt', 'exemption_type',
+];
+const DRAFT_KEY = 'add_transaction_draft';
   const DRAFT_TTL = 30 * 60 * 1000;
 
   const defaultForm = {
@@ -159,8 +208,44 @@ const AddTransaction = () => {
     return null;
   };
 
-  const saved = loadDraft();
-  const [formData, setFormData] = useState(saved?.form ?? defaultForm);
+  // A To-Do's prefill starts a fresh form; an old unsaved draft would mix its item in.
+  const saved = emailPrefill ? null : loadDraft();
+  const [formData, setFormData] = useState(() => {
+    if (emailPrefill) return { ...defaultForm, ...prefillFormFields(emailPrefill) };
+    // A draft with no item can't say which order its number belongs to: the
+    // next purchase would link to that order, so the number isn't brought back.
+    if (saved?.form && !String(saved.form.product_name || '').trim()) return { ...saved.form, order_number: '' };
+    return saved?.form ?? defaultForm;
+  });
+  // Set by the person's own changes, so an untouched email prefill isn't kept as a draft.
+  const userEditedRef = useRef(false);
+  // The fields the email filled in; each loses its mark when the person changes it.
+  const [fromEmail, setFromEmail] = useState(() => prefillMarks(emailPrefill));
+  // Picking a recent order fills the same fields, marks and hint as a To-Do does;
+  // an unfilled field (no account in the email) goes back to blank, not the last order's.
+  const pickEmailOrder = (raw) => {
+    const p = normalizePrefill(raw);
+    setEmailPrefill(p);
+    // A field the last pick filled that this order doesn't give goes back to blank,
+    // so it can't look typed; fields the person typed (unmarked) stay.
+    const blanks = { order_number: '', purchase_date: localToday(), vendor_id: '', account_id: '', qty_purchased: 1,
+      cashout_platform_id: '', sale_date: '', sale_shipping: '', commission_fee: '', qty_sold: 1 };
+    prefillTaxDone.current = false;
+    const fresh = prefillFormFields(p);
+    setFormData((prev) => {
+      const next = { ...prev, account_id: '', ...fresh };
+      for (const name of fromEmail) if (!(name in fresh)) next[name] = blanks[name];
+      return next;
+    });
+    setFromEmail(prefillMarks(p));
+    if (p.cashout_platform_id) setItemSold(true);
+    setOrderError('');
+  };
+  const edited = (...names) => {
+    userEditedRef.current = true;
+    setFromEmail((prev) => (names.some((n) => prev.has(n)) ? new Set([...prev].filter((n) => !names.includes(n))) : prev));
+  };
+  const withMark = (name, text) => (fromEmail.has(name) ? <>{text}<AutoFilledMark /></> : text);
   // A purchase left unsaved in the last 30 minutes comes back; say so, so the
   // next item isn't logged with the last one's store, card and quantity.
   const [draftRestored, setDraftRestored] = useState(() => !!saved?.form?.product_name?.trim());
@@ -169,7 +254,7 @@ const AddTransaction = () => {
       : saved?.form?.cashback_rate !== '' && saved?.form?.cashback_rate !== undefined ? 'rate'
         : 'default'
   );
-  const [itemSold, setItemSold] = useState(false);
+  const [itemSold, setItemSold] = useState(() => !!emailPrefill?.cashout_platform_id);
   // What was just saved, shown in place of the form.
   const [result, setResult] = useState(null);
   const scrollRef = useRef(null);
@@ -181,14 +266,33 @@ const AddTransaction = () => {
 
   const { data: paymentMethods = [] } = usePaymentMethods();
   const { data: platforms = [] } = usePlatforms();
+  // A cash-out group from an email order that is a Tax Exempt place ticks the
+  // tax boxes, once the groups have loaded (picking it by hand does the same).
+  const prefillTaxDone = useRef(false);
+  useEffect(() => {
+    if (prefillTaxDone.current || !emailPrefill?.cashout_platform_id || !platforms.length) return;
+    prefillTaxDone.current = true;
+    const group = platforms.find((pl) => pl.id === emailPrefill.cashout_platform_id);
+    if (group) setFormData((p) => (p.cashout_platform_id === group.id ? { ...p, ...taxBoxesFor(group) } : p));
+  }, [emailPrefill, platforms]);
   const { data: buyers = [] } = useBuyers();
   const { data: productNames = [] } = useProductNames();
   const invalidate = useInvalidate();
   const [attachedFiles, setAttachedFiles] = useState([]);
   const [pendingReceiptInventoryId, setPendingReceiptInventoryId] = useState(null);
+  // One save per tap: Save is off while a save runs, and every form fill has
+  // its own request_id, so a retry the server already saved isn't saved again.
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const requestIdRef = useRef(null);
+  if (!requestIdRef.current) requestIdRef.current = newRequestId();
   // Several items: the saved purchases still waiting for the receipt (a retry
   // attaches it without saving the items again).
   const [pendingReceiptIds, setPendingReceiptIds] = useState(null);
+  // A purchase is saved but its receipt didn't attach: the form is locked to
+  // it (Retry or Skip) so the next purchase can't be swallowed by the retry.
+  const receiptPending = Boolean(pendingReceiptInventoryId || pendingReceiptIds);
+  const retryFileRef = useRef(null);
   const [addingBuyer, setAddingBuyer] = useState(false);
   const [newBuyerName, setNewBuyerName] = useState('');
   const [savingBuyer, setSavingBuyer] = useState(false);
@@ -281,15 +385,22 @@ const AddTransaction = () => {
     noteAutoFilledRef.current = false;
   }, [formData.product_name]);
 
-  // Auto-save draft to localStorage on every change
+  // Auto-save draft to localStorage on every change, except while the form
+  // holds only an email's prefill (no item, nothing typed): reopening the form
+  // later would bring that order back unmarked and link the next purchase to it.
+  // Nor while a saved purchase waits for its receipt: it is saved already.
   useEffect(() => {
+    if (receiptPending) return;
+    if (emailPrefill && !String(formData.product_name || '').trim() && !userEditedRef.current) return;
     try {
       localStorage.setItem(DRAFT_KEY, JSON.stringify({ data: formData, ts: Date.now() }));
     } catch { /* ignore */ }
-  }, [formData]);
+  }, [formData, emailPrefill, receiptPending]);
 
   const handleChange = (e) => {
+    userEditedRef.current = true;
     const { name, value } = e.target;
+    edited(name, ...(name === 'vendor_id' ? ['account_id'] : []));
     setFormData(prev => ({
       ...prev,
       [name]: value,
@@ -300,9 +411,11 @@ const AddTransaction = () => {
       ...(name === 'vendor_id' ? { account_id: '' } : {}),
     }));
     if (['payment_method_id', 'vendor_id'].includes(name)) setCashbackOverrideMode('default');
+    if (['order_number', 'vendor_id'].includes(name)) setOrderError('');
   };
 
   const handleQtyChange = (delta) => {
+    edited('qty_purchased');
     setFormData(prev => ({
       ...prev,
       qty_purchased: Math.max(1, parseInt(prev.qty_purchased || 0) + delta)
@@ -312,6 +425,7 @@ const AddTransaction = () => {
   const handleQtyInput = (e) => {
     const val = e.target.value;
     if (val === '' || /^\d+$/.test(val)) {
+      edited('qty_purchased');
       setFormData(prev => ({ ...prev, qty_purchased: val === '' ? '' : parseInt(val) }));
     }
   };
@@ -377,6 +491,8 @@ const AddTransaction = () => {
   };
 
   const showSaved = (snapshot) => {
+    // The next purchase is a new request.
+    requestIdRef.current = newRequestId();
     setResult(snapshot);
     scrollRef.current?.scrollTo?.({ top: 0 });
   };
@@ -392,6 +508,8 @@ const AddTransaction = () => {
       payment_method_id: prev.payment_method_id,
       status: prev.status,
     }));
+    setFromEmail(new Set());
+    setEmailPrefill(null);
     setCashbackOverrideMode('default');
     setItemSold(false);
     setShowExtra(false);
@@ -404,11 +522,28 @@ const AddTransaction = () => {
 
   // Drop a restored draft and start from an empty form.
   const startOver = () => {
+    requestIdRef.current = newRequestId();
     setFormData({ ...defaultForm, purchase_date: localToday() });
+    setFromEmail(new Set());
+    setEmailPrefill(null);
     setCashbackOverrideMode('default');
     setItemSold(false);
     setAttachedFiles([]);
     setDraftRestored(false);
+  };
+
+  // The sale fields go out only with "sold" switched on; otherwise the
+  // request says has_sale: false and carries none of them.
+  const withSaleFields = (data) => {
+    if (itemSold && !multi) return { ...data, has_sale: true };
+    const rest = { ...data, has_sale: false };
+    for (const key of SALE_FIELDS) delete rest[key];
+    return rest;
+  };
+
+  const failSave = (err, toastId) => {
+    if (/^Amazon purchases need the order number/.test(err.message || '')) setOrderError(err.message);
+    toast.error(`Couldn't save: ${err.message}`, { id: toastId });
   };
 
   const submitBatch = () => {
@@ -439,9 +574,10 @@ const AddTransaction = () => {
     }));
     const submitPromise = (async () => {
       try {
-        return await saveInventoryBatchWithReceipt({ apiFetch, items, pendingIds: pendingReceiptIds, receipt: attachedFiles[0] || null });
+        return await saveInventoryBatchWithReceipt({ apiFetch, items, pendingIds: pendingReceiptIds, receipt: attachedFiles[0] || null, requestId: requestIdRef.current });
       } catch (err) {
         if (err.transactionSaved) {
+          purchaseSavedWithoutReceipt();
           setPendingReceiptIds(err.pendingIds);
           throw new Error(`The items were saved, but the receipt was not attached to all of them. ${err.message}`);
         }
@@ -450,7 +586,7 @@ const AddTransaction = () => {
     })();
     const snapshot = savedSnapshot(items.length);
     const toastId = toast.loading(pendingReceiptIds ? 'Attaching receipt...' : `Saving ${items.length} items...`);
-    submitPromise.then(({ attachedReceipt, activityId }) => {
+    return submitPromise.then(({ attachedReceipt, activityId }) => {
       localStorage.removeItem(DRAFT_KEY);
       setPendingReceiptIds(null);
       setAttachedFiles([]);
@@ -466,30 +602,69 @@ const AddTransaction = () => {
         activityId, invalidate.all, { id: toastId },
       );
       showSaved(snapshot);
-    }, (err) => toast.error(`Couldn't save: ${err.message}`, { id: toastId }));
+    }, (err) => failSave(err, toastId));
   };
 
-  const handleSubmit = async (e) => {
+  // The purchase is saved even though its receipt isn't: drop the draft (a
+  // reload must not bring it back to save twice) and start a new request.
+  const purchaseSavedWithoutReceipt = () => {
+    localStorage.removeItem(DRAFT_KEY);
+    requestIdRef.current = newRequestId();
+  };
+
+  const handleSubmit = (e) => {
     e.preventDefault();
-    if (multi) return submitBatch();
+    // Locked to the saved purchase: only Retry receipt or Skip receipt.
+    if (receiptPending) return;
+    return runSave();
+  };
+
+  // Attach the receipt to the purchase already saved (nothing is saved again).
+  const retryReceipt = () => runSave();
+
+  // Keep the purchase without its receipt and go on to the next one.
+  const skipReceipt = () => {
+    setPendingReceiptInventoryId(null);
+    setPendingReceiptIds(null);
+    invalidate.all();
+    toast.success('Saved without the receipt. You can add it later from Receipts.');
+    logAnother();
+  };
+
+  const runSave = async () => {
+    // A second tap while the first save runs does nothing.
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      await (multi ? submitBatch() : submitOne());
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const submitOne = () => {
     const submitPromise = (async () => {
       const receipt = attachedFiles[0] || null;
       try {
         return await saveInventoryWithReceipt({
           apiFetch,
-          formData: {
+          formData: withSaleFields({
             ...formData,
             extra_items: undefined,
             account_id: validAccountId(platforms, formData.vendor_id, formData.account_id),
             return_by_date: addDays(formData.purchase_date, formData.return_window_days),
             cashback_rate: Number(cashbackRate.toFixed(6)),
             cashback_earned: Number(cashbackAmount.toFixed(2)),
-          },
+            request_id: requestIdRef.current,
+          }),
           existingInventoryId: pendingReceiptInventoryId,
           receipt,
         });
       } catch (err) {
         if (err.transactionSaved) {
+          purchaseSavedWithoutReceipt();
           setPendingReceiptInventoryId(err.inventoryId);
           throw new Error(`Transaction was saved, but the receipt was not attached. ${err.message}`);
         }
@@ -501,7 +676,7 @@ const AddTransaction = () => {
     // (removes the purchase you just added).
     const snapshot = savedSnapshot(1);
     const toastId = toast.loading(pendingReceiptInventoryId ? 'Attaching receipt...' : 'Saving transaction...');
-    submitPromise.then(({ attachedReceipt, activityId }) => {
+    return submitPromise.then(({ attachedReceipt, activityId }) => {
         localStorage.removeItem(DRAFT_KEY);
         setPendingReceiptInventoryId(null);
         setAttachedFiles([]);
@@ -521,7 +696,7 @@ const AddTransaction = () => {
           activityId, invalidate.all, { id: toastId },
         );
         showSaved(snapshot);
-    }, (err) => toast.error(`Couldn't save: ${err.message}`, { id: toastId }));
+    }, (err) => failSave(err, toastId));
   };
 
   // With several items, the subtotal is the whole receipt's.
@@ -538,6 +713,8 @@ const AddTransaction = () => {
   const selectedVendor = platforms.find(p => p.id === formData.vendor_id);
   const storeAccounts = accountsForStore(platforms, formData.vendor_id);
   const vendorReturnDays = selectedVendor?.default_return_days ?? '';
+  // A new Amazon purchase needs its order number when email automation reads Amazon.
+  const orderRequired = useAmazonOrderRule(isAmazonStore(selectedVendor?.name));
 
   // Prefill the return window from the vendor until the person edits the box.
   useEffect(() => {
@@ -732,7 +909,7 @@ const AddTransaction = () => {
         <p className="text-gray-400 text-sm mt-1">Log what you bought. The net cost and cashback update as you type.</p>
       </div>
 
-      {draftRestored && (
+      {draftRestored && !receiptPending && (
         <div className="pt-reveal mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 text-sm">
           <span className="text-gray-300 min-w-0 flex-1">Picked up where you left off with <span className="font-medium text-white break-words">{formData.product_name}</span>.</span>
           <span className="flex gap-2">
@@ -742,7 +919,35 @@ const AddTransaction = () => {
         </div>
       )}
 
+      {orderRequired && (
+        <RecentEmailOrders
+          merchant="amazon" onPick={pickEmailOrder}
+          accountName={(o) => accountsForStore(platforms, o.vendor_id).find((a) => a.id === o.account_id)?.name}
+        />
+      )}
+
+      {receiptPending && (
+        <div role="region" aria-label="Receipt not attached" className="pt-reveal mb-5 space-y-3 rounded-xl border border-amber-500/20 bg-amber-500/5 px-4 py-3 text-sm">
+          <p className="text-amber-300 break-words">
+            {pendingReceiptIds ? 'The items are saved' : <><span className="font-medium">{formData.product_name || 'The purchase'}</span> is saved</>}, but the receipt didn&apos;t attach. Try it again, or skip it and add it later from Receipts.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => retryFileRef.current?.click()} disabled={submitting} className="page-btn page-btn-secondary page-btn-sm pt-press min-w-0 max-w-full">
+              <Paperclip className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+              <span className="truncate">{attachedFiles[0]?.name || 'Choose receipt'}</span>
+            </button>
+            <input ref={retryFileRef} type="file" accept={RECEIPT_ACCEPT} onChange={handleFileChange} className="hidden" aria-label="Receipt file" />
+            <span className="ml-auto flex flex-wrap gap-2">
+              <button type="button" onClick={skipReceipt} disabled={submitting} className="page-btn page-btn-secondary page-btn-sm pt-press">Skip receipt</button>
+              <button type="button" onClick={retryReceipt} disabled={submitting || attachedFiles.length === 0} className="page-btn page-btn-primary page-btn-sm pt-press">Retry receipt</button>
+            </span>
+          </div>
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} onInvalidCapture={focusFirstInvalid} data-show-extra={showExtra}>
+        {/* Read-only while a saved purchase waits for its receipt. */}
+        <fieldset disabled={receiptPending} className="contents">
         <div className={`grid grid-cols-1 gap-6 ${showSuggestionPanel ? 'lg:grid-cols-5' : 'lg:grid-cols-3'}`}>
 
           {/* ── Recent Transaction Suggestion Panel ──────────────── */}
@@ -924,11 +1129,12 @@ const AddTransaction = () => {
               {/* Row 1: Unit Price, Qty, Total, Date */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 {!multi && (<>
-                <Field label="Unit Price *" requiredText="Enter the price of one.">
+                <Field label="Unit Price *" requiredText="Enter the price of one."
+                  hint={emailPrefill?.total ? `Email total: $${emailPrefill.total}${emailPrefill.qty ? ` for ${emailPrefill.qty}` : ''}` : undefined}>
                   {dollarInput('unit_purchase_cost', '0.00', { required: true })}
                 </Field>
 
-                <Field label="Quantity">
+                <Field label={withMark('qty_purchased', 'Quantity')}>
                   <QtyStepper
                     label="quantity"
                     value={formData.qty_purchased}
@@ -948,7 +1154,7 @@ const AddTransaction = () => {
                   </div>
                 </Field>
 
-                <Field label="Date">
+                <Field label={withMark('purchase_date', 'Date')}>
                   <input
                     type="date" name="purchase_date" value={formData.purchase_date} onChange={handleChange}
                     className={inputCls()}
@@ -998,7 +1204,7 @@ const AddTransaction = () => {
 
               {/* Row 1: Store, Status */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label="Store">
+                <Field label={withMark('vendor_id', 'Store')}>
                   <select
                     name="vendor_id" value={formData.vendor_id} onChange={handleChange}
                     className={`${inputCls()} appearance-none`}
@@ -1012,7 +1218,7 @@ const AddTransaction = () => {
                     under Store on phones; on wider screens Status takes the
                     space beside Store and this goes on the next row. */}
                 {storeAccounts.length > 0 && (
-                  <Field label="Account (optional)" className="sm:order-last pt-reveal">
+                  <Field label={withMark('account_id', 'Account (optional)')} className="sm:order-last pt-reveal">
                     <select
                       name="account_id"
                       value={validAccountId(platforms, formData.vendor_id, formData.account_id)}
@@ -1045,29 +1251,32 @@ const AddTransaction = () => {
                       <option value="PAID">Paid</option>
                       <option value="COMPLETED">Completed</option>
                     </optgroup>
-                    <optgroup label="Problems">
-                      <option value="RETURNED">Returned</option>
-                      <option value="DISPUTED">Disputed</option>
-                      <option value="CANCELLED">Cancelled</option>
-                    </optgroup>
+                    {/* No Returned/Disputed/Cancelled: those are a refund or
+                        Cancel on the saved purchase. */}
                   </select>
                 </Field>
               </div>
 
               {/* Row 2: Order Number, Tracking Number */}
-              <div className="phone-extra grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label="Order Number">
+              <div className={`${orderRequired ? '' : 'phone-extra '}grid grid-cols-1 sm:grid-cols-2 gap-4`}>
+                <Field
+                  label={orderRequired
+                    ? <span className="inline-flex flex-wrap items-center gap-x-2">Order Number <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--dp-accent-text)]">Required</span>{fromEmail.has('order_number') && <AutoFilledMark />}</span>
+                    : withMark('order_number', 'Order Number')}
+                  serverError={orderError}
+                >
                   <div className="relative">
                     <Hash className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500 pointer-events-none" />
                     <input
                       type="text" name="order_number" value={formData.order_number} onChange={handleChange}
                       className={`${inputCls()} pl-8`}
-                      placeholder="e.g. 112-3456789"
+                      placeholder={orderRequired ? 'e.g. 111-1234567-1234567' : 'e.g. 112-3456789'}
+                      aria-required={orderRequired || undefined}
                     />
                   </div>
                 </Field>
 
-                <Field label="Tracking Number">
+                <Field label="Tracking Number" className={orderRequired ? 'phone-extra' : undefined}>
                   <div className="relative">
                     <Truck className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500 pointer-events-none" />
                     <input
@@ -1137,11 +1346,6 @@ const AddTransaction = () => {
                 <p className="pt-field-hint">
                   JPEG, PNG, WebP, GIF, or PDF up to {MAX_RECEIPT_BYTES / (1024 * 1024)} MB. One receipt is stored per transaction.
                 </p>
-                {pendingReceiptInventoryId && (
-                  <p className="pt-field-hint text-amber-400">
-                    Transaction saved. Select a receipt and submit again to finish the attachment.
-                  </p>
-                )}
               </div>
             </div>
 
@@ -1314,12 +1518,13 @@ const AddTransaction = () => {
 
               <div className="space-y-4 pt-1">
                 {/* Platform dropdown */}
-                <Field label={formData.sale_tab === 'cashout' ? 'Cashout Platform' : 'Marketplace'}>
+                <Field label={formData.sale_tab === 'cashout' ? withMark('cashout_platform_id', 'Cashout Platform') : 'Marketplace'}>
                   <select
                     value={formData.sale_tab === 'cashout' ? formData.cashout_platform_id : formData.marketplace_platform_id}
                     onChange={e => {
                       const key = formData.sale_tab === 'cashout' ? 'cashout_platform_id' : 'marketplace_platform_id';
                       const id = e.target.value;
+                      edited(key);
                       // A Tax Exempt group ticks the tax boxes; the user can still change them.
                       setFormData(p => ({ ...p, [key]: id, ...taxBoxesFor(platforms.find(pl => pl.id === id)) }));
                     }}
@@ -1395,20 +1600,20 @@ const AddTransaction = () => {
                     </div>
                   </Field>
 
-                  <Field label="Quantity Sold">
+                  <Field label={withMark('qty_sold', 'Quantity Sold')}>
                     <QtyStepper
                       label="quantity sold"
                       value={formData.qty_sold}
                       max={parseInt(formData.qty_purchased) || 1}
-                      onStep={(d) => setFormData(p => ({ ...p, qty_sold: Math.min(Math.max(1, (parseInt(p.qty_sold) || 1) + d), parseInt(p.qty_purchased) || 1) }))}
-                      onInput={e => setFormData(p => ({ ...p, qty_sold: e.target.value === '' ? '' : Math.min(parseInt(e.target.value) || 1, parseInt(p.qty_purchased) || 1) }))}
+                      onStep={(d) => { edited('qty_sold'); setFormData(p => ({ ...p, qty_sold: Math.min(Math.max(1, (parseInt(p.qty_sold) || 1) + d), parseInt(p.qty_purchased) || 1) })); }}
+                      onInput={e => { edited('qty_sold'); setFormData(p => ({ ...p, qty_sold: e.target.value === '' ? '' : Math.min(parseInt(e.target.value) || 1, parseInt(p.qty_purchased) || 1) })); }}
                     />
                   </Field>
                 </div>
 
                 {/* Sale Shipping, label card, Sale Fees — row 2 */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                  <Field label="Sale Shipping">
+                  <Field label={withMark('sale_shipping', 'Sale Shipping')}>
                     <div className="relative">
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                       <input
@@ -1431,7 +1636,7 @@ const AddTransaction = () => {
                       ))}
                     </select>
                   </Field>
-                  <Field label="Sale Fees" className="col-span-2 sm:col-span-1">
+                  <Field label={withMark('commission_fee', 'Sale Fees')} className="col-span-2 sm:col-span-1">
                     <div className="relative">
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm pointer-events-none">$</span>
                       <input
@@ -1446,7 +1651,7 @@ const AddTransaction = () => {
 
                 {/* Sale Date, Payout Date — row 3 */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Field label="Sale Date">
+                  <Field label={withMark('sale_date', 'Sale Date')}>
                     <input
                       type="date" name="sale_date"
                       value={formData.sale_date} onChange={handleChange}
@@ -1626,8 +1831,8 @@ const AddTransaction = () => {
                 </div>
               )}
 
-              {!isPhone && (
-                <button type="submit" className="page-btn page-btn-primary pt-press w-full" style={{ height: 44 }}>
+              {!isPhone && !receiptPending && (
+                <button type="submit" disabled={submitting} className="page-btn page-btn-primary pt-press w-full" style={{ height: 44 }}>
                   <Plus className="w-4 h-4" aria-hidden="true" />
                   {saveLabel}
                 </button>
@@ -1637,7 +1842,7 @@ const AddTransaction = () => {
         </div>
 
         {/* Phones: Save stays reachable instead of sitting at the end of the page */}
-        {isPhone && (
+        {isPhone && !receiptPending && (
           <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 mt-4 flex items-center gap-3 border-t border-white/10 bg-[var(--dp-bg)] px-4 sm:px-6 py-2">
             <div className="min-w-0">
               <p className="text-xs text-gray-400">{showSale ? 'Est. profit' : 'Net cost'}</p>
@@ -1645,12 +1850,13 @@ const AddTransaction = () => {
                 <CountUp value={showSale ? formatSignedDollars(saleEcon.netProfit) : `$${formatMoney(netCost)}`} />
               </p>
             </div>
-            <button type="submit" className="page-btn page-btn-primary pt-press ml-auto">
+            <button type="submit" disabled={submitting} className="page-btn page-btn-primary pt-press ml-auto">
               <Plus className="w-4 h-4" aria-hidden="true" />
               {saveLabel}
             </button>
           </div>
         )}
+        </fieldset>
       </form>
     </div>
     </div>

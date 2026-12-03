@@ -11,7 +11,7 @@ import MoreActionsMenu from '../components/UI/MoreActionsMenu';
 import QuickStatusSelect from '../components/UI/QuickStatusSelect';
 import { detectCarrier } from '../utils/carrier';
 import ExtraBoxes from '../components/Sales/ExtraBoxes';
-import { saleEconomics } from '../../../shared/finance.mjs';
+import { expectedPayout } from '../../../shared/finance.mjs';
 import { localToday } from '../utils/returnWindow';
 import { inputCls } from '../utils/formHelpers';
 import LoadError from '../components/UI/LoadError';
@@ -26,6 +26,8 @@ import {
   statusVisual,
 } from '../data/statusWorkflow';
 import { refundOffered } from '../data/statusActions';
+import ItemNameButton from '../components/UI/ItemNameButton';
+import { useShownAccount } from '../hooks/useShownAccount';
 
 // ─── Board columns ───────────────────────────────────────────────────────────
 // A column is purely a filter over the record's *current* stored status. There
@@ -171,11 +173,17 @@ const sortByDate = (records, direction) => {
 // that would bury a group's oldest member behind a newer sibling's date when
 // sorting oldest-first. Deterministic either way, and members keep the column's
 // sort order inside the group too.
+//
+// A sale of several items (one sale_group_id) is one card too, before it has a
+// tracking number: it is one sale, as Cash Flow and the To-Do list count it.
+const groupKeyOf = (record) => record.tracking_number
+  || (isSale(record) && record.sale_group_id ? `sale-group:${record.sale_group_id}` : null);
+
 const groupByTracking = (records) => {
   const groups = [];
   const byNumber = new Map();
   for (const record of records) {
-    const key = record.tracking_number || null;
+    const key = groupKeyOf(record);
     if (!key) { groups.push([record]); continue; }
     const existing = byNumber.get(key);
     if (existing) { existing.push(record); continue; }
@@ -210,10 +218,11 @@ const counterpartOf = (record) => (isInventory(record)
 
 // The store account a purchase was made on (e.g. which Amazon account), shown
 // after the store name. A sale shows its purchase's store and account after
-// the buyer ("from Amazon · CBAmazon"). Without an account nothing extra shows.
-const storeAccountOf = (record) => {
-  if (isInventory(record)) return record.account?.name || null;
-  const account = record.inventory?.account?.name;
+// the buyer ("from Amazon · CBAmazon"). Without an account, or when the store
+// has only one (shownAccount decides), nothing extra shows.
+const storeAccountOf = (record, shownAccount) => {
+  if (isInventory(record)) return shownAccount(record.account?.name, record.vendor_id);
+  const account = shownAccount(record.inventory?.account?.name, record.inventory?.vendor_id ?? record.inventory?.vendor?.id);
   if (!account) return null;
   const store = record.inventory?.vendor?.name;
   return store ? `from ${store} · ${account}` : `from ${account}`;
@@ -383,7 +392,7 @@ function TrackingNumberRow({ record, inPackage = false }) {
 // it: a record under "Not in the workflow yet" has no status to change and no
 // workflow to scope a list from, so it keeps its dedicated Set Status form alone.
 function RecordCard({ record, quickStatus = false, inPackage = false }) {
-  const storeAccount = storeAccountOf(record);
+  const storeAccount = storeAccountOf(record, useShownAccount());
   const statusKey = statusKeyOf(record);
   const visual = statusVisual(statusKey);
   const exception = exceptionTagOf(record);
@@ -414,7 +423,11 @@ function RecordCard({ record, quickStatus = false, inPackage = false }) {
             name row. Rendered only when the record actually has a stamp -- an
             older row simply shows nothing there. */}
         <div className="flex items-start justify-between gap-2">
-          <p className="text-sm font-medium text-gray-100 truncate">{productNameOf(record)}</p>
+          <p className="flex min-w-0 text-sm font-medium text-gray-100">
+            <ItemNameButton inventoryId={isInventory(record) ? record.id : record.inventory_id} saleId={isInventory(record) ? null : record.id}>
+              {productNameOf(record)}
+            </ItemNameButton>
+          </p>
           {changedAt && (
             <span data-status-changed className="text-[11px] text-gray-500 shrink-0 whitespace-nowrap">
               {changedAt}
@@ -493,7 +506,7 @@ function RecordCard({ record, quickStatus = false, inPackage = false }) {
 function GroupMarkPaid({ records }) {
   const payable = records.filter((record) => record.__kind === 'sale'
     && (record.allowed_actions || []).some((entry) => entry.action === 'mark_paid'));
-  const expected = payable.reduce((sum, sale) => sum + (Number(saleEconomics({}, sale).revenue) || 0), 0);
+  const expected = payable.reduce((sum, sale) => sum + (Number(expectedPayout(sale)) || 0), 0);
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState(localToday());
   const [amount, setAmount] = useState('');
@@ -598,7 +611,7 @@ function GroupedRecordCard({ records, quickStatus = false }) {
 
   return (
     <li
-      data-group={first.tracking_number}
+      data-group={groupKeyOf(first)}
       data-exception={exception ? 'true' : undefined}
       className={[
         'rounded-xl border transition-colors',
@@ -626,15 +639,15 @@ function GroupedRecordCard({ records, quickStatus = false }) {
       </button>
 
       <div className="px-3 pb-3 space-y-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+        {(exception || chip || first.tracking_number) && <div className="flex flex-wrap items-center gap-1.5">
           {exception && <Tag tone="bad">{exception}</Tag>}
           {chip && (
             <span className={`px-2 py-0.5 rounded text-[11px] font-bold tracking-wider border ${chip.color}`}>
               {chip.label}
             </span>
           )}
-          <span className="text-xs text-gray-400 tabular-nums break-all">{first.tracking_number}</span>
-        </div>
+          {first.tracking_number && <span className="text-xs text-gray-400 tabular-nums break-all">{first.tracking_number}</span>}
+        </div>}
         {/* Items of one sale shipped in more than one box: the rest, once
             for the package rather than on every item under it. */}
         {first.__kind === 'sale' && <ExtraBoxes sale={first} />}
@@ -686,7 +699,7 @@ function CardList({ units: visualUnits, empty, quickStatus = false }) {
           />
         ) : (
           <GroupedRecordCard
-            key={`group-${unit[0].__kind}-${unit[0].tracking_number}`}
+            key={`group-${unit[0].__kind}-${groupKeyOf(unit[0])}`}
             records={unit}
             quickStatus={quickStatus}
           />

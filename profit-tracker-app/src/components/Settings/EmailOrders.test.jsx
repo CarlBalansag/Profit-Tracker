@@ -14,6 +14,7 @@ vi.mock('../../hooks/useApi', () => ({
   useEmailAutomation: () => ({ data: { linkMatches: true } }),
   useEmailOrderMutations: () => m,
   useEmailMatchPreview: (id) => ({ data: id ? { match: { id, record_type: 'purchase' }, order: { store: 'Amazon', order_number: '112-1', total: '485.99', date: '2026-03-02', items: [] }, records: [{ id: 'p1', title: 'Nintendo Switch 2 Console', fields: [{ key: 'order_number', label: 'Order #', value: null, fill: '112-1' }] }], also: [], warnings: [], ...previewExtra } : undefined }),
+  useCashoutConnections: () => ({ data: [] }),
   useEmailRuleMutations: () => r,
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));

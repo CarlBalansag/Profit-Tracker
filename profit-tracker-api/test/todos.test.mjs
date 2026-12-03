@@ -266,7 +266,8 @@ describe('purchase items', () => {
     addPurchase({ receiving_status: 'ON_HAND', purchase_date: day(-40), received_date: day(-35) });
     addPurchase({ receiving_status: 'ON_HAND', purchase_date: day(-40), received_date: day(-10) });
     addPurchase({ receiving_status: 'ON_HAND', purchase_date: day(-40), is_listed: true });
-    addPurchase({ receiving_status: 'ON_HAND', purchase_date: day(-40), cancelled_at: day(-1), tracking_number: null });
+    // A settled cancel (cancel_kind set); one with no answer yet is a status_review item (statusReview.test.mjs).
+    addPurchase({ receiving_status: 'ON_HAND', purchase_date: day(-40), cancelled_at: day(-1), cancel_kind: 'not_charged', tracking_number: null });
     const { body } = await list();
     expect(types(body.items).sort()).toEqual(['aging_stock', 'mark_received', 'pre_order', 'purchase_tracking']);
     expect(byType(body.items, 'aging_stock')[0].title).toBe('Sitting 35 days, not listed');
@@ -659,6 +660,24 @@ describe('orders from email to check', () => {
       ['Is this Points4Days email #190261 your sale?', 'Your sale: Amazon Echo Dot (newest model) · Sale already marked paid · 1 of the 3 sold · Price within 3%', 'cashout', 85, 'm-a'],
       ['Is this Walmart order #2000123-45678901 your purchase?', 'Your 2 purchases: Pokemon Booster Bundle, Sleeves', 'purchases', 64.74, 'm-b'],
       ['1 more order from email to check', 'Say yes or no to the record each one looks like.', 'purchases', null, undefined],
+    ]);
+  });
+
+  it('another store’s order folds on its own, with short item names; an Amazon one reads items · account · order, then where it ships', () => {
+    const items = todos.emailItems({ count: 0, orders: [] }, [], { toAdd: [
+      { id: 'bb', merchant: 'bestbuy', order_number: 'BBY01-1', total: '209.94', items: [
+        { name: 'Amazon - Echo Spot (2024 release), Smart alarm clock with vibrant sound and Alexa - Black', quantity: 1 },
+        { name: 'Amazon - Echo Spot (2024 release), Smart alarm clock with vibrant sound and Alexa - Glacier White', quantity: 1 },
+        { name: 'Amazon - Echo Spot (2024 release), Smart alarm clock with vibrant sound and Alexa - Black', quantity: 1 },
+      ] },
+      { id: 'az', merchant: 'amazon', order_number: '111-0000003-0000003', total: '199.96', items: [{ name: 'Electronics', quantity: 8 }],
+        account_name: 'Amz One', ship_name: 'CSG', ship_to: 'BEAR, DE', cashout_name: 'LA' },
+      { id: 'az2', merchant: 'amazon', order_number: '111-0000007-0000007', total: '10', items: [], ship_name: 'Sam', ship_to: 'FRESNO, CA' },
+    ] });
+    expect(items.map((i) => [i.fold_key, i.title, i.headline, i.detail])).toEqual([
+      ['store_add:bestbuy', 'Add this Best Buy order as a purchase?', undefined, '2× Echo Spot (2024 release) - Black, Echo Spot (2024 release) - Glacier White'],
+      ['amazon_add', 'New Amazon Purchase', '8 Electronics · Amz One · Order #111-0000003-0000003', 'Ships to cash-out LA (CSG - BEAR, DE)'],
+      ['amazon_add', 'New Amazon Purchase', 'Order #111-0000007-0000007', 'Ships to Sam - FRESNO, CA'],
     ]);
   });
 });

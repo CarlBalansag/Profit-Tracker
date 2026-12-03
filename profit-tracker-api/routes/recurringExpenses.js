@@ -67,6 +67,34 @@ function getOccurrences(frequency, start, end) {
   return dates;
 }
 
+// Monday 00:00 (local) of the week a date falls in.
+function weekStart(date) {
+  const d = new Date(date);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d;
+}
+
+// Whether `date` is in the billing period already charged on `charged`: the
+// same month, the same week, or for every-two-weeks that week or the next.
+function samePeriod(frequency, charged, date) {
+  const a = new Date(charged);
+  const b = new Date(date);
+  if (frequency === 'weekly') return weekStart(a).getTime() === weekStart(b).getTime();
+  if (frequency === 'biweekly') {
+    const weeks = Math.round((weekStart(b) - weekStart(a)) / (7 * 24 * 60 * 60 * 1000));
+    return weeks >= 0 && weeks <= 1;
+  }
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth();
+}
+
+// End of today (local), the same cutoff getOccurrences uses.
+function endOfToday() {
+  const today = new Date();
+  today.setHours(23, 59, 59, 999);
+  return today;
+}
+
 // ── Generate missing Expense entries for one recurring record ────────────────
 async function generateEntries(rec, client) {
   const lastGen = rec.last_generated ? new Date(rec.last_generated) : null;
@@ -184,11 +212,24 @@ router.put('/:id', isAuthenticated, validateBody(updateRecurringExpense), async 
     if (notes      !== undefined) data.notes      = notes || null;
     if (payment_method_id !== undefined) data.payment_method_id = payment_method_id || null;
 
-    // Resuming from paused: reset last_generated so new entries get picked up
+    // A new start day or frequency moves the schedule: an occurrence that
+    // lands in the period already charged (Nov 15 charged, start moved to the
+    // 20th) is counted as charged, so the period isn't charged twice.
+    const scheduleMoved = (data.start_date && data.start_date.getTime() !== new Date(existing.start_date).getTime())
+      || (data.frequency && data.frequency !== existing.frequency);
+    if (scheduleMoved && existing.last_generated) {
+      const charged = new Date(existing.last_generated);
+      const covered = getOccurrences(data.frequency ?? existing.frequency, data.start_date ?? existing.start_date, data.end_date !== undefined ? data.end_date : existing.end_date)
+        .filter((d) => d > charged && samePeriod(existing.frequency, charged, d));
+      if (covered.length) data.last_generated = covered[covered.length - 1];
+    }
+
+    // Resuming from paused: the months it was paused aren't charged. Only
+    // occurrences after today are generated from here on.
     const wasInactive = !existing.active;
     const nowActive   = active === true;
     if (active !== undefined) data.active = Boolean(active);
-    if (wasInactive && nowActive) data.last_generated = existing.last_generated; // keep, generateEntries handles gaps
+    if (wasInactive && nowActive) data.last_generated = endOfToday();
 
     const effectiveStart = data.start_date ?? existing.start_date;
     const effectiveEnd = data.end_date !== undefined ? data.end_date : existing.end_date;
