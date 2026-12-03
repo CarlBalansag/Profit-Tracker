@@ -20,13 +20,22 @@ function ItemNameWithAccount({ account, storeId, lines = 1, ...props }) {
   const shown = useShownAccount()(account, storeId);
   if (!shown) return <ItemName lines={lines} {...props} />;
   const tag = (
-    <span data-store-account title={`${shown} (store account)`} className={`font-normal text-[var(--dp-text-muted)] ${lines === 1 ? 'shrink-0 max-w-[45%] truncate' : ''}`}>
+    <span data-store-account title={`${shown} (store account)`} className={`font-normal text-[var(--dp-text-muted)] ${lines === 1 ? 'shrink-0 max-w-[calc(100%-3rem)] truncate' : ''}`}>
       {/* No-break spaces keep "· Account" together when a long name wraps. */}
-      {` · ${shown}`}
+      {`\u00A0·\u00A0${shown}`}
     </span>
   );
-  // One line: the name truncates and the account stays readable after it.
-  if (lines === 1) return <span className="flex min-w-0 max-w-full items-baseline"><ItemName lines={lines} {...props} />{tag}</span>;
+  // One line: when both don't fit, the name gives up room (down to a few
+  // letters) and the account stays whole; only an account wider than the
+  // row itself is cut.
+  if (lines === 1) {
+    return (
+      <span className="flex min-w-0 max-w-full items-baseline">
+        <ItemName lines={lines} {...props} className={`min-w-[3rem] ${props.className || ''}`} />
+        {tag}
+      </span>
+    );
+  }
   // Wrapping names: the account flows on right after the last word.
   return <ItemName lines={lines} {...props}>{props.children}{tag}</ItemName>;
 }
