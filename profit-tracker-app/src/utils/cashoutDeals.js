@@ -43,7 +43,7 @@ export function matchesRetailCategory(deal, category) {
 }
 
 // When each connected cashout's deals were last fetched, one entry per
-// connection, since they're checked on different schedules (EB every minute,
+// connection, since they're checked on different schedules (EB every 30 minutes,
 // LA and Points4Days once a day). A failed refresh keeps its old time, so this
 // never overstates how fresh they are. Today's checks show just the time, older
 // ones the date too, in the device's time zone unless one is passed in.

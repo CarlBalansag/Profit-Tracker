@@ -23,7 +23,7 @@ const COMMIT_CHECK_MAX_AGE_MS = 60 * 1000;
 const RETENTION_DAYS = 90;
 
 // A cashout can ask to be checked less often (adapter.syncIntervalMs: EB every
-// 30 minutes, LA and Points4Days every 3 hours). Its deals are then also saved on the connection,
+// 30 minutes, LA and Points4Days once a day). Its deals are then also saved on the connection,
 // so a restart doesn't mean asking again, and a failed check waits as long as
 // a Sync now would.
 const refreshEvery = (adapter) => adapter.syncIntervalMs || CACHE_TTL_MS;

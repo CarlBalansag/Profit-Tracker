@@ -297,12 +297,12 @@ describe('MCP cashout tools', () => {
     expect(data.best_margin.deal_id).toBe('1');
   });
 
-  it('describes deal freshness as 30 minutes for EB and 3 hours for LA and Points4Days', async () => {
+  it('describes deal freshness as 30 minutes for EB and a day for LA and Points4Days', async () => {
     const { tools } = await listTools();
     const get = tools.find((t) => t.name === 'get_cashout_deal');
     expect(get.description).toContain('30 minutes');
-    expect(get.description).toContain('3 hours');
-    expect(get.description).not.toMatch(/about a minute|up to a day/);
+    expect(get.description).toContain('up to a day for LA and Points4Days');
+    expect(get.description).not.toMatch(/about a minute|3 hours/);
   });
 
   it('get_cashout_opportunity_summary.by_store counts a deal at every store it is buyable at', async () => {
