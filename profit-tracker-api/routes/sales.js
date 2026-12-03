@@ -77,17 +77,7 @@ router.get('/', isAuthenticated, async (req, res, next) => {
 // A new sale's workflow and stored fields, from the request body. Shared by
 // POST / (one item) and POST /batch (several items sold together).
 // More boxes: blanks, repeats and the first box's own number left out.
-function cleanExtraTracking(list, main) {
-  const seen = new Set([String(main || '').trim().toUpperCase()]);
-  const out = [];
-  for (const raw of list || []) {
-    const n = String(raw || '').trim();
-    if (!n || seen.has(n.toUpperCase())) continue;
-    seen.add(n.toUpperCase());
-    out.push(n);
-  }
-  return out;
-}
+const { cleanExtraTracking } = require('../services/saleTracking');
 
 function saleCreateFields(body, platform) {
   const {

@@ -121,6 +121,17 @@ function toDateInput(val) {
 }
 
 // ─── Main Modal ────────────────────────────────────────────────────────────────
+// A sale's tracking for the save: its number and extra boxes, only when either
+// changed from what was loaded (an unchanged sale sends neither).
+function saleTrackingChange(sale) {
+  const number = String(sale.tracking_number || '').trim();
+  const boxes = (sale.extra_tracking_numbers || []).map((box) => String(box || '').trim()).filter(Boolean);
+  const unchanged = number === String(sale._savedTracking || '').trim()
+    && JSON.stringify(boxes) === JSON.stringify(sale._savedExtraTracking || []);
+  if (unchanged) return {};
+  return { tracking_number: number || null, extra_tracking_numbers: number ? boxes : [] };
+}
+
 export default function TransactionDetailModal({ row, onClose, onSaved, platforms = EMPTY_LIST, paymentMethods = EMPTY_LIST, buyers = EMPTY_LIST }) {
   const [form, setForm] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -436,6 +447,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
           },
           sales: form._sales.map(s => ({
             id:                 s.id,
+            // Tracking only when it changed. The server applies the sale's
+            // tracking rules: a first number moves a sale awaiting shipment
+            // to Outbound (unless a step is picked here too), and the items
+            // of one sale share their boxes.
+            ...saleTrackingChange(s),
             unit_price:         Number(s.unit_price),
             quantity:           Number(s.quantity),
             commission_fee:     Number(s.commission_fee),
@@ -467,40 +483,10 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
       await requireSuccessfulResponse(invRes, 'Transaction update failed. No changes were saved.');
       const saved = await invRes.json().catch(() => ({}));
 
-      // Tracking goes through the sale's own save, which applies the tracking
-      // rules: a first number moves the sale to Outbound, and the items of one
-      // sale share their boxes. Only sales whose tracking changed are sent.
-      const trackingErrors = [];
-      for (const s of form._sales) {
-        const number = String(s.tracking_number || '').trim();
-        const boxes = s.extra_tracking_numbers.map(box => String(box || '').trim()).filter(Boolean);
-        const unchanged = number === String(s._savedTracking || '').trim()
-          && JSON.stringify(boxes) === JSON.stringify(s._savedExtraTracking || []);
-        if (unchanged) continue;
-        const res = await apiFetch(`/api/sales/${s.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ tracking_number: number || null, extra_tracking_numbers: number ? boxes : [] }),
-        });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          trackingErrors.push(body.error || 'The tracking number could not be saved.');
-        } else {
-          const body = await res.json().catch(() => ({}));
-          if (body?.activity_id) toastWithUndo('Tracking saved.', body.activity_id, invalidate.all);
-        }
-      }
-
       invalidate.all();
       // Only when the save actually changed something (the server logs nothing
       // otherwise); Undo puts the purchase and its sales back as they were.
       if (saved?.activity_id) toastWithUndo('Changes saved.', saved.activity_id, invalidate.all);
-      if (trackingErrors.length) {
-        // The rest is saved; stay open so the tracking can be fixed.
-        toast.error(`Your other changes were saved, but not the tracking: ${trackingErrors[0]}`);
-        return;
-      }
       onSaved();
       onClose();
     } catch (err) {
