@@ -208,10 +208,10 @@ Object.assign(STAT_CARD_REGISTRY, {
     color: 'teal',
     scope: 'sold',
     to: '/cashflow',
-    formula: ['Expected Payout of Every Sale Not Paid Yet'],
-    description: 'Everything you have sold that has not been paid yet, at any step from waiting to ship to waiting for payment, at its expected payout. This is right now, so the date filter does not change it.',
+    formula: ['Expected Payout of Sales Taken In, Not Paid Yet'],
+    description: 'What you are owed right now, as on Cash Flow: sales the buyer or cash-out provider has taken in (scanned in, handed over or waiting for payment) that have not been paid yet, at their expected payout. Sales still on their way to them are not counted yet. This is right now, so the date filter does not change it.',
     getValue: (s) => `$${formatMoney(moneyOf(s, 'owedToYou').value)}`,
-    getSubtext: (s) => `${unitsText(moneyOf(s, 'owedToYou').units)} sold, not paid`,
+    getSubtext: (s) => `${unitsText(moneyOf(s, 'owedToYou').units)} taken in, not paid`,
   },
   inbound: {
     label: 'Inbound',

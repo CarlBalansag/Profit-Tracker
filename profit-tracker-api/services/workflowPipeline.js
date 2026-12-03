@@ -8,6 +8,7 @@
 // cost, since that stock isn't tied to Cash-out or Marketplace yet.
 const { decimal, keptSaleQuantity, allocatedCost, expectedPayout } = require('./decimalFinance');
 const { accountTag } = require('./storeAccounts');
+const { owedAmount } = require('./owed');
 const {
   SALE_STATUSES_BY_WORKFLOW,
   INVENTORY_RECEIVING_STATUSES,
@@ -159,7 +160,10 @@ function moneyTotals(sales, stockEntries, now) {
     const units = keptSaleQuantity(sale);
     if (units <= 0 || stage === DONE_STAGE || !SALE_STEPS.has(stage)) continue;
     const payout = expectedPayout(sale);
-    add('owedToYou', payout, units);
+    // Owed to You follows Cash Flow: only what's been taken in, and only
+    // what's still to come on a short-paid sale.
+    const owed = owedAmount(sale);
+    if (owed.gt(0)) add('owedToYou', owed, units);
     if (stage !== 'WAITING_FOR_PAYMENT') continue;
     add('waitingForPayment', payout, units);
     const since = sale.workflow_status_changed_at || sale.sale_date;

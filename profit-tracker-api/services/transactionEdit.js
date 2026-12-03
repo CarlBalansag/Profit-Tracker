@@ -3,6 +3,7 @@ const { requireOwned, resolveStoreAccountUpdate } = require('./ownership');
 const statusTransitions = require('./statusTransitions');
 const { saleTaxFields } = require('./saleTax');
 const { cashbackAfterEdit } = require('./decimalFinance');
+const { cleanExtraTracking } = require('./saleTracking');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const dateValue = value => value ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00.000Z` : value) : null;
@@ -35,6 +36,33 @@ function saleStatusEdit(existing, sale) {
     ...statusTransitions.legacySaleStatusPatch(target),
     ...statusTransitions.leaveExceptionPatch(existing, target),
   };
+}
+
+// A sale's tracking from this window, under the rules of its own edit
+// (PUT /api/sales/:id): a first number only while the sale awaits shipment,
+// which then moves it to Outbound unless this save picked a step itself;
+// correcting or clearing a number it already has is always allowed. Boxes are
+// cleaned against the number the sale ends up with.
+function saleTrackingEdit(existing, sale, data) {
+  const patch = {};
+  const number = sale.tracking_number === undefined ? undefined : (String(sale.tracking_number || '').trim() || null);
+  if (number !== undefined) patch.tracking_number = number;
+  const first = number && !existing.tracking_number;
+  if (first && existing.workflow_status && !statusTransitions.isActionAllowed(existing, 'sale', 'add_outbound_tracking')) {
+    throw fail(400, 'A tracking number cannot be added to a sale that is not awaiting shipment');
+  }
+  const pickedStep = data.workflow_status !== undefined || (sale.status !== undefined && sale.status !== existing.status);
+  if (first && !pickedStep) {
+    const advanced = statusTransitions.trackingAttached('sale', existing, number);
+    if (advanced.legacy_status) patch.status = advanced.legacy_status;
+    Object.assign(patch, advanced.data);
+    if (advanced.data.workflow_status) patch.workflow_status_changed_at = new Date();
+  }
+  if (sale.extra_tracking_numbers !== undefined) {
+    const main = number !== undefined ? number : existing.tracking_number;
+    patch.extra_tracking_numbers = main ? cleanExtraTracking(sale.extra_tracking_numbers, main) : [];
+  }
+  return patch;
 }
 
 // On hand after an edit: today's on hand moved by the change in units bought
@@ -147,11 +175,21 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
     await tx.inventory.update({ where: { id: inventoryId }, data: inventoryData });
 
     for (const sale of payload.sales) {
+      const before = byId.get(sale.id);
+      const data = { ...writable(sale, updateSale), ...saleStatusEdit(before, sale) };
+      Object.assign(data, saleTrackingEdit(before, sale, data));
       const saleClaim = await tx.sales.updateMany({
-        where: { id: sale.id, inventory_id: inventoryId, quantity: byId.get(sale.id).quantity },
-        data: { ...writable(sale, updateSale), ...saleStatusEdit(byId.get(sale.id), sale) },
+        where: { id: sale.id, inventory_id: inventoryId, quantity: before.quantity },
+        data,
       });
       if (saleClaim.count !== 1) throw fail(409, 'Sale changed while saving. Reload and retry.');
+      // The items of one sale share their boxes, as in the sale's own edit.
+      if (data.extra_tracking_numbers !== undefined && before.sale_group_id) {
+        await tx.sales.updateMany({
+          where: { sale_group_id: before.sale_group_id, id: { not: before.id }, inventory: { user_id: userId } },
+          data: { extra_tracking_numbers: data.extra_tracking_numbers },
+        });
+      }
     }
     if (payload.newSale) {
       // Mirrors routes/sales.js's POST handler: a sale created here (the

@@ -428,10 +428,18 @@ router.put('/:id/transaction', isAuthenticated, validateBody(transactionEditBody
         const tracked = await activityLog.trackChange(tx, req.user.id, {
           action: 'edit',
           recordType: 'purchase',
-          refs: async (t) => ({
-            inventory: [req.params.id],
-            sales: (await t.sales.findMany({ where: { inventory_id: req.params.id }, select: { id: true } })).map((s) => s.id),
-          }),
+          // Plus the other items of its sales: they share boxes with these.
+          refs: async (t) => {
+            const own = await t.sales.findMany({ where: { inventory_id: req.params.id }, select: { id: true, sale_group_id: true } });
+            const groups = [...new Set(own.map((s) => s.sale_group_id).filter(Boolean))];
+            const siblings = groups.length
+              ? await t.sales.findMany({ where: { sale_group_id: { in: groups }, inventory_id: { not: req.params.id }, inventory: { user_id: req.user.id } }, select: { id: true, inventory_id: true } })
+              : [];
+            return {
+              inventory: [...new Set([req.params.id, ...siblings.map((s) => s.inventory_id)])],
+              sales: [...own.map((s) => s.id), ...siblings.map((s) => s.id)],
+            };
+          },
           recordId: req.params.id,
         }, work);
         activity = tracked.activity;

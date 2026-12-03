@@ -58,15 +58,21 @@ describe('Edit Transaction: sale tracking, boxes, type and payment', () => {
     expect(screen.getByText('Cash-out / instant payout')).toBeInTheDocument();
   });
 
-  it('saves nothing to the sale route when tracking is unchanged', async () => {
+  it('sends no tracking when it is unchanged', async () => {
     const onClose = await openModal();
     save();
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(callsTo('/api/inventory/purchase/transaction')).toHaveLength(1);
     expect(callsTo('/api/sales/sale')).toHaveLength(0);
+    const sale = JSON.parse(callsTo('/api/inventory/purchase/transaction')[0][1].body).sales[0];
+    expect(sale).not.toHaveProperty('tracking_number');
+    expect(sale).not.toHaveProperty('extra_tracking_numbers');
   });
 
-  it('sends a changed number and boxes through the sale route', async () => {
+  // The sale's own entry in the one save (the server applies the tracking rules).
+  const savedSale = () => JSON.parse(callsTo('/api/inventory/purchase/transaction')[0][1].body).sales[0];
+
+  it('sends a changed number and boxes with the save, in one request', async () => {
     const onClose = await openModal();
     fireEvent.change(screen.getByLabelText('Sale tracking number'), { target: { value: '1Z999AA10123456784' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add another box' }));
@@ -74,9 +80,8 @@ describe('Edit Transaction: sale tracking, boxes, type and payment', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove box 2' }));
     save();
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    const [[, options]] = callsTo('/api/sales/sale');
-    expect(options.method).toBe('PUT');
-    expect(JSON.parse(options.body)).toEqual({ tracking_number: '1Z999AA10123456784', extra_tracking_numbers: ['9400111899223344556677'] });
+    expect(callsTo('/api/sales/sale')).toHaveLength(0);
+    expect(savedSale()).toMatchObject({ tracking_number: '1Z999AA10123456784', extra_tracking_numbers: ['9400111899223344556677'] });
   });
 
   it('clearing the number clears the boxes too', async () => {
@@ -84,21 +89,20 @@ describe('Edit Transaction: sale tracking, boxes, type and payment', () => {
     fireEvent.change(screen.getByLabelText('Sale tracking number'), { target: { value: '' } });
     expect(screen.queryByLabelText('Box 2 tracking number')).toBeNull();
     save();
-    await waitFor(() => expect(callsTo('/api/sales/sale')).toHaveLength(1));
-    expect(JSON.parse(callsTo('/api/sales/sale')[0][1].body)).toEqual({ tracking_number: null, extra_tracking_numbers: [] });
+    await waitFor(() => expect(callsTo('/api/inventory/purchase/transaction')).toHaveLength(1));
+    expect(savedSale()).toMatchObject({ tracking_number: null, extra_tracking_numbers: [] });
   });
 
-  it('stays open and says so when the tracking is refused', async () => {
+  it('stays open and says why when the tracking is refused (nothing is saved)', async () => {
     const onClose = await openModal({ tracking_number: null, extra_tracking_numbers: [] });
-    mocks.apiFetch.mockImplementation(async (url) => (url === '/api/sales/sale'
+    mocks.apiFetch.mockImplementation(async (url) => (url === '/api/inventory/purchase/transaction'
       ? json({ error: 'A tracking number cannot be added to a sale that is not awaiting shipment' }, 400)
       : json({})));
     fireEvent.change(screen.getByLabelText('Sale tracking number'), { target: { value: '1Z999AA10123456784' } });
     save();
-    await waitFor(() => expect(callsTo('/api/sales/sale')).toHaveLength(1));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/A tracking number cannot be added/)));
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Sale tracking number')).toBeInTheDocument();
-    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/other changes were saved, but not the tracking: A tracking number cannot be added/));
   });
 
   it('shows the payment received, which Mark Paid records', async () => {

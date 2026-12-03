@@ -369,7 +369,8 @@ describe('cashout commits and tracking', () => {
 });
 
 describe('deal end dates for the To-Do list', () => {
-  const ENDS = '2026-12-01T05:00:00.000Z';
+  // Always in the future, so the deal is still open whenever the tests run.
+  const ENDS = new Date(Math.floor(Date.now() / 1000) * 1000 + 30 * 24 * 60 * 60 * 1000).toISOString();
   const { syncDealEnds } = require('../services/cashouts/dealEnds');
 
   beforeEach(() => {
