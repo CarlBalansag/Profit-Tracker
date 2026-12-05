@@ -147,6 +147,19 @@ function parseNotes(notes) {
   return { coupon, deliveryRestriction, shipToAddress };
 }
 
+// One item's payout and retail. EB gives every item its own; cashouts that
+// only price the whole deal (LA, Points4Days) fall back to the deal's.
+function itemPrices(deal, item) {
+  const own = Number(item?.payout);
+  if (own > 0) {
+    return { payout: own, retail: item.retail === null || item.retail === undefined ? null : Number(item.retail) };
+  }
+  return {
+    payout: Number(deal.payout),
+    retail: deal.retail === null || deal.retail === undefined ? null : Number(deal.retail),
+  };
+}
+
 function presentDeal(deal, connection) {
   const payout = Number(deal.payout);
   const retail = deal.retail === null || deal.retail === undefined ? null : Number(deal.retail);
@@ -156,10 +169,16 @@ function presentDeal(deal, connection) {
 
   const items = (deal.items || []).map((item) => {
     const upc = item.upcs?.[0] || null;
+    const prices = itemPrices(deal, item);
     return {
       item_id: item.id,
       name: item.name,
       condition: item.condition,
+      // What this item pays. EB prices each item on its own (colors or sizes
+      // can differ); the deal's payout/retail are its best-paying item's.
+      payout: prices.payout,
+      retail: prices.retail,
+      spread_vs_retail: spreadVsRetail(prices.payout, prices.retail),
       // UPC or manufacturer model/part number -- EB sometimes puts a model
       // number here instead of a real UPC (e.g. "83K4000QUS"). id_type is a
       // best guess from the value's shape: a 12-13 digit string looks like a
@@ -203,4 +222,4 @@ function presentDeal(deal, connection) {
   };
 }
 
-module.exports = { presentDeal, spreadVsRetail, parseNotes };
+module.exports = { presentDeal, spreadVsRetail, parseNotes, itemPrices };

@@ -4,3 +4,4 @@ Shared ledger for agents/developers working on different branches at the same ti
 
 | Branch | Task | Files / folders owned | Status | Started |
 |---|---|---|---|---|
+| feat-eb-v2 | Move the ElectronicsBuyer connection to /v2/api (prices per deal item) | profit-tracker-api/services/cashouts/{eb,dealPresenter,pendingCommit,service}.js, routes/mcp.js (cashout deal tools), shared/aiGuide.mjs, EB tests + fixtures; profit-tracker-app/src/pages/Cashout.jsx (Log Purchase payout, item picker) | Ready for batch push | 2026-12-05 |

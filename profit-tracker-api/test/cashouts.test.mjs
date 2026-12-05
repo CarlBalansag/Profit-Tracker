@@ -116,31 +116,8 @@ describe('Cashout Connection CRUD & Tenant Isolation', () => {
       if (key === 'invalid-key') throw new Error('ElectronicsBuyer rejected the API key');
       return { success: true };
     });
-    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue(sampleFixture.data.map(d => ({
-      id: String(d.id),
-      provider: 'eb',
-      name: d.name,
-      retail: d.retail,
-      payout: d.payout,
-      profitMargin: d.profit_margin,
-      productLinks: d.product_links,
-      categoryId: d.category_id,
-      expiresAt: new Date(d.expires_at * 1000).toISOString(),
-      startsAt: null,
-      featured: d.featured,
-      notes: d.notes,
-      status: d.status,
-      onSaleNow: d.on_sale_now,
-      createdAt: new Date(d.created_at * 1000).toISOString(),
-      items: d.items.map(i => ({
-        id: String(i.id),
-        name: i.name,
-        condition: i.condition,
-        upcs: i.upcs,
-        vendorLimit: i.vendor_limit,
-        remainingPercentage: i.remaining_percentage,
-      })),
-    })));
+    // The fixture is a /v2/api response, turned into deals the way eb.js does.
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue(sampleFixture.data.map(ebAdapter.normalizeDeal));
   });
 
   it('adds a connection and never returns the raw key or ciphertext in response', async () => {
