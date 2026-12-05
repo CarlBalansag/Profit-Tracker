@@ -67,6 +67,7 @@ import {
   groupDealsByProduct,
   groupStoreLinks,
   isDealExpired,
+  itemPayoutsDiffer,
   matchesRetailCategory,
   parseDealNotes,
   storeLogoUrl,
@@ -789,6 +790,7 @@ export default function Cashout() {
                           {/* Payout */}
                           <td className="py-3 px-3 text-right">
                             <div className="font-semibold tabular-nums text-[var(--dp-text-primary)]">
+                              {itemPayoutsDiffer(deal.items) && <span className="font-normal text-[var(--dp-text-label)]">up to </span>}
                               ${formatMoney(deal.payout)}
                             </div>
                           </td>
@@ -2100,7 +2102,15 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
     modalRef.current?.querySelector('[data-autofocus]')?.focus();
   }, [stage, modalRef]);
   const tracking = trackingNumber.trim();
-  const totalPayout = Math.round(Number(deal.payout) * quantity * 100) / 100;
+  // EB can pay each item differently: the chosen item's payout, not the deal's
+  // best. LA and Points4Days items have no payout of their own and use the
+  // deal's. (Written out here, not via a helper, so the React compiler can see
+  // nothing changes the deal.)
+  const dealPayout = Number(deal.payout) || 0;
+  const payoutOf = (item) => (Number(item?.payout) > 0 ? Number(item.payout) : dealPayout);
+  const pricesDiffer = items.some((item) => Number(item.payout) > 0 && Number(item.payout) !== Number(items[0].payout));
+  const unitPayout = Number(selectedItem?.payout) > 0 ? Number(selectedItem.payout) : dealPayout;
+  const totalPayout = Math.round(unitPayout * quantity * 100) / 100;
 
   const validate = () => {
     if (!itemId) return 'Pick the exact item you bought (color, size or model).';
@@ -2132,7 +2142,7 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
         sales_tax: taxExempt ? 0 : Number(salesTax) || 0,
         cashback_rate: cashbackRate || undefined,
         cashback_earned: cashbackEarned || undefined,
-        unit_payout: deal.payout,
+        unit_payout: unitPayout,
         purchase_date: purchaseDate,
         order_number: orderNumber.trim() || undefined,
         request_id: requestId,
@@ -2233,7 +2243,7 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
             <dd className="text-[var(--dp-text-primary)]">{storeAccounts.find((a) => a.id === accountId)?.name}</dd>
           </>}
           <dt className="text-[var(--dp-text-label)]">Payout</dt>
-          <dd className="text-[var(--dp-text-primary)] tabular-nums">${formatMoney(deal.payout)} each, ${formatMoney(totalPayout)} total</dd>
+          <dd className="text-[var(--dp-text-primary)] tabular-nums">${formatMoney(unitPayout)} each, ${formatMoney(totalPayout)} total</dd>
           <dt className="text-[var(--dp-text-label)]">Tracking</dt>
           <dd className="text-[var(--dp-text-primary)] font-mono break-all">{tracking}</dd>
           {insuredValue && <>
@@ -2342,7 +2352,7 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
                     <select id="lp-item" value={itemId} onChange={(e) => { setItemId(e.target.value); setError(null); }}
                       className={`${LP_INPUT} ${itemId ? '' : 'text-[var(--dp-text-label)]'}`}>
                       <option value="" disabled>Select the exact item you bought…</option>
-                      {items.map((item) => <option key={item.id} value={item.id}>{itemOptionLabel(item)}</option>)}
+                      {items.map((item) => <option key={item.id} value={item.id}>{itemOptionLabel(item)}{pricesDiffer ? ` · pays $${formatMoney(payoutOf(item))}` : ''}</option>)}
                     </select>
                     {selectedItem && <ItemFacts item={selectedItem} />}
                   </LpField>
@@ -2350,8 +2360,9 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
               </div>
             )}
             <p className="text-sm text-[var(--dp-text-secondary)]">
-              {deal.connectionName} pays <span className="font-semibold tabular-nums text-[var(--dp-text-primary)]">${formatMoney(deal.payout)}</span> each
+              {deal.connectionName} pays {pricesDiffer && !selectedItem && 'up to '}<span className="font-semibold tabular-nums text-[var(--dp-text-primary)]">${formatMoney(unitPayout)}</span> each
               {quantity > 1 && <> · <span className="tabular-nums">${formatMoney(totalPayout)}</span> total</>}
+              {pricesDiffer && !selectedItem && <> · pick the item to see what it pays</>}
             </p>
           </LpSection>
 
@@ -2494,7 +2505,10 @@ function DealCard({ deal, paymentMethods, compareCardIds = [], commitments }) {
       <dl className="grid grid-cols-3 gap-2">
         <div>
           <dt className="text-[12px] text-[var(--dp-text-label)] uppercase tracking-wider">Payout</dt>
-          <dd className="mt-0.5 font-semibold tabular-nums text-[var(--dp-text-primary)]">${formatMoney(deal.payout)}</dd>
+          <dd className="mt-0.5 font-semibold tabular-nums text-[var(--dp-text-primary)]">
+            {itemPayoutsDiffer(deal.items) && <span className="font-normal text-[var(--dp-text-label)]">up to </span>}
+            ${formatMoney(deal.payout)}
+          </dd>
         </div>
         <div>
           <dt className="text-[12px] text-[var(--dp-text-label)] uppercase tracking-wider">Retail</dt>

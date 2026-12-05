@@ -30,6 +30,7 @@ const {
   activeGroupFor, withItemLock, setProviderQuantity, refusedNote, isRefusal,
 } = require('./commits');
 const { fetchConnectionDeals } = require('./service');
+const { itemPrices } = require('./dealPresenter');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -56,7 +57,8 @@ async function currentOffer(userId, record) {
   if (!deal || !item) return { available: false, reason: 'This deal is no longer listed.' };
   const expired = deal.expiresAt && new Date(deal.expiresAt).getTime() <= Date.now();
   if (deal.status !== 'active' || expired) return { available: false, reason: 'This deal has closed.', deal, item };
-  return { available: true, deal, item, payout: Number(deal.payout) || null };
+  // The item's own payout: EB can pay each of a deal's items differently.
+  return { available: true, deal, item, payout: itemPrices(deal, item).payout || null };
 }
 
 // For the confirm screen: what would be committed, at what payout.

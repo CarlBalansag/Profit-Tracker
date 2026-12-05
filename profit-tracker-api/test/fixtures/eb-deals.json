@@ -5,9 +5,6 @@
       "id": 5232,
       "name": "Airpod 5 ANC",
       "image_url": "https://cdn.example.com/deals/images/airpods-5.jpg",
-      "retail": 119.0,
-      "payout": 119.0,
-      "profit_margin": 0.0,
       "product_links": [
         {
           "name": "Retailer A",
@@ -39,6 +36,9 @@
           ],
           "vendor_limit": 100,
           "remaining_percentage": 96.4,
+          "retail": 119.0,
+          "payout": 119.0,
+          "profit_margin": 0.0,
           "commitment": null
         }
       ]
@@ -47,9 +47,6 @@
       "id": 5230,
       "name": "Fire TV Stick 4K Select",
       "image_url": "https://cdn.example.com/deals/images/fire-tv-stick.jpg",
-      "retail": 14.99,
-      "payout": 16.0,
-      "profit_margin": 6.74,
       "product_links": [
         {
           "name": "Retailer B",
@@ -81,6 +78,9 @@
           ],
           "vendor_limit": 100,
           "remaining_percentage": 97.5,
+          "retail": 14.99,
+          "payout": 16.0,
+          "profit_margin": 6.74,
           "commitment": null
         }
       ]
@@ -89,9 +89,6 @@
       "id": 5213,
       "name": "PS5 Pro",
       "image_url": "https://cdn.example.com/deals/images/ps5-pro.jpg",
-      "retail": 899.99,
-      "payout": 1140.0,
-      "profit_margin": 26.67,
       "product_links": [
         {
           "name": "Retailer C",
@@ -123,6 +120,29 @@
           ],
           "vendor_limit": 100,
           "remaining_percentage": 98.7,
+          "retail": 899.99,
+          "payout": 1140.0,
+          "profit_margin": 26.67,
+          "commitment": null
+        },
+        {
+          "id": 10332,
+          "name": "PS5 Pro (Blue)",
+          "condition": "new",
+          "upcs": [
+            "711719024538"
+          ],
+          "purchase_links": [
+            {
+              "name": "Retailer C",
+              "url": "https://example.com/product/ps5pro"
+            }
+          ],
+          "vendor_limit": 100,
+          "remaining_percentage": 98.7,
+          "retail": 899.99,
+          "payout": 1135.0,
+          "profit_margin": 26.11,
           "commitment": null
         }
       ]

@@ -175,6 +175,22 @@ describe('committing a pending purchase', () => {
     });
   });
 
+  it("uses the bought item's own payout when the deal's items pay differently", async () => {
+    const conn = seed();
+    const { sale, commitment } = await logWithoutTracking(conn);
+    // EB v2: the deal's payout is its best item's (102); the purchase is item 101.
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([liveDeal({
+      payout: 495,
+      items: [{ id: '101', name: 'PS5 Pro White', payout: 470, retail: 400 }, { id: '102', name: 'PS5 Pro Black', payout: 495, retail: 400 }],
+    })]);
+    await addTracking(sale.id);
+
+    const res = await call('GET', `/api/cashouts/commitments/${commitment.id}/pending`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ available: true, logged_payout: 480, current_payout: 470 });
+  });
+
   it('commits, sends tracking, and moves the sale to the current payout', async () => {
     const conn = seed();
     const { sale, commitment } = await logWithoutTracking(conn);

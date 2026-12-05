@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bestCardForDeal, chosenCardsForDeal, dealSoldAt, dealStoreOptions, dealBoughtCount, dealBoughtLabel, dealRoi, estimateDealProfit, formatDealRoi, groupDealsByProduct } from './cashoutDeals';
+import { bestCardForDeal, chosenCardsForDeal, dealSoldAt, dealStoreOptions, dealBoughtCount, dealBoughtLabel, dealRoi, estimateDealProfit, formatDealRoi, groupDealsByProduct, itemPayoutsDiffer } from './cashoutDeals';
 
 const link = (name) => ({ name, url: `https://${name.toLowerCase().replace(/\s/g, '')}.com/item` });
 const deal = (stores, { payout = 210, retail = 200 } = {}) => ({
@@ -175,5 +175,16 @@ describe('store filter', () => {
     expect(dealSoldAt(deal(['BestBuy']), 'Best Buy')).toBe(true);
     expect(dealSoldAt(deal(['best buy']), 'Best Buy')).toBe(true);
     expect(dealSoldAt(deal(['Walmart']), 'Best Buy')).toBe(false);
+  });
+});
+
+describe('item payouts', () => {
+  it("says when a deal's items pay differently (EB prices each item)", () => {
+    expect(itemPayoutsDiffer([{ payout: 1140 }, { payout: 1135 }])).toBe(true);
+    expect(itemPayoutsDiffer([{ payout: 16 }, { payout: 16 }])).toBe(false);
+    expect(itemPayoutsDiffer([{ payout: 16 }])).toBe(false);
+    // LA and Points4Days items have no price of their own.
+    expect(itemPayoutsDiffer([{ id: 'a' }, { id: 'b' }])).toBe(false);
+    expect(itemPayoutsDiffer(undefined)).toBe(false);
   });
 });

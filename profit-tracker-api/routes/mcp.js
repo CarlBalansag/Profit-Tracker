@@ -2676,7 +2676,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('list_cashout_deals', {
-    description: 'List live deals from every connected cashout service. spread_vs_retail is payout minus retail, before tax, shipping or coupons -- not a guarantee of real profit. Raw payout/retail/vendor_limit_total are included so you can run your own math (e.g. spread x vendor_limit_total for total opportunity on one deal). Each item\'s upc field may actually be a manufacturer model/part number -- see id_type. connections in the response shows when each cashout\'s data was last synced.',
+    description: 'List live deals from every connected cashout service. spread_vs_retail is payout minus retail, before tax, shipping or coupons -- not a guarantee of real profit. Raw payout/retail/vendor_limit_total are included so you can run your own math (e.g. spread x vendor_limit_total for total opportunity on one deal). Each item has its own payout, retail and spread_vs_retail: an ElectronicsBuyer deal\'s items (colors, sizes) can pay differently, and the deal\'s payout/retail are its best-paying item\'s. Use the item\'s prices for the item being bought. Each item\'s upc field may actually be a manufacturer model/part number -- see id_type. connections in the response shows when each cashout\'s data was last synced.',
     inputSchema: {
       category: z.enum(['all', 'above_retail', 'close_to_retail']).optional().describe('above_retail: spread > 0. close_to_retail: spread <= 0 or unknown retail. Default all.'),
       store: z.string().optional().describe('Filter to deals buyable at this retailer (case-insensitive, partial match).'),
@@ -2979,7 +2979,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       sales_tax: z.number().min(0).optional().describe('Total sales tax paid, default 0.'),
       cashback_rate: z.number().min(0).optional(),
       cashback_earned: z.number().min(0).optional(),
-      unit_payout: z.number().min(0).describe('What the cashout will pay per unit -- the deal\'s payout price. A pending purchase is repriced to the provider\'s payout when it is committed.'),
+      unit_payout: z.number().min(0).describe('What the cashout will pay per unit -- the payout of the item bought (items[].payout from get_cashout_deal; an EB deal\'s items can pay differently). A pending purchase is repriced to the provider\'s payout when it is committed.'),
       purchase_date: z.string().optional().describe('YYYY-MM-DD, defaults to today.'),
       sale_date: z.string().optional().describe('YYYY-MM-DD, defaults to purchase_date.'),
     },

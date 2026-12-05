@@ -33,6 +33,16 @@ export function formatDealRoi(profit) {
   return `${formatDealProfit({ amount: Number(profit.amount), pct: Number(profit.pct) }).pct} ROI`;
 }
 
+// True when a deal's items don't all pay the same, so the deal's payout is
+// only its best item's ("up to"). ElectronicsBuyer prices each of a deal's
+// items on its own (colors or sizes can pay differently) and gives the deal
+// its best-paying item's payout. LA and Points4Days price only the deal, so
+// their items have no payout of their own.
+export function itemPayoutsDiffer(items) {
+  const payouts = (items || []).map((item) => Number(item?.payout)).filter((n) => n > 0);
+  return new Set(payouts).size > 1;
+}
+
 // Above Retail pays more than retail and Close to Retail pays retail or less. A
 // deal with no retail price only appears under All Categories.
 export function matchesRetailCategory(deal, category) {

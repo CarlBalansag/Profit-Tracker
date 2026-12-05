@@ -87,6 +87,65 @@ async function request(apiKey, method, path, body, permissionHint) {
   }
 }
 
+// A price from EB: a number, or a numeric string. null when missing.
+function price(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const parsed = parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+// Since /v2/api, EB prices each line item on its own (a deal's colors or sizes
+// can pay differently) and the deal itself has no price. Each item keeps its
+// own retail, payout and profitMargin. The deal's retail, payout and
+// profitMargin are its best-paying item's, the same item EB ranks a deal by
+// when sorting by payout, so lists, alerts and payout history still have one
+// price per deal. Anything about one specific item (logging or committing a
+// purchase of it) uses that item's own prices.
+function normalizeItem(item, deal) {
+  return {
+    id: String(item.id),
+    name: item.name || deal.name || 'Default Item',
+    condition: item.condition || 'new',
+    upcs: Array.isArray(item.upcs) ? item.upcs.map(String) : [],
+    purchaseLinks: Array.isArray(item.purchase_links) ? item.purchase_links : [],
+    vendorLimit: item.vendor_limit ?? null,
+    remainingPercentage: item.remaining_percentage ?? null,
+    retail: price(item.retail),
+    payout: price(item.payout) || 0,
+    profitMargin: price(item.profit_margin) || 0,
+  };
+}
+
+function bestItem(items) {
+  return items.reduce((best, item) => (!best || item.payout > best.payout ? item : best), null);
+}
+
+function normalizeDeal(deal) {
+  const items = (Array.isArray(deal.items) ? deal.items : []).map((item) => normalizeItem(item, deal));
+  const best = bestItem(items);
+  return {
+    id: String(deal.id),
+    provider: 'eb',
+    name: deal.name || 'Untitled Deal',
+    imageUrl: deal.image_url || null,
+    retail: best ? best.retail : null,
+    payout: best ? best.payout : 0,
+    profitMargin: best ? best.profitMargin : 0,
+    productLinks: Array.isArray(deal.product_links) ? deal.product_links : [],
+    dealUrl: DEALS_PAGE_URL,
+    categoryId: deal.category_id ? String(deal.category_id) : null,
+    expiresAt: deal.expires_at ? new Date(deal.expires_at * 1000).toISOString() : null,
+    startsAt: deal.starts_at ? new Date(deal.starts_at * 1000).toISOString() : null,
+    featured: Boolean(deal.featured),
+    notes: deal.notes || null,
+    status: deal.status || 'active',
+    onSaleNow: typeof deal.on_sale_now === 'boolean' ? deal.on_sale_now : null,
+    createdAt: deal.created_at ? new Date(deal.created_at * 1000).toISOString() : null,
+    avgRemainingPercentage: deal.avg_remaining_percentage ?? null,
+    items,
+  };
+}
+
 /**
  * ElectronicsBuyer (EB) Cashout Adapter
  */
@@ -107,7 +166,7 @@ const ebAdapter = {
     const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
     try {
-      const response = await fetch(`${BASE_URL}/v1/api/deals?limit=1`, {
+      const response = await fetch(`${BASE_URL}/v2/api/deals?limit=1`, {
         method: 'GET',
         headers: {
           'X-API-Key': apiKey.trim(),
@@ -159,7 +218,7 @@ const ebAdapter = {
     const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
     try {
-      const response = await fetch(`${BASE_URL}/v1/api/deals?limit=100`, {
+      const response = await fetch(`${BASE_URL}/v2/api/deals?limit=100`, {
         method: 'GET',
         headers: {
           'X-API-Key': apiKey.trim(),
@@ -189,38 +248,7 @@ const ebAdapter = {
       const body = await response.json();
       const rawDeals = Array.isArray(body?.data) ? body.data : [];
 
-      return rawDeals.map((deal) => {
-        const items = Array.isArray(deal.items) ? deal.items : [];
-        return {
-          id: String(deal.id),
-          provider: 'eb',
-          name: deal.name || 'Untitled Deal',
-          imageUrl: deal.image_url || null,
-          retail: typeof deal.retail === 'number' ? deal.retail : (parseFloat(deal.retail) || null),
-          payout: typeof deal.payout === 'number' ? deal.payout : (parseFloat(deal.payout) || 0),
-          profitMargin: typeof deal.profit_margin === 'number' ? deal.profit_margin : (parseFloat(deal.profit_margin) || 0),
-          productLinks: Array.isArray(deal.product_links) ? deal.product_links : [],
-          dealUrl: DEALS_PAGE_URL,
-          categoryId: deal.category_id ? String(deal.category_id) : null,
-          expiresAt: deal.expires_at ? new Date(deal.expires_at * 1000).toISOString() : null,
-          startsAt: deal.starts_at ? new Date(deal.starts_at * 1000).toISOString() : null,
-          featured: Boolean(deal.featured),
-          notes: deal.notes || null,
-          status: deal.status || 'active',
-          onSaleNow: typeof deal.on_sale_now === 'boolean' ? deal.on_sale_now : null,
-          createdAt: deal.created_at ? new Date(deal.created_at * 1000).toISOString() : null,
-          avgRemainingPercentage: deal.avg_remaining_percentage ?? null,
-          items: items.map((item) => ({
-            id: String(item.id),
-            name: item.name || deal.name || 'Default Item',
-            condition: item.condition || 'new',
-            upcs: Array.isArray(item.upcs) ? item.upcs.map(String) : [],
-            purchaseLinks: Array.isArray(item.purchase_links) ? item.purchase_links : [],
-            vendorLimit: item.vendor_limit ?? null,
-            remainingPercentage: item.remaining_percentage ?? null,
-          })),
-        };
-      });
+      return rawDeals.map(normalizeDeal);
     } catch (err) {
       if (err.name === 'AbortError') {
         throw new Error('Request to ElectronicsBuyer timed out.');
@@ -242,14 +270,14 @@ const ebAdapter = {
     if (dealStatus) params.set('deal_status', dealStatus);
     if (dealId) params.set('deal_id', String(dealId));
     const query = params.toString();
-    return request(apiKey, 'GET', `/v1/api/commits${query ? `?${query}` : ''}`, undefined, 'read_commits');
+    return request(apiKey, 'GET', `/v2/api/commits${query ? `?${query}` : ''}`, undefined, 'read_commits');
   },
 
   /**
    * Get one commitment by its EB id. Requires read_commits.
    */
   async getCommit(apiKey, commitmentId) {
-    return request(apiKey, 'GET', `/v1/api/commits/${encodeURIComponent(commitmentId)}`, undefined, 'read_commits');
+    return request(apiKey, 'GET', `/v2/api/commits/${encodeURIComponent(commitmentId)}`, undefined, 'read_commits');
   },
 
   /**
@@ -258,14 +286,14 @@ const ebAdapter = {
    * returns 400 INVALID_OPERATION (surfaced as err.code), not a new row.
    */
   async createCommit(apiKey, { itemId, quantity }) {
-    return request(apiKey, 'POST', '/v1/api/commits', { item_id: itemId, quantity }, 'write_commits');
+    return request(apiKey, 'POST', '/v2/api/commits', { item_id: itemId, quantity }, 'write_commits');
   },
 
   /**
    * Change an existing commitment's quantity. Requires write_commits.
    */
   async updateCommit(apiKey, commitmentId, { quantity }) {
-    return request(apiKey, 'PATCH', `/v1/api/commits/${encodeURIComponent(commitmentId)}`, { quantity }, 'write_commits');
+    return request(apiKey, 'PATCH', `/v2/api/commits/${encodeURIComponent(commitmentId)}`, { quantity }, 'write_commits');
   },
 
   /**
@@ -273,7 +301,7 @@ const ebAdapter = {
    * Requires write_commits. Returns null (204 No Content) on success.
    */
   async deleteCommit(apiKey, commitmentId) {
-    return request(apiKey, 'DELETE', `/v1/api/commits/${encodeURIComponent(commitmentId)}`, undefined, 'write_commits');
+    return request(apiKey, 'DELETE', `/v2/api/commits/${encodeURIComponent(commitmentId)}`, undefined, 'write_commits');
   },
 
   /**
@@ -283,7 +311,7 @@ const ebAdapter = {
    * row is the only place that link is actually kept.
    */
   async submitTracking(apiKey, { trackingCodes, description, insuredValue }) {
-    return request(apiKey, 'POST', '/v1/api/tracking', {
+    return request(apiKey, 'POST', '/v2/api/tracking', {
       tracking_codes: trackingCodes,
       description,
       ...(insuredValue !== undefined && insuredValue !== null ? { insured_value: insuredValue } : {}),
@@ -298,8 +326,9 @@ const ebAdapter = {
     if (limit) params.set('limit', String(limit));
     if (offset) params.set('offset', String(offset));
     const query = params.toString();
-    return request(apiKey, 'GET', `/v1/api/tracking${query ? `?${query}` : ''}`, undefined, 'read_tracking_submissions');
+    return request(apiKey, 'GET', `/v2/api/tracking${query ? `?${query}` : ''}`, undefined, 'read_tracking_submissions');
   },
 };
 
 module.exports = ebAdapter;
+module.exports.normalizeDeal = normalizeDeal;

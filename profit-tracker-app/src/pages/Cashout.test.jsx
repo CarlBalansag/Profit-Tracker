@@ -1285,6 +1285,41 @@ describe('Cashout Page', () => {
       });
     });
 
+    describe('a deal whose colors pay differently (EB prices each item)', () => {
+      beforeEach(() => {
+        currentDeals.results[0].deals[0] = {
+          id: '6001', name: 'iPad Mini', retail: 499, payout: 540,
+          items: [
+            { id: '301', name: 'iPad Mini - Blue', upcs: ['195949000011'], retail: 499, payout: 540 },
+            { id: '302', name: 'iPad Mini - Pink', upcs: ['195949000012'], retail: 499, payout: 520 },
+          ],
+        };
+      });
+
+      it("shows each color's payout and logs the picked one's", async () => {
+        mockMutations.logPurchase.mutateAsync.mockResolvedValueOnce({ commitPending: true });
+        render(<MemoryRouter><Cashout /></MemoryRouter>);
+        // The list shows the best color's payout as "up to".
+        expect(within(screen.getByText('iPad Mini').closest('tr')).getByText(/up to/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Log Purchase' }));
+        fireEvent.change(screen.getByLabelText('Store'), { target: { value: 'vendor-1' } });
+        fireEvent.change(screen.getByLabelText('Payment method'), { target: { value: 'card-1' } });
+
+        expect(screen.getByRole('option', { name: 'iPad Mini - Pink · UPC 195949000012 · pays $520.00' })).toBeInTheDocument();
+        expect(screen.getByText(/pick the item to see what it pays/)).toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText('Which item (color, size or model)'), { target: { value: '302' } });
+        expect(screen.queryByText(/pick the item to see what it pays/)).not.toBeInTheDocument();
+
+        await act(async () => {
+          fireEvent.click(screen.getAllByRole('button', { name: /Log Purchase/ }).find((b) => b.type === 'submit'));
+        });
+
+        expect(mockMutations.logPurchase.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+          item_id: '302', unit_payout: 520,
+        }));
+      });
+    });
+
     it('picks the only item of a single-item deal for you', () => {
       render(<MemoryRouter><Cashout /></MemoryRouter>);
       fireEvent.click(screen.getByRole('button', { name: 'Log Purchase' }));
