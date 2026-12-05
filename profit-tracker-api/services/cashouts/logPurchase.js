@@ -9,6 +9,7 @@ const { getConnection } = require('./service');
 const commitsService = require('./commits');
 const pendingCommit = require('./pendingCommit');
 const { getAdapter } = require('./registry');
+const { appCommitsPaused } = require('./appCommits');
 const activityLog = require('../activityLog');
 const { saleTaxFields } = require('../saleTax');
 const { checkAmazonOrderNumber } = require('../amazonOrderRule');
@@ -119,7 +120,8 @@ async function logPurchaseCore(userId, {
   }
 
   const conn = await getConnection(userId, connectionId);
-  const recordOnly = typeof getAdapter(conn.provider).createCommit !== 'function';
+  // Paused (appCommits.js): recorded only, like a cashout that can't commit.
+  const recordOnly = typeof getAdapter(conn.provider).createCommit !== 'function' || appCommitsPaused(conn.provider);
   let codes = Array.isArray(trackingCodes)
     ? trackingCodes.map((code) => String(code || '').trim()).filter(Boolean)
     : [];

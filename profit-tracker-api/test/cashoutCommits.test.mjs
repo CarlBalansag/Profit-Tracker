@@ -2,6 +2,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+// EB committing from the app is paused for users until the EB rework
+// (appCommits.js); these tests cover the commit code kept for it.
+require('../services/cashouts/appCommits').PAUSED_PROVIDERS.delete('eb');
 const harness = require('../../qa/harness.cjs');
 const { encryptKey } = require('../services/cashouts/crypto');
 const { dealsCache } = require('../services/cashouts/service');

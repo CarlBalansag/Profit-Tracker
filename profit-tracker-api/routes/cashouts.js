@@ -20,6 +20,7 @@ const {
 const commitsService = require('../services/cashouts/commits');
 const { logPurchase } = require('../services/cashouts/logPurchase');
 const pendingCommit = require('../services/cashouts/pendingCommit');
+const { appCommitsPaused } = require('../services/cashouts/appCommits');
 const prisma = require('../prisma');
 const { logCashout } = require('../services/cashouts/activityEvents');
 const clientRequest = require('../services/clientRequest');
@@ -328,7 +329,9 @@ router.post('/commitments/:id/mark-committed', isAuthenticated, async (req, res)
   try {
     const record = await pendingCommit.markCommitted(req.user.id, req.params.id);
     const sale = record.sale_id ? await prisma.sales.findFirst({ where: { id: record.sale_id } }) : null;
-    const offer = sale?.tracking_number ? await commitsService.trackingChangedForSale(sale.id, sale.tracking_number) : null;
+    // Paused (appCommits.js): the user sends tracking on the cashout's site too.
+    const paused = appCommitsPaused(record.connection?.provider ?? (await prisma.cashoutConnection.findFirst({ where: { id: record.connection_id } }))?.provider);
+    const offer = sale?.tracking_number && !paused ? await commitsService.trackingChangedForSale(sale.id, sale.tracking_number) : null;
     res.json({ commitment: record, tracking_send: offer });
   } catch (err) {
     sendCashoutError(res, err);

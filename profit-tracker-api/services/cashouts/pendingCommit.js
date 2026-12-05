@@ -30,6 +30,7 @@ const {
   activeGroupFor, withItemLock, setProviderQuantity, refusedNote, isRefusal,
 } = require('./commits');
 const { fetchConnectionDeals } = require('./service');
+const { appCommitsPaused } = require('./appCommits');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -100,6 +101,9 @@ async function commitPending(userId, commitmentId, { insuredValue, extraTracking
   }
   if (record.status === 'committing') throw fail(409, 'This purchase is already being committed.');
   if (record.status !== 'pending') throw fail(409, 'This purchase has already been committed.');
+  if (appCommitsPaused(record.connection?.provider)) {
+    throw fail(409, `Committing to ${record.connection?.display_name || 'this cashout'} from the app is paused for now, so nothing was committed. Commit on their site, then use Mark committed.`);
+  }
   if (record.auto_commit === false) {
     throw fail(409, `"Commit to ${record.connection?.display_name || 'the cashout'}" is turned off for this purchase, so nothing was committed. Turn it back on in Cashout > Commitments to commit it from here.`);
   }
@@ -251,12 +255,14 @@ async function commitPending(userId, commitmentId, { insuredValue, extraTracking
 // marked committed by the user instead, and the route's next check offers the
 // tracking send (unless that's off too).
 async function pendingForSale(saleId) {
-  const record = await prisma.cashoutCommitment.findFirst({ where: { sale_id: saleId, status: 'pending' } });
+  const record = await prisma.cashoutCommitment.findFirst({ where: { sale_id: saleId, status: 'pending' }, include: { connection: true } });
   if (!record) return null;
   if (record.auto_commit === false) {
     await markCommittedByUser(record);
     return null;
   }
+  // Paused (appCommits.js): nothing to offer, the user commits on the cashout's site.
+  if (appCommitsPaused(record.connection?.provider)) return null;
   return { commitment_id: record.id };
 }
 
@@ -294,7 +300,7 @@ async function markCommittedByUser(record) {
 async function markCommitted(userId, commitmentId) {
   const record = await loadPending(userId, commitmentId);
   if (record.status !== 'pending') throw fail(409, 'This purchase is already committed.');
-  if (record.auto_commit !== false) throw fail(409, `Turn off "Commit to ${record.connection?.display_name || 'the cashout'}" first, or press Commit to commit it from here.`);
+  if (record.auto_commit !== false && !appCommitsPaused(record.connection?.provider)) throw fail(409, `Turn off "Commit to ${record.connection?.display_name || 'the cashout'}" first, or press Commit to commit it from here.`);
   const updated = await markCommittedByUser(record);
   if (updated?.status !== 'active') throw fail(409, 'This purchase changed meanwhile. Reload and try again.');
   return updated;
@@ -328,7 +334,7 @@ async function pendingForPurchase(inventoryId, trackingNumber) {
     where: { sale_id: { in: untracked }, status: 'pending' },
     include: { connection: true },
   });
-  if (!record) return null;
+  if (!record || appCommitsPaused(record.connection?.provider)) return null;
   return {
     commitment_id: record.id,
     ask_direct: {

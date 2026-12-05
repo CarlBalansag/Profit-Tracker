@@ -12,6 +12,9 @@ import { createServer } from 'node:net';
 import EmbeddedPostgres from 'embedded-postgres';
 
 const require = createRequire(import.meta.url);
+// EB committing from the app is paused for users until the EB rework
+// (appCommits.js); these tests cover the commit code kept for it.
+require('../services/cashouts/appCommits').PAUSED_PROVIDERS.delete('eb');
 const { PrismaClient } = require('@prisma/client');
 
 const ME = '00000000-0000-4000-8000-0000000000b1';

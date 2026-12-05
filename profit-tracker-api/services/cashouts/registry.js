@@ -1,6 +1,7 @@
 const ebAdapter = require('./eb');
 const p4dAdapter = require('./p4d');
 const laAdapter = require('./la');
+const { appCommitsPaused } = require('./appCommits');
 
 const ADAPTERS = {
   [ebAdapter.id]: ebAdapter,
@@ -19,8 +20,9 @@ function listAvailableCashouts() {
     settingsName: adapter.settingsName || adapter.name,
     // 'api_key' (paste a key) or 'login' (email and password).
     credentialType: adapter.credentialType || 'api_key',
-    // Whether Log Purchase can commit through this cashout.
-    supportsCommits: typeof adapter.createCommit === 'function',
+    // Whether Log Purchase can commit through this cashout (not while its
+    // committing from the app is paused, see appCommits.js).
+    supportsCommits: typeof adapter.createCommit === 'function' && !appCommitsPaused(adapter.id),
     // Whether Settings > Data > Import from cashouts can pull its received
     // items report with the saved login (otherwise: upload the CSV).
     supportsImportPull: typeof adapter.fetchReceivedItems === 'function',
