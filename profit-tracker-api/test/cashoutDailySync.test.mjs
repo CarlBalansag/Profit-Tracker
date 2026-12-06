@@ -31,6 +31,9 @@ beforeEach(() => {
   dealsCache.clear();
   syncBlockedUntil.clear();
   vi.restoreAllMocks();
+  // A deals check also reads received items; that read has its own tests.
+  vi.spyOn(laAdapter, 'fetchReceivedItems').mockResolvedValue([]);
+  vi.spyOn(p4dAdapter, 'fetchReceivedItems').mockResolvedValue([]);
   process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
 });
 

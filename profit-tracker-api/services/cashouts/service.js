@@ -5,6 +5,7 @@ const { requireOwned } = require('../ownership');
 const { encryptKey, decryptKey, maskKey } = require('./crypto');
 const { getAdapter } = require('./registry');
 const activityLog = require('../activityLog');
+const { saveReceivedRows, applyReceivedMatches } = require('./receivedSync');
 
 // In-memory cache for live deals per connection
 // Key: connectionId -> { deals: CashoutDeal[], fetchedAt: number, error: string | null }
@@ -305,6 +306,36 @@ async function recordSnapshots(userId, connectionId, provider, deals) {
 }
 
 /**
+ * LA and Points4Days: read the site's Received items right after a real deals
+ * check (same signed-in session), save them and move the sales that are
+ * certainly in. Runs on its own: a failure is kept on the connection and
+ * never thrown, so it can't fail or delay the deals. One read per connection
+ * at a time.
+ */
+const receivedReads = new Map();
+
+async function readReceived(userId, conn, adapter, rawKey) {
+  try {
+    const rows = await adapter.fetchReceivedItems(rawKey);
+    await saveReceivedRows(userId, conn, rows);
+    await applyReceivedMatches(userId, conn.id);
+  } catch (err) {
+    console.warn(`[cashouts] could not read received items for ${conn.provider}:`, err.message);
+    try {
+      await prisma.cashoutConnection.update({ where: { id: conn.id }, data: { received_last_error: err.message } });
+    } catch (saveErr) {
+      console.warn('[cashouts] could not save the received items error:', saveErr.message);
+    }
+  }
+}
+
+function startReceivedRead(userId, conn, adapter, rawKey) {
+  if (typeof adapter.fetchReceivedItems !== 'function' || receivedReads.has(conn.id)) return;
+  const read = readReceived(userId, conn, adapter, rawKey).finally(() => receivedReads.delete(conn.id));
+  receivedReads.set(conn.id, read);
+}
+
+/**
  * Fetch deals for one connection with caching, error resilience, and snapshotting.
  */
 // maxAgeMs: a commit check wants the payout and status as of the last minute,
@@ -384,6 +415,8 @@ async function fetchConnectionDeals(userId, connectionId, { forceRefresh = false
         ...(adapter.syncIntervalMs ? { cached_deals: deals } : {}),
       },
     });
+
+    startReceivedRead(userId, conn, adapter, rawKey);
 
     return {
       connection: safeConnection(conn),
@@ -525,4 +558,5 @@ module.exports = {
   getDealHistory,
   dealsCache,
   syncBlockedUntil,
+  receivedReads,
 };

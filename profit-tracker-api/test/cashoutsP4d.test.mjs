@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -324,12 +324,15 @@ describe('Points4Days connections API', () => {
     baseUrl = `http://127.0.0.1:${server.address().port}`;
   });
   afterAll(() => server.close());
+  afterEach(() => vi.restoreAllMocks());
 
   beforeEach(() => {
     harness.reset();
     dealsCache.clear();
     syncBlockedUntil.clear();
     process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+    // A deals check also reads received items; that read has its own tests.
+    vi.spyOn(p4dAdapter, 'fetchReceivedItems').mockResolvedValue([]);
     // Calls to our own test server go through; Points4Days goes to the fake site.
     vi.stubGlobal('fetch', vi.fn((href, init) => (String(href).startsWith(BASE) ? site.fetch(href, init) : realFetch(href, init))));
   });
