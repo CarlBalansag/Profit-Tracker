@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
-const { dashboardPreferences } = require('../validation/schemas');
+const { dashboardPreferences, statusesPreferences } = require('../validation/schemas');
 
 const isAuthenticated = (req, res, next) => {
   if (req.user) return next();
@@ -65,6 +65,32 @@ router.put('/dashboard-settings/:style', isAuthenticated, validateBody(dashboard
 });
 
 // How much tax math the tax pages show: 'simple' (default) or 'detailed'.
+// Statuses page card settings: one set per user (not per UI style).
+router.get('/statuses-settings', isAuthenticated, async (req, res, next) => {
+  try {
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    const preferences = parsePreferences(user?.accounting_preferences);
+    res.json({ settings: preferences.statusesSettings || null });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/statuses-settings', isAuthenticated, validateBody(statusesPreferences), async (req, res, next) => {
+  try {
+    const { settings } = req.body;
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    const preferences = parsePreferences(user?.accounting_preferences);
+    await prisma.user.update({
+      where: { id: req.user.id },
+      data: { accounting_preferences: JSON.stringify({ ...preferences, statusesSettings: settings }) },
+    });
+    res.json({ settings });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/tax-math', isAuthenticated, async (req, res, next) => {
   try {
     const user = await prisma.user.findUnique({ where: { id: req.user.id } });

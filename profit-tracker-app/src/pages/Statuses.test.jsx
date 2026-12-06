@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   received: { data: undefined },
   apiFetch: vi.fn(),
   invalidate: vi.fn(),
+  cards: {},
+  saveSettings: vi.fn(),
 }));
 
 vi.mock('../hooks/useApi', () => ({
@@ -20,6 +22,12 @@ vi.mock('../hooks/useApi', () => ({
   apiFetch: mocks.apiFetch,
   useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate }),
 }));
+vi.mock('../hooks/useStatusesSettings', async () => {
+  const { mergeStatusesSettings } = await vi.importActual('../data/statusesSettings');
+  return {
+    useStatusesSettings: () => ({ settings: mergeStatusesSettings({ cards: mocks.cards }), saveSettings: mocks.saveSettings }),
+  };
+});
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const act = (action, label, flags = {}) =>
@@ -64,6 +72,7 @@ const tile = (title, name) => strip(title).getByRole('button', { name: new RegEx
 beforeEach(() => {
   setData({});
   mocks.received = { data: undefined };
+  mocks.cards = {};
   mocks.apiFetch.mockResolvedValue(new Response(JSON.stringify({ id: 'x', allowed_actions: [] })));
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -1705,5 +1714,125 @@ describe('Statuses cash-out received checks', () => {
     renderPage();
     expect(screen.queryByText(/received items/i)).toBeNull();
     expect(document.querySelector('[data-received-line]')).toBeNull();
+  });
+});
+
+describe('Statuses card settings', () => {
+  const fullPurchase = () => purchase({
+    receiving_status: 'ON_HAND', is_listed: true, tracking_number: '1Z999AA10123456784',
+    account: { id: 'acc1', name: 'Business Prime' }, purchase_date: '2026-11-03T00:00:00.000Z',
+    unit_purchase_cost: 40, qty_purchased: 5, qty_on_hand: 5,
+    receiving_status_changed_at: new Date(Date.now() - 3600_000).toISOString(),
+  });
+  const onHand = () => card('On Hand', 'inventory-inv1');
+
+  it('shows everything it showed before by default, and no date or money', () => {
+    setData({ inventory: [fullPurchase()] });
+    renderPage();
+    const el = onHand();
+    expect(el.querySelector('[data-store-line]').textContent).toBe('Store · Business Prime');
+    expect(el.querySelector('[data-status-label]')).not.toBeNull();
+    expect(el.querySelector('[data-status-changed]')).not.toBeNull();
+    expect(within(el).getByText('5 of 5 on hand')).toBeTruthy();
+    expect(within(el).getByText('Listed')).toBeTruthy();
+    expect(within(el).getByText('1Z999AA10123456784')).toBeTruthy();
+    expect(el.querySelector('[data-card-date]')).toBeNull();
+    expect(el.querySelector('[data-card-money]')).toBeNull();
+    expect(within(el).queryByRole('button', { name: 'Show details' })).toBeNull();
+  });
+
+  it('hides each detail that is switched off', () => {
+    mocks.cards = { storeLine: false, storeAccount: false, statusLabel: false, statusAge: false, qtyTags: false, listedTag: false, tracking: false, quickStatus: false };
+    setData({ inventory: [fullPurchase()] });
+    renderPage();
+    const el = onHand();
+    expect(el.querySelector('[data-store-line]')).toBeNull();
+    expect(el.querySelector('[data-status-label]')).toBeNull();
+    expect(el.querySelector('[data-status-changed]')).toBeNull();
+    expect(within(el).queryByText('5 of 5 on hand')).toBeNull();
+    expect(within(el).queryByText('Listed')).toBeNull();
+    expect(within(el).queryByText('1Z999AA10123456784')).toBeNull();
+    expect(within(el).queryByRole('combobox')).toBeNull();
+    // The actions stay.
+    expect(within(el).getByText('Widget')).toBeTruthy();
+  });
+
+  it('shows the account alone when the store is hidden but the account is on', () => {
+    mocks.cards = { storeLine: false };
+    setData({ inventory: [fullPurchase()] });
+    renderPage();
+    expect(onHand().querySelector('[data-store-line]').textContent).toBe('Business Prime');
+  });
+
+  it('keeps the Cancelled tag when quantity tags are off', () => {
+    mocks.cards = { qtyTags: false, listedTag: false };
+    setData({ inventory: [purchase({ cancelled_at: '2026-11-01T00:00:00.000Z' })] });
+    renderPage();
+    expect(within(card('Incoming', 'inventory-inv1')).getByText('Cancelled')).toBeTruthy();
+  });
+
+  it('shows the date and money when switched on', () => {
+    mocks.cards = { date: true, money: true };
+    setData({
+      inventory: [fullPurchase()],
+      sales: [saleRecord({ sale_date: '2026-11-20T00:00:00.000Z', unit_price: 150, quantity: 2 })],
+    });
+    renderPage();
+    expect(onHand().querySelector('[data-card-date]').textContent).toBe('Bought Nov 3, 2026');
+    expect(onHand().querySelector('[data-card-money]').textContent).toBe('Cost $200.00 ($40.00 each)');
+    const sale = card('Outbound', 'sale-sale1');
+    expect(sale.querySelector('[data-card-date]').textContent).toBe('Sold Nov 20, 2026');
+    expect(sale.querySelector('[data-card-money]').textContent).toBe('Sold for $300.00 · payout $300.00');
+  });
+
+  it('hides the Received by line when switched off', () => {
+    mocks.cards = { receivedLine: false };
+    setData({ sales: [saleRecord({ workflow_status: 'DELIVERED_TO_PROVIDER' })] });
+    mocks.received = { data: { connections: [], sales: { sale1: { provider_name: 'LA', received_on: null, received_qty: 1, quantity: 2 } } } };
+    renderPage();
+    expect(document.querySelector('[data-received-line]')).toBeNull();
+  });
+
+  it('hides the shared tracking number on a package card when tracking is off', () => {
+    mocks.cards = { tracking: false };
+    setData({ inventory: [
+      purchase({ tracking_number: 'PKG1' }),
+      purchase({ id: 'inv2', tracking_number: 'PKG1' }),
+    ] });
+    renderPage();
+    expect(within(column('Incoming')).queryByText('PKG1')).toBeNull();
+  });
+
+  it('compact cards show the name and status, with the rest behind Show details', () => {
+    mocks.cards = { compact: true };
+    setData({ inventory: [fullPurchase()] });
+    renderPage();
+    const el = onHand();
+    expect(el.querySelector('[data-status-label]')).not.toBeNull();
+    expect(el.querySelector('[data-store-line]')).toBeNull();
+    expect(within(el).queryByText('5 of 5 on hand')).toBeNull();
+    fireEvent.click(within(el).getByRole('button', { name: 'Show details' }));
+    expect(el.querySelector('[data-store-line]')).not.toBeNull();
+    expect(within(el).getByText('5 of 5 on hand')).toBeTruthy();
+    fireEvent.click(within(el).getByRole('button', { name: 'Hide details' }));
+    expect(el.querySelector('[data-store-line]')).toBeNull();
+  });
+
+  it('opens Settings, saves a flipped switch, and resets to default', () => {
+    mocks.cards = { money: true };
+    setData({ inventory: [fullPurchase()] });
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Settings/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Statuses settings' });
+    const tracking = within(dialog).getByRole('switch', { name: 'Tracking number' });
+    expect(tracking.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(tracking);
+    expect(mocks.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      cards: expect.objectContaining({ tracking: false, money: true }),
+    }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset to default' }));
+    expect(mocks.saveSettings.mock.calls.at(-1)[0].cards.money).toBe(false);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

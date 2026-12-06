@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Truck, Package, Send, CheckCircle2, ChevronLeft, ChevronRight, ArrowUpDown, RefreshCw, Pencil, Check, X } from 'lucide-react';
+import { Truck, Package, Send, CheckCircle2, ChevronLeft, ChevronRight, ChevronDown, ArrowUpDown, RefreshCw, Pencil, Check, X, Settings2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { usePhoneList } from '../hooks/usePhoneList';
 import ShowMoreButton from '../components/UI/ShowMoreButton';
@@ -28,6 +28,10 @@ import {
 import { refundOffered } from '../data/statusActions';
 import ItemNameButton from '../components/UI/ItemNameButton';
 import { useShownAccount } from '../hooks/useShownAccount';
+import { useStatusesSettings } from '../hooks/useStatusesSettings';
+import { DEFAULT_STATUSES_CARDS } from '../data/statusesSettings';
+import StatusesSettingsModal from '../components/Statuses/StatusesSettingsModal';
+import { formatMoney } from '../utils/money';
 
 // ─── Board columns ───────────────────────────────────────────────────────────
 // A column is purely a filter over the record's *current* stored status. There
@@ -425,12 +429,47 @@ function ReceivedChecks({ connections }) {
   );
 }
 
-function RecordCard({ record, quickStatus = false, inPackage = false }) {
-  const storeAccount = storeAccountOf(record, useShownAccount());
+// Which card details the user chose to see (Statuses settings).
+const CardSettingsContext = React.createContext(DEFAULT_STATUSES_CARDS);
+
+// Dates are stored as a UTC day, so they are read as one (no shift a day back
+// in time zones west of UTC).
+const recordDay = (iso) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
+function DateLine({ record }) {
+  const raw = transactionDateOf(record);
+  if (!raw || Number.isNaN(new Date(raw).getTime())) return null;
+  return (
+    <p data-card-date className="text-xs text-gray-500">
+      {`${isInventory(record) ? 'Bought' : 'Sold'} ${recordDay(raw)}`}
+    </p>
+  );
+}
+
+function MoneyLine({ record }) {
+  let text;
+  if (isInventory(record)) {
+    const qty = Number(record.qty_purchased) || 0;
+    const each = Number(record.unit_purchase_cost) || 0;
+    text = `Cost $${formatMoney(each * qty)}${qty > 1 ? ` ($${formatMoney(each)} each)` : ''}`;
+  } else {
+    const price = (Number(record.unit_price) || 0) * (Number(record.quantity) || 0);
+    text = `Sold for $${formatMoney(price)} · payout $${formatMoney(expectedPayout(record))}`;
+  }
+  return <p data-card-money className="text-xs text-gray-400 tabular-nums break-words">{text}</p>;
+}
+
+function RecordCard({ record, quickStatus: quickStatusProp = false, inPackage = false }) {
+  const show = React.useContext(CardSettingsContext);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const collapsed = show.compact && !detailsOpen;
+  const quickStatus = quickStatusProp && show.quickStatus;
+  const shownAccount = storeAccountOf(record, useShownAccount());
+  const storeAccount = show.storeAccount ? shownAccount : null;
   const statusKey = statusKeyOf(record);
   const visual = statusVisual(statusKey);
   const exception = exceptionTagOf(record);
-  const changedAt = formatStatusChangedAt(statusChangedAtOf(record));
+  const changedAt = show.statusAge ? formatStatusChangedAt(statusChangedAtOf(record)) : null;
   // The More menu also carries the quick Refund entry, so it shows for any
   // record a refund can be recorded on even without secondary status actions.
   const hasSecondaryActions = (record.allowed_actions || []).some((entry) => entry.secondary)
@@ -468,39 +507,64 @@ function RecordCard({ record, quickStatus = false, inPackage = false }) {
             </span>
           )}
         </div>
-        <p className="text-[11px] font-semibold" style={{ color: `color-mix(in srgb, ${visual.color} 50%, var(--dp-text-primary))` }}>
-          {statusLabel}
-        </p>
+        {(show.statusLabel || show.compact) && (
+          <div className="flex items-center justify-between gap-2">
+            {show.statusLabel ? (
+              <p data-status-label className="text-[11px] font-semibold" style={{ color: `color-mix(in srgb, ${visual.color} 50%, var(--dp-text-primary))` }}>
+                {statusLabel}
+              </p>
+            ) : <span />}
+            {show.compact && (
+              <button
+                type="button"
+                aria-expanded={detailsOpen}
+                aria-label={detailsOpen ? 'Hide details' : 'Show details'}
+                title={detailsOpen ? 'Hide details' : 'Show details'}
+                onClick={() => setDetailsOpen((open) => !open)}
+                className="flex items-center justify-center w-6 h-6 shrink-0 rounded text-gray-500 hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${detailsOpen ? 'rotate-180' : ''}`} />
+              </button>
+            )}
+          </div>
+        )}
         {/* A long store + account takes a second line (phones have no tooltip). */}
-        <p
-          className={`text-xs text-gray-500 ${storeAccount ? 'line-clamp-2 break-words' : 'truncate'}`}
-          title={storeAccount ? `${counterpartOf(record)} · ${storeAccount} (${isInventory(record) ? 'store account' : 'bought on this store account'})` : undefined}
-        >
-          {counterpartOf(record)}
-          {storeAccount && <span data-store-account>{' · '}{storeAccount}</span>}
-        </p>
+        {!collapsed && (show.storeLine || storeAccount) && (
+          <p
+            data-store-line
+            className={`text-xs text-gray-500 ${storeAccount ? 'line-clamp-2 break-words' : 'truncate'}`}
+            title={storeAccount ? `${show.storeLine ? `${counterpartOf(record)} · ` : ''}${storeAccount} (${isInventory(record) ? 'store account' : 'bought on this store account'})` : undefined}
+          >
+            {show.storeLine && counterpartOf(record)}
+            {storeAccount && <span data-store-account>{show.storeLine ? ' · ' : ''}{storeAccount}</span>}
+          </p>
+        )}
+        {!collapsed && show.date && <DateLine record={record} />}
+        {!collapsed && show.money && <MoneyLine record={record} />}
       </div>
 
+      {!collapsed && (<>
+
+      {(exception || show.qtyTags || (show.listedTag && isInventory(record) && record.receiving_status === 'ON_HAND')) && (
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {exception && <Tag tone="bad">{exception}</Tag>}
-        {isInventory(record) ? (
-          record.receiving_status === 'ON_HAND' ? (
-            <>
-              <Tag>{`${Number(record.qty_on_hand) || 0} of ${Number(record.qty_purchased) || 0} on hand`}</Tag>
-              <Tag tone={record.is_listed ? 'good' : 'neutral'}>{record.is_listed ? 'Listed' : 'Not listed'}</Tag>
-            </>
-          ) : (
-            <Tag>{units(Number(record.qty_purchased) || 0)}</Tag>
-          )
+        {show.qtyTags && (isInventory(record) ? (
+          record.receiving_status === 'ON_HAND'
+            ? <Tag>{`${Number(record.qty_on_hand) || 0} of ${Number(record.qty_purchased) || 0} on hand`}</Tag>
+            : <Tag>{units(Number(record.qty_purchased) || 0)}</Tag>
         ) : (
           <Tag>{units(Number(record.quantity) || 0)}</Tag>
+        ))}
+        {show.listedTag && isInventory(record) && record.receiving_status === 'ON_HAND' && (
+          <Tag tone={record.is_listed ? 'good' : 'neutral'}>{record.is_listed ? 'Listed' : 'Not listed'}</Tag>
         )}
       </div>
+      )}
 
       {/* Its own row under the tags, not squeezed in beside them: a tracking number
           is long enough to wrap, and the edit control needs to stay next to it. */}
-      <TrackingNumberRow record={record} inPackage={inPackage} />
-      <ReceivedLine record={record} />
+      {show.tracking && <TrackingNumberRow record={record} inPackage={inPackage} />}
+      {show.receivedLine && <ReceivedLine record={record} />}
 
       <div className="mt-2.5 pt-2.5 border-t border-white/5 space-y-2">
         <ContextualActions record={record} kind={record.__kind} />
@@ -515,6 +579,7 @@ function RecordCard({ record, quickStatus = false, inPackage = false }) {
           </div>
         )}
       </div>
+      </>)}
     </li>
   );
 }
@@ -609,9 +674,11 @@ function GroupMarkPaid({ records }) {
 }
 
 function GroupedRecordCard({ records, quickStatus = false }) {
+  const show = React.useContext(CardSettingsContext);
   const [expanded, setExpanded] = useState(false);
   const first = records[0];
-  const chip = detectCarrier(first.tracking_number);
+  const chip = show.tracking ? detectCarrier(first.tracking_number) : null;
+  const trackingNumber = show.tracking ? first.tracking_number : null;
   const combinedUnits = records.reduce((sum, record) => sum + unitCountOf(record), 0);
   const productNames = [...new Set(records.map(productNameOf))];
   // Items of one sale (or sales to the same place) say where they went.
@@ -674,18 +741,18 @@ function GroupedRecordCard({ records, quickStatus = false }) {
       </button>
 
       <div className="px-3 pb-3 space-y-2">
-        {(exception || chip || first.tracking_number) && <div className="flex flex-wrap items-center gap-1.5">
+        {(exception || chip || trackingNumber) && <div className="flex flex-wrap items-center gap-1.5">
           {exception && <Tag tone="bad">{exception}</Tag>}
           {chip && (
             <span className={`px-2 py-0.5 rounded text-[11px] font-bold tracking-wider border ${chip.color}`}>
               {chip.label}
             </span>
           )}
-          {first.tracking_number && <span className="text-xs text-gray-400 tabular-nums break-all">{first.tracking_number}</span>}
+          {trackingNumber && <span className="text-xs text-gray-400 tabular-nums break-all">{trackingNumber}</span>}
         </div>}
         {/* Items of one sale shipped in more than one box: the rest, once
             for the package rather than on every item under it. */}
-        {first.__kind === 'sale' && <ExtraBoxes sale={first} />}
+        {show.tracking && first.__kind === 'sale' && <ExtraBoxes sale={first} />}
 
         <GroupMarkPaid records={records} />
 
@@ -932,6 +999,8 @@ export default function Statuses() {
   const receivedConnections = receivedData?.connections || [];
 
   const loading = loadingInventory || loadingSales;
+  const { settings, saveSettings } = useStatusesSettings();
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const records = useMemo(() => [
     ...inventory.map((item) => ({ ...item, __kind: 'inventory' })),
@@ -970,7 +1039,16 @@ export default function Statuses() {
   return (
     <div className="space-y-5 animate-in fade-in duration-300 h-full overflow-auto px-4 py-6 sm:px-6">
       <div>
-        <h1 className="text-2xl font-bold text-white">Statuses</h1>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-2xl font-bold text-white">Statuses</h1>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="page-btn page-btn-secondary page-btn-sm shrink-0"
+          >
+            <Settings2 className="w-3.5 h-3.5" aria-hidden="true" /> Settings
+          </button>
+        </div>
         <p className="text-sm text-gray-400 mt-1">
           Everything waiting on you, from purchase to payout. Act on a card and it moves to the column its new status belongs to.
         </p>
@@ -985,6 +1063,7 @@ export default function Statuses() {
           <p className="text-xs text-gray-600 mt-1">Add a purchase or record a sale and it will show up here.</p>
         </div>
       ) : (
+        <CardSettingsContext.Provider value={settings.cards}>
         <ReceivedContext.Provider value={receivedSales}>
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3 lg:gap-5 items-start">
             {COLUMNS.map((column) => (
@@ -1009,6 +1088,10 @@ export default function Statuses() {
             </section>
           </div>
         </ReceivedContext.Provider>
+        </CardSettingsContext.Provider>
+      )}
+      {settingsOpen && (
+        <StatusesSettingsModal settings={settings} onChange={saveSettings} onClose={() => setSettingsOpen(false)} />
       )}
     </div>
   );
