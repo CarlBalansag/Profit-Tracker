@@ -36,6 +36,7 @@ vi.mock('../hooks/useApi', () => ({
 }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', username: 'Test' } }) }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), info: vi.fn() }) }));
 
 const NEW_COLUMNS = ['account', 'orderNumber', 'buyer', 'unitCost', 'shipOut', 'taxCollected', 'refunded', 'payoutDate', 'paid', 'payoutAccount', 'notes', 'tracking'];

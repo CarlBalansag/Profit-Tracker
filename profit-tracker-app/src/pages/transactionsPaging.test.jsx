@@ -22,6 +22,7 @@ vi.mock('../hooks/useApi', () => ({
 }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', username: 'Test' } }) }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 
 // Item 1 is the newest, so the table lists Item 1, Item 2, ... in order.
 const purchases = (count) => Array.from({ length: count }, (_, i) => ({

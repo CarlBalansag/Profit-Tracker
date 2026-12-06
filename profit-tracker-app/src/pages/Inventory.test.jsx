@@ -25,6 +25,7 @@ vi.mock('../hooks/useApi', () => ({
 vi.mock('../hooks/useMatchMedia', () => ({ useMatchMedia: () => mocks.phone }));
 vi.mock('../utils/undoToast', () => ({ toastWithUndo: mocks.toastWithUndo }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const CORRECT = { action: 'correct_status', label: 'Correct Receiving Step', requiresForm: true, destructive: false, secondary: true };

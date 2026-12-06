@@ -1202,11 +1202,12 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
               />
             </div>
 
-            {/* ── Notes (purchase + shared product note) ── */}
+            {/* ── Notes (this purchase only; the old shared per-name note isn't shown) ── */}
             <TransactionNotesPanel
               entityType="purchase"
               entityId={row.rawId}
               productName={form._savedProductName}
+              showProductNote={false}
             />
 
           </div>

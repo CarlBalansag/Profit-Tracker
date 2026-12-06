@@ -22,6 +22,7 @@ vi.mock('../hooks/useApi', () => ({
   useInvalidate: () => ({ all: vi.fn() }),
 }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 vi.mock('../components/TransactionNotesPanel', () => ({ default: () => null }));
 
 const purchase = {

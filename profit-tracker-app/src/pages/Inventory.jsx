@@ -7,6 +7,7 @@ import { useInventory } from '../hooks/useApi';
 import { PageLoader } from '../components/PageLoader';
 import { Columns3, Plus, Search, Package, AlertTriangle, TrendingUp, DollarSign, Clock, ListChecks, ChevronRight, ChevronDown, ExternalLink } from 'lucide-react';
 import ProductNoteButton from '../components/ProductNoteButton';
+import RecordNoteButton from '../components/RecordNoteButton';
 import ReturnWindowBadge from '../components/ReturnWindowBadge';
 import RefundedInFullTag from '../components/UI/RefundedInFullTag';
 import { returnWindowStatus } from '../utils/returnWindow';
@@ -42,6 +43,14 @@ const STATUS_COLORS = {
   RETURNED:       'bg-red-500/10 text-red-400 border-red-500/20',
   DISPUTED:       'bg-rose-500/10 text-rose-400 border-rose-500/20',
   CANCELLED:      'bg-gray-500/10 text-gray-400 border-gray-500/20',
+};
+
+// Note icon for one purchase: its own notes, plus its sales' notes read-only.
+// Group headers keep the shared per-name ProductNoteButton.
+const ItemNote = ({ item }) => {
+  const sales = item.sales || [];
+  const linked = sales.map((s, i) => ({ entityType: 'sale', entityId: s.id, label: sales.length > 1 ? `On sale ${i + 1} of ${sales.length}` : 'On the sale' }));
+  return <RecordNoteButton entityType="purchase" entityId={item.id} name={item.product_name} linked={linked} />;
 };
 
 // eBay sold-listings search for a product name.
@@ -143,7 +152,7 @@ function PhoneInventoryList({ grouped, expandedGroups, toggleGroup }) {
                 </div>
                 <div className="mt-0.5 flex items-center gap-1 text-[11px] text-gray-500">
                   <span className="truncate">{isMulti ? `${group.entries.length} purchase entries` : (item.category || 'Uncategorized')}</span>
-                  <ProductNoteButton productName={group.product_name} />
+                  {isMulti ? <ProductNoteButton productName={group.product_name} /> : <ItemNote item={item} />}
                 </div>
                 {returnItem && <ReturnWindowBadge item={returnItem} className="mt-1 mr-1" />}
                 <RefundedInFullTag items={group.entries} className="mt-1" />
@@ -383,7 +392,7 @@ const Inventory = () => {
                           <span className="text-[11px] text-gray-400">{item.category || 'Uncategorized'}</span>
                           <div className="flex flex-wrap gap-1"><ReturnWindowBadge item={item} className="mt-1" /><RefundedInFullTag item={item} className="mt-1" /></div>
                         </div>
-                        <ProductNoteButton productName={item.product_name} />
+                        <ItemNote item={item} />
                       </div>
                     </td>
                     <td data-label="Qty" className="px-4 py-5 text-center">
@@ -504,10 +513,13 @@ const Inventory = () => {
                     return (
                       <tr key={item.id} className="bg-white/[0.012] hover:bg-white/[0.025] transition-colors group border-l-2 border-white/10">
                         <td className="pl-10 pr-4 py-3.5">
-                          <div>
-                            <p className="text-sm text-gray-400"><ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{item.product_name}</ItemNameButton></p>
-                            <span className="text-[11px] text-gray-600">{item.category || 'Uncategorized'} · #{item.order_number || item.id.slice(0, 8)}</span>
-                            <div className="flex flex-wrap gap-1"><ReturnWindowBadge item={item} className="mt-1" /><RefundedInFullTag item={item} className="mt-1" /></div>
+                          <div className="flex items-center gap-1">
+                            <div>
+                              <p className="text-sm text-gray-400"><ItemNameButton inventoryId={item.id} lines={0} account={item.account?.name} storeId={item.vendor_id}>{item.product_name}</ItemNameButton></p>
+                              <span className="text-[11px] text-gray-600">{item.category || 'Uncategorized'} · #{item.order_number || item.id.slice(0, 8)}</span>
+                              <div className="flex flex-wrap gap-1"><ReturnWindowBadge item={item} className="mt-1" /><RefundedInFullTag item={item} className="mt-1" /></div>
+                            </div>
+                            <ItemNote item={item} />
                           </div>
                         </td>
                         <td data-label="Qty" className="px-4 py-3.5 text-center">

@@ -15,6 +15,7 @@ vi.mock('../hooks/useApi', () => ({
   useProductNoteMutations: () => ({ upsert: { mutate: vi.fn() }, remove: { mutate: vi.fn() } }),
 }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 vi.mock('sonner', () => ({ toast: mocks.toast }));
 
 const json = (body) => new Response(JSON.stringify(body), { status: 200 });

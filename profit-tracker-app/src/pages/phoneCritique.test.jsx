@@ -31,6 +31,7 @@ vi.mock('../hooks/useApi', () => ({
 vi.mock('../utils/downloads', async (original) => ({ ...(await original()), downloadFile: vi.fn() }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', username: 'Test' } }) }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), promise: vi.fn() }) }));
 
 const Where = () => {

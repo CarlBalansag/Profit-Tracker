@@ -50,6 +50,7 @@ vi.mock('../hooks/useApi', () => ({
 }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', username: 'Test' }, logout: vi.fn() }) }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 vi.mock('../context/TutorialContext', () => ({ useTutorial: () => ({ start: vi.fn(), active: false, currentStep: null }) }));
 vi.mock('../components/Layout/Sidebar', () => ({ default: () => null }));
 vi.mock('@fullcalendar/react', () => ({ default: () => null }));

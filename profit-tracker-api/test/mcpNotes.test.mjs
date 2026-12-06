@@ -376,6 +376,19 @@ describe('REST /api/transaction-notes', () => {
   it('requires a signed-in user', async () => {
     const res = await rest('GET', `?entity_type=purchase&entity_id=${ids.inventory}`, undefined, { 'x-qa-unauthenticated': 'true' });
     expect(res.status).toBe(401);
+    expect((await rest('GET', '/counts', undefined, { 'x-qa-unauthenticated': 'true' })).status).toBe(401);
+  });
+
+  it('counts live notes per sale and purchase, only for this user', async () => {
+    seedExtra();
+    seedNote({ body: 'a' });
+    seedNote({ body: 'b' });
+    seedNote({ body: 'gone', deleted_at: new Date() });
+    seedNote({ entity_type: 'sale', entity_id: ids.sale, body: 'sale note' });
+    seedNote({ user_id: ids.other, entity_id: OTHER_INV, body: 'not mine' });
+    const { status, body } = await rest('GET', '/counts');
+    expect(status).toBe(200);
+    expect(body).toEqual({ purchase: { [ids.inventory]: 2 }, sale: { [ids.sale]: 1 } });
   });
 
   it('rolls back the note when the change log write fails', async () => {
