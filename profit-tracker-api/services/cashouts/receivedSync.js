@@ -123,6 +123,8 @@ async function loadCandidateUnits(userId, trackingKeys, client = prisma) {
 
   for (const unit of buildUnits([...sales.values()])) {
     const unitKeys = new Set(unit.saleIds.flatMap((id) => saleKeys(sales.get(id))));
+    // Every tracking number of the unit, so a caller can find the rest of its boxes.
+    unit.trackingKeys = [...unitKeys];
     for (const k of unitKeys) if (out.has(k)) out.get(k).push(unit);
   }
   return out;
@@ -165,6 +167,55 @@ function groupByTracking(rows, unitsByKey = new Map()) {
 
 const validQty = (qty) => Number.isInteger(qty) && qty > 0;
 
+// Scores one box (a groupByTracking group of non-void rows) against its
+// candidate units. Pure: the move after each read and the To-Do list both use
+// it, so they always agree. Returns each row's outcome by row id (state, score,
+// problem, sale, and the checks when the matcher ran) plus the matcher result.
+function scoreBox(group, unitsByKey) {
+  const units = [...new Map(group.keys.flatMap((k) => unitsByKey.get(k) || []).map((u) => [u.key, u])).values()];
+  const outcomes = new Map();
+  const counted = group.rows.filter((r) => validQty(r.qty));
+  for (const row of group.rows.filter((r) => !validQty(r.qty))) {
+    outcomes.set(row.id, { match_state: 'mismatch', score: null, problem: 'The scan has no quantity.', sale_id: null, checks: null });
+  }
+  if (!group.keys.length) {
+    for (const row of counted) outcomes.set(row.id, { match_state: 'unmatched', score: 0, problem: 'The scan has no tracking number.', sale_id: null, checks: null });
+    return { units, outcomes, counted, result: null };
+  }
+  const result = matchRows(counted, units);
+  const byLine = new Map(counted.map((r) => [r.line_id, r]));
+  for (const r of result.rows) {
+    outcomes.set(byLine.get(r.line_id).id, { match_state: r.state, score: r.score, problem: r.problem, sale_id: r.saleId, checks: r.checks });
+  }
+  return { units, outcomes, counted, result };
+}
+
+const rowKeys = (row) => (row.tracking_numbers || []).map(trackingKey).filter(Boolean);
+
+// The boxes holding these rows, for a read-only re-score (To-Dos): every other
+// non-void row of the same connections that shares a tracking number with them,
+// directly or through a candidate sale's other boxes, plus the candidate units.
+// Same rows and units the move saw, so the re-score agrees with it.
+async function loadReceivedBoxes(userId, seeds, client = prisma) {
+  const live = (seeds || []).filter((r) => !r.void);
+  const connIds = [...new Set(live.map((r) => r.connection_id))];
+  const rows = new Map(live.map((r) => [r.id, r]));
+  let keys = new Set(live.flatMap(rowKeys));
+  let unitsByKey = new Map();
+  for (let hop = 0; hop < 3 && keys.size; hop += 1) {
+    const mates = await client.cashoutReceivedItem.findMany({
+      where: { user_id: userId, connection_id: { in: connIds }, void: false, tracking_numbers: { hasSome: [...keys] } },
+    });
+    for (const r of mates) if (rowKeys(r).some((k) => keys.has(k))) rows.set(r.id, r);
+    const rowKeySet = new Set([...rows.values()].flatMap(rowKeys));
+    unitsByKey = await loadCandidateUnits(userId, [...rowKeySet], client);
+    const next = new Set([...rowKeySet, ...[...unitsByKey.values()].flat().flatMap((u) => u.trackingKeys || [])]);
+    if ([...next].every((k) => keys.has(k))) break;
+    keys = next;
+  }
+  return { rows: [...rows.values()], unitsByKey };
+}
+
 // Matches the connection's saved rows and moves the sales that are certainly
 // all in. Returns how many sales moved and how many rows matched / need a look.
 async function applyReceivedMatches(userId, connectionId) {
@@ -183,20 +234,10 @@ async function applyReceivedMatches(userId, connectionId) {
   const groups = groupByTracking(live, unitsByKey);
   const toMove = [];
   for (const group of groups) {
-    const units = [...new Map(group.keys.flatMap((k) => unitsByKey.get(k) || []).map((u) => [u.key, u])).values()];
-    const counted = group.rows.filter((r) => validQty(r.qty));
-    for (const row of group.rows.filter((r) => !validQty(r.qty))) {
-      outcome.set(row.id, { match_state: 'mismatch', score: null, problem: 'The scan has no quantity.', sale_id: null });
-    }
-    if (!group.keys.length) {
-      for (const row of counted) outcome.set(row.id, { match_state: 'unmatched', score: 0, problem: 'The scan has no tracking number.', sale_id: null });
-      continue;
-    }
-    const result = matchRows(counted, units);
+    const { units, outcomes, counted, result } = scoreBox(group, unitsByKey);
+    for (const [id, { checks: _checks, ...saved }] of outcomes) outcome.set(id, saved);
+    if (!result) continue;
     const byLine = new Map(counted.map((r) => [r.line_id, r]));
-    for (const r of result.rows) {
-      outcome.set(byLine.get(r.line_id).id, { match_state: r.state, score: r.score, problem: r.problem, sale_id: r.saleId });
-    }
 
     // Every row in the box must be settled, not only the unit's own: a row that
     // fits no sale might still belong to it.
@@ -248,4 +289,4 @@ async function applyReceivedMatches(userId, connectionId) {
   return { moved, matched: states.filter((s) => s === 'matched').length, flagged: states.filter((s) => s !== 'matched').length };
 }
 
-module.exports = { saveReceivedRows, loadCandidateUnits, applyReceivedMatches };
+module.exports = { saveReceivedRows, loadCandidateUnits, applyReceivedMatches, groupByTracking, scoreBox, loadReceivedBoxes };

@@ -270,6 +270,122 @@ function connectionItems(connections) {
     }));
 }
 
+// Received items from LA / Points4Days that need a look: one item per receipt
+// (rows with no receipt go by tracking number), re-scored live with the same
+// matcher the move uses, so fixing the sale clears it before the next read.
+// A wrong scanned price gets its own item; anything else asks for a check,
+// including a row the cash-out voided after its sale already moved. Item
+// names are shown, never compared.
+const receivedName = (entry, sales) => shortItemName(sales.get(entry.saleId)?.inventory?.product_name || entry.row.item || 'an item');
+
+function receivedItems(received) {
+  if (!received || (!received.rows.length && !received.voided.length)) return [];
+  const { groupByTracking, scoreBox } = require('./cashouts/receivedSync');
+  const { trackingKey } = require('./cashouts/receivedMatch');
+  const { rows, voided, seedIds, unitsByKey, sales, names } = received;
+
+  const flagged = [];
+  const byConn = new Map();
+  for (const row of rows) {
+    if (!byConn.has(row.connection_id)) byConn.set(row.connection_id, []);
+    byConn.get(row.connection_id).push(row);
+  }
+  for (const connRows of byConn.values()) {
+    for (const group of groupByTracking(connRows, unitsByKey)) {
+      const { units, outcomes } = scoreBox(group, unitsByKey);
+      for (const row of group.rows) {
+        const o = outcomes.get(row.id);
+        if (!seedIds.has(row.id) || o.match_state === 'matched') continue;
+        flagged.push({ row, units, saleId: o.sale_id, score: o.score, problem: o.problem, checks: o.checks });
+      }
+    }
+  }
+  for (const row of voided) flagged.push({ row, units: [], saleId: row.sale_id, score: row.score, problem: row.problem, checks: null, voided: true });
+
+  const byKey = new Map();
+  for (const entry of flagged) {
+    const ref = entry.row.receipt_id || (entry.row.tracking_numbers || []).map(trackingKey).find(Boolean) || entry.row.line_id;
+    const key = `received:${entry.row.connection_id}:${ref}`;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(entry);
+  }
+
+  const items = [];
+  for (const [key, entries] of byKey) {
+    const where = names.get(entries[0].row.connection_id) || 'The cash-out';
+    const linked = entries.find((e) => e.saleId && sales.has(e.saleId));
+    const link = linked ? saleLink(sales.get(linked.saleId)) : { kind: 'page', to: '/add-sale' };
+    const wrongPrice = entries.find((e) => e.checks && e.checks.tracking && !e.checks.price);
+    if (wrongPrice) {
+      const own = wrongPrice.units.find((u) => u.saleIds.includes(wrongPrice.saleId));
+      const prices = [...new Set((own ? [own] : wrongPrice.units).flatMap((u) => u.lines.map((l) => l.price)).filter((p) => p != null))]
+        .sort((a, b) => a - b).map(usd);
+      const scanned = wrongPrice.row.unit_price == null ? 'with no price' : `at ${usd(wrongPrice.row.unit_price)}`;
+      const priceLink = wrongPrice.saleId && sales.has(wrongPrice.saleId) ? saleLink(sales.get(wrongPrice.saleId)) : link;
+      items.push(item({
+        key, type: 'cashout_wrong_price', group: 'cashout', urgency: 'soon',
+        title: 'Wrong price scanned',
+        detail: `${where} scanned the ${receivedName(wrongPrice, sales)} ${scanned}, your sale says ${prices.join(' or ')}. Check with them.`,
+        link: priceLink,
+      }));
+      continue;
+    }
+    const live = entries.filter((e) => !e.voided);
+    const label = `${receivedName(entries[0], sales)}${entries.length > 1 ? ` + ${entries.length - 1} more` : ''}`;
+    let detail;
+    if (live.length) {
+      const worst = live.reduce((a, b) => ((b.score ?? 0) < (a.score ?? 0) ? b : a));
+      detail = `${where} received ${label} · ${worst.score ?? 0} of 5 checks · ${worst.problem || 'Check the scan.'}`;
+    } else {
+      detail = `${where} received ${label} · ${entries[0].problem || 'Voided.'} Your sale already moved to Waiting for Payment.`;
+    }
+    items.push(item({
+      key, type: 'cashout_received_check', group: 'cashout', urgency: 'soon',
+      title: 'Check a received item',
+      detail,
+      link,
+    }));
+  }
+  return items;
+}
+
+// Received rows that may need a To-Do (not baseline, not matched when last
+// read, or voided after their sale moved), the rest of their boxes and their
+// candidate sales, for receivedItems().
+async function loadReceived(prisma, userId) {
+  if (!prisma.cashoutReceivedItem) return null;
+  const seeds = await prisma.cashoutReceivedItem.findMany({
+    where: { user_id: userId, baseline: false, OR: [{ void: false, match_state: { not: 'matched' } }, { void: true, sale_id: { not: null } }] },
+  });
+  if (!seeds.length) return null;
+  // A voided row asks only when this check moved its sale (and the user hasn't undone it).
+  const voidSaleIds = [...new Set(seeds.filter((r) => r.void).map((r) => r.sale_id))];
+  const moved = voidSaleIds.length
+    ? new Set((await prisma.activityLog.findMany({
+      where: { user_id: userId, source: 'cashout', record_type: 'sale', record_id: { in: voidSaleIds }, undone_at: null },
+      select: { record_id: true },
+    })).map((e) => e.record_id))
+    : new Set();
+  const voided = seeds.filter((r) => r.void && moved.has(r.sale_id));
+  const live = seeds.filter((r) => !r.void);
+  if (!live.length && !voided.length) return null;
+
+  const { loadReceivedBoxes } = require('./cashouts/receivedSync');
+  const { rows, unitsByKey } = live.length ? await loadReceivedBoxes(userId, live, prisma) : { rows: [], unitsByKey: new Map() };
+  const saleIds = [...new Set([
+    ...[...unitsByKey.values()].flat().flatMap((u) => u.saleIds),
+    ...voided.map((r) => r.sale_id),
+  ])];
+  const [saleRows, names] = await Promise.all([
+    saleIds.length ? prisma.sales.findMany({
+      where: { id: { in: saleIds }, inventory: { user_id: userId } },
+      select: { id: true, inventory_id: true, inventory: { select: { product_name: true } } },
+    }) : [],
+    cashoutNamesFor(prisma, userId, [...live, ...voided].map((r) => r.connection_id)),
+  ]);
+  return { rows, voided, seedIds: new Set(live.map((r) => r.id)), unitsByKey, sales: new Map(saleRows.map((s) => [s.id, s])), names };
+}
+
 // Email: orders waiting for a yes/no on their match, and mailboxes whose
 // password stopped working. The review item's key follows the newest order,
 // so a dismissed reminder comes back when new orders arrive.
@@ -923,6 +1039,7 @@ function buildTodos(data, today) {
   const items = notePayoutsOnCardBills([
     ...cashoutCommitmentItems(data.commitments || [], today),
     ...connectionItems(data.connections || []),
+    ...receivedItems(data.received),
     ...saleItems(data.sales || [], today),
     ...purchaseItems(data.inventories || [], today, data.skipTracking),
     ...cardSetupItem(data.cards || [], data.inventories || [], today),
@@ -1201,8 +1318,9 @@ async function loadTodoData(prisma, userId, today) {
 
   // Records the old status dropdown marked without doing the real work.
   const statusReview = await listReviewItems(prisma, userId);
+  const received = await loadReceived(prisma, userId);
 
-  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview,
+  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview, received,
     emailReview: { count: emailReviewCount || 0, newestId: emailReviewOrders?.[0]?.id || null, orders: await reviewOrders(prisma, userId, emailReviewOrders || []) }, emailAccounts: emailAccounts || [],
     emailExtra: { attention, taxForms: emailTaxForms || [], toAdd, toTrack: emailToTrack || [], toAddExpense: emailToAddExpense } };
 }
