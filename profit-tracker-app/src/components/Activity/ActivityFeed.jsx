@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bot, Mail, Undo2, History, Info, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Bot, Mail, PackageCheck, Undo2, History, Info, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useActivity } from '../../hooks/useApi';
 import { describeActivity } from '../../utils/activityText';
 import { statusVisual } from '../../data/statusWorkflow';
@@ -86,6 +86,9 @@ function ActivityRow({ entry, busy, onUndo }) {
           )}
           {entry.source === 'assistant' && (
             <span className="inline-flex items-center gap-1"><span aria-hidden="true">·</span><Bot className="w-3 h-3" /> AI assistant</span>
+          )}
+          {entry.source === 'cashout' && (
+            <span className="inline-flex items-center gap-1"><span aria-hidden="true">·</span><PackageCheck className="w-3 h-3" /> Cash-out check</span>
           )}
           {entry.source === 'email' && (
             <span className="inline-flex items-center gap-1"><span aria-hidden="true">·</span><Mail className="w-3 h-3" /> From email</span>

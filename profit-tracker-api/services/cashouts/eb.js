@@ -149,7 +149,28 @@ function normalizeDeal(deal) {
 /**
  * ElectronicsBuyer (EB) Cashout Adapter
  */
+// How full the deal is and whether it still takes units, in the shape every
+// cashout adapter returns. EB gives a remaining percentage per item: the
+// fullest item decides. No count of units, so committed/total stay unknown.
+function withAvailability(deal) {
+  const remaining = deal.items.map((item) => item.remainingPercentage).filter((n) => typeof n === 'number' && Number.isFinite(n));
+  const limits = deal.items.map((item) => item.vendorLimit).filter((n) => typeof n === 'number' && Number.isFinite(n));
+  const pct = remaining.length ? Math.round((100 - Math.min(...remaining)) * 10) / 10 : null;
+  // Full only when every item is: on a pick-a-colour deal one sold-out colour
+  // leaves the others open (the commit check refuses the full item itself).
+  const full = remaining.length > 0 && remaining.every((n) => n <= 0);
+  const ended = deal.expiresAt && new Date(deal.expiresAt).getTime() <= Date.now();
+  return {
+    ...deal,
+    available: deal.status === 'active' && !ended && !full,
+    capacity: { pct, committed: null, total: null, full, locked: false, userLimit: limits.length ? Math.min(...limits) : null },
+  };
+}
+
 const ebAdapter = {
+  // Deals are checked every 30 minutes (page loads and the background sync
+  // reuse the last check until then). Sync now keeps the usual 60 s wait.
+  syncIntervalMs: 30 * 60 * 1000,
   id: 'eb',
   name: 'ElectronicsBuyer',
   baseUrl: BASE_URL,
@@ -248,7 +269,7 @@ const ebAdapter = {
       const body = await response.json();
       const rawDeals = Array.isArray(body?.data) ? body.data : [];
 
-      return rawDeals.map(normalizeDeal);
+      return rawDeals.map((deal) => withAvailability(normalizeDeal(deal)));
     } catch (err) {
       if (err.name === 'AbortError') {
         throw new Error('Request to ElectronicsBuyer timed out.');

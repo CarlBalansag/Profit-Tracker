@@ -75,7 +75,8 @@ function vendorLimit(deal) {
   return limits.length ? Math.max(...limits) : null;
 }
 
-const isLive = (deal) => deal && deal.id !== undefined && deal.id !== null && (deal.status || 'active') === 'active' && Number(deal.payout) > 0;
+// A deal that is full or locked (available: false) never alerts.
+const isLive = (deal) => deal && deal.id !== undefined && deal.id !== null && (deal.status || 'active') === 'active' && deal.available !== false && Number(deal.payout) > 0;
 
 function dealFields(deal, now) {
   const retail = num(deal.retail);
@@ -447,6 +448,7 @@ async function firstSeenDates(provider, ids) {
 }
 
 module.exports = {
+  isLive,
   recordDealsSeen,
   firstSeenDates,
   dispatchDealAlerts,

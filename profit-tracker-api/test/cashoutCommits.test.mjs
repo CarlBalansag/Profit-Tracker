@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 require('../services/cashouts/appCommits').PAUSED_PROVIDERS.delete('eb');
 const harness = require('../../qa/harness.cjs');
 const { encryptKey } = require('../services/cashouts/crypto');
-const { dealsCache } = require('../services/cashouts/service');
+const { dealsCache, syncBlockedUntil } = require('../services/cashouts/service');
 const ebAdapter = require('../services/cashouts/eb');
 const commits = require('../services/cashouts/commits');
 const { logPurchase } = require('../services/cashouts/logPurchase');
@@ -411,5 +411,76 @@ describe('deal end dates for the To-Do list', () => {
     const changed = await syncDealEnds(harness.ids.user, conn.id, [{ id: '2000', expiresAt: ENDS }, { id: '9999', expiresAt: null }]);
     expect(changed).toBe(1);
     expect(harness.db.cashoutCommitment.map((c) => c.deal_expires_at?.toISOString() ?? null)).toEqual([ENDS, null, null, ENDS]);
+  });
+});
+
+describe('full or locked deals', () => {
+  beforeEach(() => {
+    harness.reset();
+    vi.restoreAllMocks();
+    dealsCache.clear();
+    process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+  });
+
+  const listed = (extra) => vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([{ id: '2000', name: 'PS5 Pro', payout: 480, status: 'active', expiresAt: null, items: [{ id: '101', name: 'PS5 Pro' }], ...extra }]);
+
+  it('refuses to commit to a full deal and sends nothing', async () => {
+    const conn = seed();
+    listed({ available: false, capacity: { full: true } });
+    const commitSpy = vi.spyOn(ebAdapter, 'createCommit');
+    await expect(commits.createCommitment(harness.ids.user, conn.id, { dealId: '2000', itemId: '101', quantity: 1 }))
+      .rejects.toMatchObject({ status: 409, message: 'This deal is full. Nothing was sent.' });
+    expect(commitSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses to commit when commitments are locked', async () => {
+    const conn = seed();
+    listed({ available: false, capacity: { locked: true } });
+    await expect(commits.createCommitment(harness.ids.user, conn.id, { dealId: '2000', itemId: '101', quantity: 1 }))
+      .rejects.toMatchObject({ status: 409, message: 'Commitments are locked for this deal. Nothing was sent.' });
+  });
+});
+
+describe('review fixes: commit checks', () => {
+  beforeEach(() => {
+    harness.reset();
+    vi.restoreAllMocks();
+    dealsCache.clear();
+    syncBlockedUntil.clear();
+    process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+  });
+
+  it('refuses a commit when EB cannot be checked right now, instead of trusting an old list', async () => {
+    const conn = seed();
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([{ id: '2000', name: 'PS5 Pro', payout: 480, status: 'active', expiresAt: null, items: [{ id: '101', name: 'PS5 Pro' }] }]);
+    await commits.requireLiveItem(harness.ids.user, conn.id, '2000', '101');
+    dealsCache.get(conn.id).fetchedAt = Date.now() - 5 * 60 * 1000;
+    vi.spyOn(ebAdapter, 'fetchDeals').mockRejectedValue(new Error('ElectronicsBuyer returned HTTP 503.'));
+    const commitSpy = vi.spyOn(ebAdapter, 'createCommit');
+    await expect(commits.createCommitment(harness.ids.user, conn.id, { dealId: '2000', itemId: '101', quantity: 1 }))
+      .rejects.toMatchObject({ status: 503 });
+    expect(commitSpy).not.toHaveBeenCalled();
+  });
+
+  it('commits to an item still open on a pick-a-colour deal where another item is full, but not to the full one', async () => {
+    const conn = seed();
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([{
+      id: '2000', name: 'Case', payout: 30, status: 'active', expiresAt: null, available: true,
+      items: [{ id: '101', name: 'Blue', remainingPercentage: 0 }, { id: '102', name: 'Black', remainingPercentage: 80 }],
+    }]);
+    await expect(commits.requireLiveItem(harness.ids.user, conn.id, '2000', '102')).resolves.toBeTruthy();
+    await expect(commits.requireLiveItem(harness.ids.user, conn.id, '2000', '101'))
+      .rejects.toMatchObject({ status: 409, message: 'This item is full. Nothing was sent.' });
+  });
+
+  it('refuses to log and commit at a payout EB no longer pays, and sends nothing', async () => {
+    const conn = seed();
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([{ id: '2000', name: 'PS5 Pro', payout: 470, status: 'active', expiresAt: null, items: [{ id: '101', name: 'PS5 Pro' }] }]);
+    const commitSpy = vi.spyOn(ebAdapter, 'createCommit');
+    const salesBefore = harness.db.sales.length;
+    await expect(logPurchase(harness.ids.user, { ...basePurchaseFields(), connectionId: conn.id, unitPayout: 480, trackingCodes: ['1Z999AA10123456784'] }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringContaining('$470.00') });
+    expect(commitSpy).not.toHaveBeenCalled();
+    expect(harness.db.sales).toHaveLength(salesBefore);
   });
 });

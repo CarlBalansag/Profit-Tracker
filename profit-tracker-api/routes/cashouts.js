@@ -72,6 +72,47 @@ router.get('/connections', isAuthenticated, async (req, res, next) => {
   }
 });
 
+// GET /api/cashouts/received -- what the LA and Points4Days "Received items"
+// checks have seen: when each connection was last checked (and any error), and
+// per linked sale how many units the site says it received. Read only, only the
+// signed-in user's rows, never any key.
+router.get('/received', isAuthenticated, async (req, res, next) => {
+  try {
+    const { getAdapter } = require('../services/cashouts/registry');
+    const providerName = (provider) => getAdapter(provider)?.name || provider;
+    const conns = await prisma.cashoutConnection.findMany({
+      where: { user_id: req.user.id, provider: { in: ['la', 'p4d'] } },
+      orderBy: { created_at: 'asc' },
+    });
+    const rows = await prisma.cashoutReceivedItem.findMany({
+      where: { user_id: req.user.id, void: false, sale_id: { not: null } },
+    });
+    const saleIds = [...new Set(rows.map((row) => row.sale_id))];
+    const sales = saleIds.length
+      ? await prisma.sales.findMany({ where: { id: { in: saleIds } }, select: { id: true, quantity: true } })
+      : [];
+    const quantityOf = new Map(sales.map((sale) => [sale.id, sale.quantity]));
+    const bySale = {};
+    for (const row of rows) {
+      if (!quantityOf.has(row.sale_id)) continue;
+      const entry = bySale[row.sale_id] || (bySale[row.sale_id] = {
+        provider_name: providerName(row.provider), received_on: null, received_qty: 0, quantity: quantityOf.get(row.sale_id),
+      });
+      entry.received_qty += Number(row.qty) || 0;
+      if (row.created_on && (!entry.received_on || row.created_on > entry.received_on)) entry.received_on = row.created_on;
+    }
+    res.json({
+      connections: conns.map((conn) => ({
+        id: conn.id, name: providerName(conn.provider), provider: conn.provider,
+        checked_at: conn.received_checked_at, error: conn.received_last_error,
+      })),
+      sales: bySale,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST /api/cashouts/connections — add connection (validates key with provider first)
 router.post('/connections', isAuthenticated, validateBody(createCashoutConnection), async (req, res, next) => {
   try {

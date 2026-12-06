@@ -719,6 +719,14 @@ export const cashoutProvidersQuery = () => ({
 });
 export const useCashoutProviders = () => useQuery(cashoutProvidersQuery());
 
+// What the LA and Points4Days "Received items" checks have seen: per-connection
+// last check + error, and per linked sale the units received (Statuses page).
+export const useCashoutReceived = () => useQuery({
+  queryKey: ['cashout', 'received'],
+  queryFn: () => fetcher('/api/cashouts/received'),
+  staleTime: 1000 * 60,
+});
+
 export const cashoutConnectionsQuery = () => ({
   queryKey: ['cashout', 'connections'],
   queryFn: () => fetcher('/api/cashouts/connections'),

@@ -672,8 +672,9 @@ const toJson = (entry, now) => entry && ({
 // omitted for all.
 const SETUP_TYPES = [...Object.keys(SETUP_MODEL), ...SETUP_EVENT_TYPES];
 // source: only entries made by one actor ('email' = the email sync's automatic
-// changes, shown on the Automation page; 'assistant'; 'web').
-const SOURCES = ['web', 'assistant', 'email'];
+// changes, shown on the Automation page; 'cashout' = sales moved by a
+// cash-out's received items; 'assistant'; 'web').
+const SOURCES = ['web', 'assistant', 'email', 'cashout'];
 // review (Automation page): 'open' = not confirmed, rejected or undone yet;
 // 'done' = any of those.
 const REVIEW_FILTER = {

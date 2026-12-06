@@ -29,7 +29,8 @@ const {
   cleanTrackingCode, cleanInsuredValue, cleanQuantity,
   activeGroupFor, withItemLock, setProviderQuantity, refusedNote, isRefusal,
 } = require('./commits');
-const { fetchConnectionDeals } = require('./service');
+const { fetchConnectionDeals, COMMIT_CHECK_MAX_AGE_MS } = require('./service');
+const { dealClosedReason } = require('./dealEnds');
 const { itemPrices } = require('./dealPresenter');
 const { appCommitsPaused } = require('./appCommits');
 
@@ -48,16 +49,20 @@ async function loadPending(userId, commitmentId) {
 // The deal and item as the provider lists them now, or why they can't be used.
 async function currentOffer(userId, record) {
   let deals;
+  let isStale;
+  let warning;
   try {
-    ({ deals } = await fetchConnectionDeals(userId, record.connection_id));
+    ({ deals, isStale, warning } = await fetchConnectionDeals(userId, record.connection_id, { maxAgeMs: COMMIT_CHECK_MAX_AGE_MS }));
   } catch (err) {
     return { available: false, reason: `Couldn't load today's deals: ${err.message}` };
   }
+  if (isStale) return { available: false, reason: `Couldn't load today's deals${warning ? `: ${warning}` : '.'}` };
   const deal = (deals || []).find((d) => String(d.id) === record.external_deal_id);
   const item = deal?.items?.find((i) => String(i.id) === record.external_item_id);
   if (!deal || !item) return { available: false, reason: 'This deal is no longer listed.' };
-  const expired = deal.expiresAt && new Date(deal.expiresAt).getTime() <= Date.now();
-  if (deal.status !== 'active' || expired) return { available: false, reason: 'This deal has closed.', deal, item };
+  const closed = dealClosedReason(deal);
+  if (closed) return { available: false, reason: closed, deal, item };
+  if (item.remainingPercentage === 0) return { available: false, reason: 'This item is full.', deal, item };
   // The item's own payout: EB can pay each of a deal's items differently.
   return { available: true, deal, item, payout: itemPrices(deal, item).payout || null };
 }

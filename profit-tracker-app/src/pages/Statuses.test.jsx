@@ -6,6 +6,7 @@ import Statuses from './Statuses';
 const mocks = vi.hoisted(() => ({
   inventory: { data: [], isLoading: false },
   sales: { data: [], isLoading: false },
+  received: { data: undefined },
   apiFetch: vi.fn(),
   invalidate: vi.fn(),
 }));
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../hooks/useApi', () => ({
   useInventory: () => mocks.inventory,
   useSales: () => mocks.sales,
+  useCashoutReceived: () => mocks.received,
   // Store v1 and Amazon have two accounts each; Best Buy has one.
   usePlatforms: () => ({ data: [{ id: 'v1', name: 'Store', accounts: [{ id: 'acc1' }, { id: 'acc2' }] }, { id: 'amz', name: 'Amazon', accounts: [{ id: 'a1' }, { id: 'a2' }] }, { id: 'bb', name: 'Best Buy', accounts: [{ id: 'b1' }] }] }),
   apiFetch: mocks.apiFetch,
@@ -61,6 +63,7 @@ const tile = (title, name) => strip(title).getByRole('button', { name: new RegEx
 
 beforeEach(() => {
   setData({});
+  mocks.received = { data: undefined };
   mocks.apiFetch.mockResolvedValue(new Response(JSON.stringify({ id: 'x', allowed_actions: [] })));
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -1663,5 +1666,44 @@ describe('Statuses board', () => {
       expect(editButton('Incoming', 'inventory-inv1')).toBeTruthy();
       expect(editButton('Incoming', 'inventory-inv2')).toBeTruthy();
     });
+  });
+});
+
+// ─── What LA and Points4Days received ────────────────────────────────────────
+describe('Statuses cash-out received checks', () => {
+  const isoLocal = (y, m, d, h, min) => new Date(y, m, d, h, min).toISOString();
+
+  it('shows when each cash-out was last checked and any error', () => {
+    setData({ inventory: [purchase()] });
+    mocks.received = { data: {
+      connections: [
+        { id: 'c1', name: 'Points4Days', provider: 'p4d', checked_at: isoLocal(2026, 11, 2, 14, 5), error: null },
+        { id: 'c2', name: 'LA', provider: 'la', checked_at: null, error: 'Sign-in failed' },
+      ],
+      sales: {},
+    } };
+    renderPage();
+    expect(screen.getByText('Points4Days received items: checked 2:05 PM')).toBeTruthy();
+    expect(screen.getByText('LA received items: not checked yet')).toBeTruthy();
+    expect(screen.getByText('Sign-in failed')).toBeTruthy();
+  });
+
+  it('shows "Received by Points4Days · Dec 2 · 2 of 2" on a linked sale card', () => {
+    setData({ sales: [saleRecord({ workflow_status: 'DELIVERED_TO_PROVIDER' })] });
+    mocks.received = { data: {
+      connections: [{ id: 'c1', name: 'Points4Days', provider: 'p4d', checked_at: null, error: null }],
+      sales: { sale1: { provider_name: 'Points4Days', received_on: isoLocal(2026, 11, 2, 12, 0), received_qty: 2, quantity: 2 } },
+    } };
+    renderPage();
+    const line = document.querySelector('[data-record="sale-sale1"] [data-received-line]');
+    expect(line.textContent).toBe('Received by Points4Days · Dec 2 · 2 of 2');
+  });
+
+  it('shows nothing when no cash-out is connected', () => {
+    setData({ sales: [saleRecord()] });
+    mocks.received = { data: { connections: [], sales: {} } };
+    renderPage();
+    expect(screen.queryByText(/received items/i)).toBeNull();
+    expect(document.querySelector('[data-received-line]')).toBeNull();
   });
 });

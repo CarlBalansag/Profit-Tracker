@@ -4,7 +4,7 @@
 // tracking, so this adapter has none of eb.js's commit/tracking methods and
 // commits.js refuses those calls for it.
 const crypto = require('node:crypto');
-const { ParsefileClient } = require('./parsefile');
+const { ParsefileClient, dealAvailability } = require('./parsefile');
 
 const BASE_URL = 'https://www.points4days.com';
 const NAME = 'Points4Days';
@@ -70,7 +70,6 @@ function toDeal(deal) {
     profitMargin: deal.retail ? Math.round((deal.payout - deal.retail) * 100) / 100 : 0,
     productLinks: [],
     categoryId: null,
-    expiresAt: null,
     startsAt: null,
     featured: false,
     notes: notes.join('\n') || null,
@@ -78,6 +77,7 @@ function toDeal(deal) {
     onSaleNow: null,
     createdAt: null,
     avgRemainingPercentage: null,
+    ...dealAvailability(deal),
     commitRequired: deal.commitRequired,
     // The site itself when the deal row carries no usable link of its own.
     dealUrl: deal.url || BASE_URL,
@@ -135,9 +135,9 @@ const p4dAdapter = {
   name: NAME,
   baseUrl: BASE_URL,
   credentialType: 'login',
-  // We sign in to check deals, so they're checked once a day (the cashout
-  // asked us to slow down). Sync now still works, at most once an hour.
-  syncIntervalMs: 24 * 60 * 60 * 1000,
+  // We sign in to check deals. Points4Days OK'd reading every 3 hours; Sync now
+  // still works, at most once an hour (manual cooldown stays 1 h).
+  syncIntervalMs: 3 * 60 * 60 * 1000,
   manualSyncCooldownMs: 60 * 60 * 1000,
 
   // Builds the stored "key" from the connect form's fields.
@@ -173,7 +173,8 @@ const p4dAdapter = {
 
   async fetchDeals(rawKey) {
     const deals = await withSession(rawKey, (client) => client.readDeals());
-    return deals.filter((deal) => deal.available && !deal.disabled).map(toDeal);
+    // Full and locked deals stay, as not available, so the page can show them greyed.
+    return deals.filter((deal) => deal.open && !deal.disabled).map(toDeal);
   },
 
   _sessions: sessions,

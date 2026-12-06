@@ -169,9 +169,9 @@ describe('Cashout Page', () => {
 
     expect(screen.getByText('Cashout Deals')).toBeInTheDocument();
     expect(screen.getByText('Airpod 5 ANC')).toBeInTheDocument();
-    expect(screen.getAllByText('$119.00')).toHaveLength(2); // payout and retail
+    expect(screen.getAllByText('$119.00')).toHaveLength(3); // the group row's payout, payout and retail
     expect(screen.getByText('Unmatched Unknown Widget')).toBeInTheDocument();
-    expect(screen.getByText('$35.00')).toBeInTheDocument();
+    expect(screen.getAllByText('$35.00').length).toBeGreaterThan(0);
 
     for (const removed of [/Your Cost/i, /Cashback/i, /Estimated Profit/i, /Avg Profit/i, /In Stock/i, /No cost data/i, /Match Item/i, /Change Match/i]) {
       expect(screen.queryByText(removed)).not.toBeInTheDocument();
@@ -335,7 +335,7 @@ describe('Cashout Page', () => {
     );
 
     expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(
-      ['Deal / Item', 'Cashout', 'Payout', 'Retail', 'Est. Profitbefore tax', 'Best Cardprofit with rewards', 'Expires', 'Buy At', 'Actions'],
+      ['Deal / Item', 'Cashout', 'Payout', 'Retail', 'Est. Profitbefore tax', 'Best Cardprofit with rewards', 'Buy At', 'Actions'],
     );
     expect(gainRowButton()).toBeEnabled();
     const gainRow = screen.getByText('Gain Deal').closest('tr');
@@ -916,7 +916,7 @@ describe('Cashout Page', () => {
     expect(storeLogoUrl('Some New Store')).toBeNull();
   });
 
-  it('shows the expiration and a store logo that links straight to the purchase page', () => {
+  it('shows the time left and a store link with its logo, straight to the purchase page', () => {
     const expiresAt = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
     currentDeals = {
       results: [{
@@ -944,7 +944,7 @@ describe('Cashout Page', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByText('5 days left')).toBeInTheDocument();
+    expect(screen.getByText('5d')).toBeInTheDocument();
     expect(screen.queryByText('Cap')).not.toBeInTheDocument();
 
     const amazon = screen.getByRole('link', { name: 'Buy at Amazon' });
@@ -2039,11 +2039,85 @@ describe('Cashout Page', () => {
       expect(row.getByText('$1,140.00')).toBeInTheDocument();
       expect(row.getAllByText('$1,222.00').length).toBe(2); // best payout, in the Cashout and Payout columns
       expect(row.getByText('+$322.01')).toBeInTheDocument(); // best payout against EB's retail
-      expect(row.getByText(/ends/)).toBeInTheDocument();
+      expect(row.getByText('10d')).toBeInTheDocument(); // EB's time left
       expect(row.getAllByRole('button', { name: 'Log Purchase' })).toHaveLength(1); // one per product
       expect(row.getByRole('link', { name: 'Open on Points4Days' })).toHaveAttribute('href', p4dDeal.dealUrl);
       expect(row.getAllByRole('link', { name: /Buy at Best Buy/ })).toHaveLength(1);
       expect(screen.getByText('Live Deals').parentElement).toHaveTextContent('2');
+    });
+
+    it('shows a card with a row per group, best open payout first, small store links and no History', () => {
+      window.matchMedia = (query) => ({ matches: query.includes('max-width'), addEventListener: vi.fn(), removeEventListener: vi.fn() });
+      currentProviders = [...mockProviders, p4dProvider];
+      currentDeals = {
+        results: [
+          { connection: mockConnections[0], deals: [{ ...ebDeal, dealUrl: 'https://electronicsbuyer.gg/app/deals' }] },
+          { connection: p4dConnection, deals: [{ ...p4dDeal, available: false, capacity: { pct: 100, committed: null, total: 3000, full: true, locked: false, userLimit: null } }] },
+        ],
+      };
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+
+      const card = within(screen.getByRole('article'));
+      const groupLinks = card.getAllByRole('link', { name: /^Open on / });
+      expect(groupLinks.map((link) => link.getAttribute('aria-label'))).toEqual(['Open on EB Primary', 'Open on Points4Days']);
+      expect(card.getAllByText('$1,140.00').length).toBeGreaterThan(0); // EB is open, so it prices the card
+      expect(card.getByRole('button', { name: 'Full' })).toBeInTheDocument();
+      expect(card.queryByRole('button', { name: /history/i })).not.toBeInTheDocument();
+      const pill = card.getByRole('link', { name: 'Buy at Best Buy' });
+      expect(pill).toHaveTextContent('Best Buy');
+      expect(pill.parentElement).toContainElement(card.getByRole('button', { name: 'Log Purchase' }));
+    });
+
+    it('starts Log Purchase on the best group still taking units, and marks a full one', () => {
+      currentProviders = [...mockProviders, p4dProvider];
+      currentDeals = {
+        results: [
+          { connection: mockConnections[0], deals: [ebDeal] },
+          { connection: p4dConnection, deals: [{ ...p4dDeal, available: false, capacity: { pct: 100, committed: null, total: null, full: true, locked: false, userLimit: null } }] },
+        ],
+      };
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('button', { name: 'Log Purchase' }));
+
+      const cashout = screen.getByLabelText('Cashout');
+      expect(cashout).toHaveDisplayValue('EB Primary -- $1,140.00');
+      expect(within(cashout).getByRole('option', { name: 'Points4Days -- $1,222.00 -- Not taking units' })).toBeInTheDocument();
+    });
+
+    it('hides a product no group is taking until Show expired is on, and counts it there', () => {
+      currentProviders = [...mockProviders, p4dProvider];
+      const full = { available: false, capacity: { pct: 100, committed: null, total: null, full: true, locked: false, userLimit: null } };
+      currentDeals = {
+        results: [
+          { connection: mockConnections[0], deals: [{ ...ebDeal, ...full }, { id: 'eb-2', name: 'Open Deal', payout: 50, items: [] }] },
+          { connection: p4dConnection, deals: [{ ...p4dDeal, ...full }] },
+        ],
+      };
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+
+      expect(screen.getAllByRole('row').slice(1)).toHaveLength(1);
+      expect(screen.queryByText('PS5 Pro')).not.toBeInTheDocument();
+      expect(screen.getByText('Live Deals').parentElement).toHaveTextContent('1');
+      fireEvent.click(screen.getByLabelText('Show expired (1)'));
+      const rows = screen.getAllByRole('row').slice(1);
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toHaveTextContent('PS5 Pro'); // closed sorts after open
+      expect(rows[1]).toHaveClass('opacity-60');
+    });
+
+    it('keeps a product with one open group and one full group, showing both', () => {
+      currentProviders = [...mockProviders, p4dProvider];
+      currentDeals = {
+        results: [
+          { connection: mockConnections[0], deals: [ebDeal] },
+          { connection: p4dConnection, deals: [{ ...p4dDeal, available: false, capacity: { pct: 100, committed: null, total: null, full: true, locked: false, userLimit: null } }] },
+        ],
+      };
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+      const row = within(screen.getAllByRole('row')[1]);
+      expect(row.getByText('EB Primary')).toBeInTheDocument();
+      expect(row.getByText('Points4Days')).toBeInTheDocument();
+      expect(screen.queryByLabelText(/Show expired/)).not.toBeInTheDocument();
     });
 
     it('has one Log Purchase that picks the cashout, with the Points4Days instructions only for Points4Days', async () => {

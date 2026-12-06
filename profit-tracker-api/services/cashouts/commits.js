@@ -9,11 +9,11 @@
 //   - never retries on its own (a retried commit could pledge twice).
 // Inputs are checked here, before anything is sent, so the web routes, MCP
 // tools and Log Purchase all get the same rules.
-const { dealEndOf } = require('./dealEnds');
+const { dealEndOf, dealClosedReason } = require('./dealEnds');
 const prisma = require('../../prisma');
 const { decryptKey } = require('./crypto');
 const { getAdapter } = require('./registry');
-const { getConnection, fetchConnectionDeals } = require('./service');
+const { getConnection, fetchConnectionDeals, COMMIT_CHECK_MAX_AGE_MS } = require('./service');
 
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const notFound = (label) => fail(404, `${label} not found or access denied`);
@@ -167,17 +167,22 @@ async function connectionAndAdapter(userId, connectionId, { write = true } = {})
 // isn't part of the deal, or a deal that has closed, before anything is sent.
 async function requireLiveItem(userId, connectionId, dealId, itemId) {
   let deals;
+  let isStale;
+  let warning;
   try {
-    ({ deals } = await fetchConnectionDeals(userId, connectionId));
+    ({ deals, isStale, warning } = await fetchConnectionDeals(userId, connectionId, { maxAgeMs: COMMIT_CHECK_MAX_AGE_MS }));
   } catch (err) {
     throw fail(503, `Couldn't check this deal with the cashout right now (${err.message}). Nothing was sent.`);
   }
+  // A refresh that failed hands back an older list: not good enough to commit on.
+  if (isStale) throw fail(503, `Couldn't check this deal with the cashout right now${warning ? ` (${warning.replace(/\.$/, '')})` : ''}. Nothing was sent.`);
   const deal = (deals || []).find((d) => String(d.id) === String(dealId));
   if (!deal) throw fail(409, 'This deal is no longer listed. Nothing was sent.');
   const item = (deal.items || []).find((i) => String(i.id) === String(itemId));
   if (!item) throw fail(400, "That item isn't part of this deal. Nothing was sent.");
-  const expired = deal.expiresAt && new Date(deal.expiresAt).getTime() <= Date.now();
-  if (deal.status !== 'active' || expired) throw fail(409, 'This deal has closed. Nothing was sent.');
+  const closed = dealClosedReason(deal);
+  if (closed) throw fail(409, `${closed} Nothing was sent.`);
+  if (item.remainingPercentage === 0) throw fail(409, 'This item is full. Nothing was sent.');
   return { deal, item };
 }
 

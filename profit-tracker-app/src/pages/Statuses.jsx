@@ -3,7 +3,7 @@ import { Truck, Package, Send, CheckCircle2, ChevronLeft, ChevronRight, ArrowUpD
 import { toast } from 'sonner';
 import { usePhoneList } from '../hooks/usePhoneList';
 import ShowMoreButton from '../components/UI/ShowMoreButton';
-import { useInventory, useSales, useInvalidate, apiFetch } from '../hooks/useApi';
+import { useInventory, useSales, useCashoutReceived, useInvalidate, apiFetch } from '../hooks/useApi';
 import useRecordActions from '../hooks/useRecordActions';
 import StatusPipeline from '../components/UI/StatusPipeline';
 import ContextualActions from '../components/UI/ContextualActions';
@@ -391,6 +391,40 @@ function TrackingNumberRow({ record, inPackage = false }) {
 // `quickStatus` adds the inline status dropdown. Only the three board columns set
 // it: a record under "Not in the workflow yet" has no status to change and no
 // workflow to scope a list from, so it keeps its dedicated Set Status form alone.
+// ─── What LA and Points4Days received ────────────────────────────────────────
+// Per linked sale ({ provider_name, received_on, received_qty, quantity }),
+// handed down so each card can say who received it without a prop per layer.
+const ReceivedContext = React.createContext({});
+const shortDay = (iso) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const shortTime = (iso) => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+function ReceivedLine({ record }) {
+  const received = React.useContext(ReceivedContext)[record.id];
+  if (record.__kind !== 'sale' || !received) return null;
+  const parts = [`Received by ${received.provider_name}`];
+  if (received.received_on) parts.push(shortDay(received.received_on));
+  parts.push(`${received.received_qty} of ${received.quantity}`);
+  return (
+    <p data-received-line className="mt-1 text-xs text-gray-500 line-clamp-2 break-words">{parts.join(' · ')}</p>
+  );
+}
+
+// One short line per LA / Points4Days connection: when its received items were
+// last checked, with any error under it. Nothing when none is connected.
+function ReceivedChecks({ connections }) {
+  if (!connections.length) return null;
+  return (
+    <div data-received-checks className="mt-2 space-y-1">
+      {connections.map((conn) => (
+        <div key={conn.id} className="text-xs text-gray-500 break-words">
+          <p>{`${conn.name} received items: ${conn.checked_at ? `checked ${shortTime(conn.checked_at)}` : 'not checked yet'}`}</p>
+          {conn.error && <p className="text-rose-400 line-clamp-3 break-words">{conn.error}</p>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function RecordCard({ record, quickStatus = false, inPackage = false }) {
   const storeAccount = storeAccountOf(record, useShownAccount());
   const statusKey = statusKeyOf(record);
@@ -466,6 +500,7 @@ function RecordCard({ record, quickStatus = false, inPackage = false }) {
       {/* Its own row under the tags, not squeezed in beside them: a tracking number
           is long enough to wrap, and the edit control needs to stay next to it. */}
       <TrackingNumberRow record={record} inPackage={inPackage} />
+      <ReceivedLine record={record} />
 
       <div className="mt-2.5 pt-2.5 border-t border-white/5 space-y-2">
         <ContextualActions record={record} kind={record.__kind} />
@@ -892,6 +927,10 @@ export default function Statuses() {
   const { data: inventory = [], isLoading: loadingInventory, isLoadingError: inventoryFailed, refetch: refetchInventory } = useInventory();
   const { data: sales = [], isLoading: loadingSales, isLoadingError: salesFailed, refetch: refetchSales } = useSales();
 
+  const { data: receivedData } = useCashoutReceived();
+  const receivedSales = receivedData?.sales || {};
+  const receivedConnections = receivedData?.connections || [];
+
   const loading = loadingInventory || loadingSales;
 
   const records = useMemo(() => [
@@ -935,6 +974,7 @@ export default function Statuses() {
         <p className="text-sm text-gray-400 mt-1">
           Everything waiting on you, from purchase to payout. Act on a card and it moves to the column its new status belongs to.
         </p>
+        <ReceivedChecks connections={receivedConnections} />
       </div>
 
       {loading ? (
@@ -945,7 +985,7 @@ export default function Statuses() {
           <p className="text-xs text-gray-600 mt-1">Add a purchase or record a sale and it will show up here.</p>
         </div>
       ) : (
-        <>
+        <ReceivedContext.Provider value={receivedSales}>
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3 lg:gap-5 items-start">
             {COLUMNS.map((column) => (
               <BoardColumn key={column.id} column={column} records={byColumn.get(column.id)} />
@@ -968,7 +1008,7 @@ export default function Statuses() {
               <CardList units={asUnits(unassigned)} empty="Nothing unassigned right now." />
             </section>
           </div>
-        </>
+        </ReceivedContext.Provider>
       )}
     </div>
   );

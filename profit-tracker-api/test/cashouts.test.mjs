@@ -455,13 +455,16 @@ describe('Cache, Snapshots & History', () => {
     expect(Number(snapshots1[0].payout)).toBe(100);
 
     // Second fetch with identical data: NO duplicate snapshot
-    dealsCache.clear(); // clear memory cache to simulate re-fetch
+    // Simulate a later check: nothing cached in memory or saved on the connection.
+    dealsCache.clear();
+    for (const c of harness.db.cashoutConnection) c.cached_deals = null;
     await request('GET', '/api/cashouts/deals');
     const snapshots2 = harness.db.cashoutDealSnapshot.filter(s => s.external_deal_id === '200');
     expect(snapshots2).toHaveLength(1);
 
     // Third fetch with changed price ($110): creates 2nd snapshot
     dealsCache.clear();
+    for (const c of harness.db.cashoutConnection) c.cached_deals = null;
     vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([
       { id: '200', name: 'Dynamic Price Item', payout: 110, retail: 120, status: 'active', items: [] },
     ]);
@@ -496,8 +499,9 @@ describe('Cache, Snapshots & History', () => {
   describe('when the provider is failing', () => {
     const outage = () => { throw new Error('ElectronicsBuyer returned HTTP 503.'); };
     const expireCache = () => {
-      dealsCache.get(userConn.id).fetchedAt = Date.now() - 120000;
-      userConn.last_synced_at = new Date(Date.now() - 120000);
+      // Past EB's 30-minute window.
+      dealsCache.get(userConn.id).fetchedAt = Date.now() - 31 * 60 * 1000;
+      userConn.last_synced_at = new Date(Date.now() - 31 * 60 * 1000);
     };
 
     beforeEach(async () => {
@@ -625,7 +629,7 @@ describe('Background Scheduler & /internal/cashouts/sync', () => {
       encrypted_key: encryptKey('live_key_stale'),
       key_last4: '1111',
       status: 'active',
-      last_synced_at: new Date(Date.now() - 300000), // 5 min ago
+      last_synced_at: new Date(Date.now() - 35 * 60 * 1000), // 35 min ago: past EB's 30 minutes
       created_at: new Date(),
       updated_at: new Date(),
     });
@@ -668,7 +672,7 @@ describe('Background Scheduler & /internal/cashouts/sync', () => {
       encrypted_key: encryptKey('live_bad_key'),
       key_last4: '0000',
       status: 'active',
-      last_synced_at: new Date(Date.now() - 300000),
+      last_synced_at: new Date(Date.now() - 35 * 60 * 1000),
       created_at: new Date(),
       updated_at: new Date(),
     });
@@ -681,7 +685,7 @@ describe('Background Scheduler & /internal/cashouts/sync', () => {
       encrypted_key: encryptKey('live_good_key'),
       key_last4: '9999',
       status: 'active',
-      last_synced_at: new Date(Date.now() - 300000),
+      last_synced_at: new Date(Date.now() - 35 * 60 * 1000),
       created_at: new Date(),
       updated_at: new Date(),
     });

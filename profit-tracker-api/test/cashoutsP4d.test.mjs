@@ -1,10 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
 const { decryptKey } = require('../services/cashouts/crypto');
-const { encryptBody, decryptBody, parsePageConfig } = require('../services/cashouts/parsefile');
+const { encryptBody, decryptBody, parsePageConfig, easternEndOfDay } = require('../services/cashouts/parsefile');
 const p4dAdapter = require('../services/cashouts/p4d');
 const { dealsCache, syncBlockedUntil } = require('../services/cashouts/service');
 
@@ -170,16 +170,17 @@ describe('Points4Days adapter', () => {
     await expect(p4dAdapter.testKey(LOGIN)).rejects.toMatchObject({ keyRejected: true });
   });
 
-  it('leaves out deals that are full, expired, inactive or disabled, and notes commitment rules', async () => {
+  it('leaves out deals that are expired, inactive or disabled, keeps full ones, and notes commitment rules', async () => {
     site.rows = [
       dealRow(1, { t_f_order_required: 1, t_f_insurance: 4.5 }),
       dealRow(2, { t_f_full: 1 }),
       dealRow(3, { t_f_not_expired: 0 }),
       dealRow(4, { t_f_active: 0 }),
       dealRow(5, { t_f_order_disabled: 1 }),
+      dealRow(6, { t_f_enabled: 0 }),
     ];
     const deals = await p4dAdapter.fetchDeals(LOGIN);
-    expect(deals.map((d) => d.id)).toEqual(['1']);
+    expect(deals.map((d) => d.id)).toEqual(['1', '2']);
     expect(deals[0].commitRequired).toBe(true);
     expect(deals[0].notes).toBe('Commitment required on Points4Days.\nInsurance $4.50 per unit.');
   });
@@ -251,6 +252,67 @@ describe('Points4Days adapter', () => {
 });
 
 // ─── Through the API ─────────────────────────────────────────────────────────
+describe('easternEndOfDay', () => {
+  it('reads a P4D date as the end of that day in US Eastern time, winter and summer', () => {
+    expect(easternEndOfDay('12/18/2026')).toBe('2026-12-19T04:59:59.000Z');
+    expect(easternEndOfDay('07/04/2026')).toBe('2026-07-05T03:59:59.000Z');
+  });
+
+  it('returns null for anything that is not MM/DD/YYYY', () => {
+    expect(easternEndOfDay('2026-12-18')).toBeNull();
+    expect(easternEndOfDay('13/40/2026')).toBeNull();
+    expect(easternEndOfDay('')).toBeNull();
+    expect(easternEndOfDay(null)).toBeNull();
+  });
+});
+
+describe('Points4Days end dates and capacity', () => {
+  const item = (overrides = {}) => ({ ...dealRow(1).t_f_items[0], ...overrides });
+
+  it('maps the item end date, total wanted and per-person limit', async () => {
+    site.rows = [dealRow(1, { t_f_order_limit_user: 5, t_f_items: [item({ f_expires: '12/18/2026', f_limit_total: 3000, f_limit_user: null })] })];
+    const [deal] = await p4dAdapter.fetchDeals(LOGIN);
+    expect(deal.expiresAt).toBe('2026-12-19T04:59:59.000Z');
+    expect(deal.capacity).toEqual({ pct: null, committed: null, total: 3000, full: false, locked: false, userLimit: 5 });
+    expect(deal.available).toBe(true);
+  });
+
+  it('uses the latest item end date, and sums totals only when every item has one', async () => {
+    site.rows = [
+      dealRow(1, { t_f_items: [item({ f_id: 1, f_expires: '12/14/2026', f_limit_total: 100 }), item({ f_id: 2, f_expires: '12/20/2026', f_limit_total: 50 })] }),
+      dealRow(2, { t_f_items: [item({ f_id: 3, f_limit_total: 100 }), item({ f_id: 4, f_limit_total: null })] }),
+    ];
+    const [one, two] = await p4dAdapter.fetchDeals(LOGIN);
+    expect(one.expiresAt).toBe('2026-12-21T04:59:59.000Z');
+    expect(one.capacity.total).toBe(150);
+    expect(two.capacity.total).toBeNull();
+    expect(two.expiresAt).toBeNull();
+  });
+
+  it('takes the smallest item per-person limit when the deal has none', async () => {
+    site.rows = [dealRow(1, { t_f_items: [item({ f_id: 1, f_limit_user: 8 }), item({ f_id: 2, f_limit_user: 3 })] })];
+    const [deal] = await p4dAdapter.fetchDeals(LOGIN);
+    expect(deal.capacity.userLimit).toBe(3);
+  });
+
+  it('keeps a full deal as not available and 100% taken', async () => {
+    site.rows = [dealRow(1, { t_f_full: 1 }), dealRow(2, { t_f_full: 0, t_f_order_full: 1 })];
+    const deals = await p4dAdapter.fetchDeals(LOGIN);
+    for (const deal of deals) {
+      expect(deal.available).toBe(false);
+      expect(deal.capacity).toMatchObject({ full: true, pct: 100 });
+    }
+  });
+
+  it('keeps a locked deal available to log, marked locked, as before', async () => {
+    site.rows = [dealRow(1, { t_f_order_locked: 1 })];
+    const [deal] = await p4dAdapter.fetchDeals(LOGIN);
+    expect(deal.available).toBe(true);
+    expect(deal.capacity.locked).toBe(true);
+    expect(deal.notes).toContain('Commitments are locked for this deal.');
+  });
+});
+
 describe('Points4Days connections API', () => {
   let server;
   let baseUrl;
@@ -262,12 +324,15 @@ describe('Points4Days connections API', () => {
     baseUrl = `http://127.0.0.1:${server.address().port}`;
   });
   afterAll(() => server.close());
+  afterEach(() => vi.restoreAllMocks());
 
   beforeEach(() => {
     harness.reset();
     dealsCache.clear();
     syncBlockedUntil.clear();
     process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+    // A deals check also reads received items; that read has its own tests.
+    vi.spyOn(p4dAdapter, 'fetchReceivedItems').mockResolvedValue([]);
     // Calls to our own test server go through; Points4Days goes to the fake site.
     vi.stubGlobal('fetch', vi.fn((href, init) => (String(href).startsWith(BASE) ? site.fetch(href, init) : realFetch(href, init))));
   });

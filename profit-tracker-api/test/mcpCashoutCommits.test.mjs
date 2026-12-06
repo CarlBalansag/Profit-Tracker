@@ -271,6 +271,7 @@ describe('MCP log_cashout_purchase without tracking, then commit_cashout_purchas
   it('a closed deal is refused the same way, without calling the cashout', async () => {
     const logged = await callTool('log_cashout_purchase', purchase());
     dealsCache.clear();
+    for (const c of harness.db.cashoutConnection) c.cached_deals = null;
     vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([{ id: '2000', name: 'PS5 Pro', payout: 480, status: 'closed', expiresAt: null, items: [{ id: '101', name: 'PS5 Pro' }] }]);
     const commitSpy = vi.spyOn(ebAdapter, 'createCommit');
 

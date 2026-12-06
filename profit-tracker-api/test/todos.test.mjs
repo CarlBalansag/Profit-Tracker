@@ -684,3 +684,123 @@ describe('orders from email to check', () => {
     ]);
   });
 });
+
+describe('received items', () => {
+  const RCONN = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const TRACK = '1ZRECEIVEDTODO01';
+
+  beforeEach(() => {
+    harness.db.cashoutConnection.push({ id: RCONN, user_id: ids.user, provider: 'p4d', display_name: null, status: 'active', platform_id: CASHOUT, last_error: null, received_checked_at: day(-2) });
+  });
+
+  // A cash-out sale shipped with TRACK, already handed to the cash-out.
+  const cashoutSale = (fields = {}) => addSale({
+    platform_id: CASHOUT, workflow_type: 'CASHOUT', workflow_status: 'DELIVERED_TO_PROVIDER', unit_price: 270,
+    tracking_number: TRACK, extra_tracking_numbers: [], sale_group_id: null, voided_at: null, ...fields,
+  });
+  // One saved row of the cash-out's Received items table.
+  const addRow = (fields = {}) => {
+    const row = {
+      id: uuid(), user_id: ids.user, connection_id: RCONN, provider: 'p4d', line_id: `L${seq}`, receipt_id: 'R1',
+      created_on: day(-1), item: 'Scanned Thing', qty: 1, unit_price: 270, commission: 10, status: 'Received',
+      verified: true, void: false, paid: false, tracking_numbers: [TRACK], sale_id: null,
+      match_state: 'mismatch', problem: null, score: 4, baseline: false, first_seen_at: day(-1), updated_at: day(-1), ...fields,
+    };
+    harness.db.cashoutReceivedItem.push(row);
+    return row;
+  };
+  const received = (items) => items.filter((entry) => entry.key.startsWith('received:'));
+
+  it('lists a wrong-price scan with both prices', async () => {
+    const sale = cashoutSale();
+    addRow({ unit_price: 262, sale_id: sale.id });
+    const { body } = await list();
+    expect(received(body.items)).toEqual([expect.objectContaining({
+      key: `received:${RCONN}:R1`, type: 'cashout_wrong_price', group: 'cashout', urgency: 'soon',
+      title: 'Wrong price scanned',
+      detail: 'Points4Days scanned the QA Multi-unit Sneaker at $262.00, your sale says $270.00. Check with them.',
+      link: { kind: 'transaction', inventoryId: ids.inventory, saleId: sale.id },
+      actions: ['snooze', 'dismiss'],
+    })]);
+  });
+
+  it('lists an unmatched receipt once, not per row', async () => {
+    addRow({ receipt_id: 'R2', tracking_numbers: ['1ZNOSALE000001'], match_state: 'unmatched', score: 0 });
+    addRow({ receipt_id: 'R2', tracking_numbers: ['1ZNOSALE000001'], match_state: 'unmatched', score: 0, item: 'Other Thing' });
+    const { body } = await list();
+    const items = received(body.items);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      key: `received:${RCONN}:R2`, type: 'cashout_received_check', group: 'cashout', urgency: 'soon',
+      title: 'Check a received item', link: { kind: 'page', to: '/add-sale' },
+    });
+    expect(items[0].detail).toBe('Points4Days received Scanned Thing + 1 more · 0 of 5 checks · No sale has this tracking number.');
+  });
+
+  it('groups rows with no receipt by tracking number', async () => {
+    addRow({ receipt_id: null, tracking_numbers: ['1ZNOSALE000002'], match_state: 'unmatched', score: 0 });
+    const { body } = await list();
+    expect(received(body.items).map((entry) => entry.key)).toEqual([`received:${RCONN}:1ZNOSALE000002`]);
+  });
+
+  it('clears once the sale is fixed, before any new read', async () => {
+    const sale = cashoutSale();
+    addRow({ unit_price: 262, sale_id: sale.id });
+    expect(received((await list()).body.items)).toHaveLength(1);
+    sale.unit_price = 262;
+    expect(received((await list()).body.items)).toEqual([]);
+  });
+
+  it('baseline rows make no To-Dos', async () => {
+    cashoutSale();
+    addRow({ unit_price: 262, baseline: true });
+    addRow({ receipt_id: 'R2', tracking_numbers: ['1ZNOSALE000001'], match_state: 'unmatched', score: 0, baseline: true });
+    expect(received((await list()).body.items)).toEqual([]);
+  });
+
+  it('matched rows make no To-Dos', async () => {
+    const sale = cashoutSale();
+    addRow({ match_state: 'matched', score: 5, sale_id: sale.id });
+    expect(received((await list()).body.items)).toEqual([]);
+  });
+
+  it('a row voided after its sale moved asks for a check', async () => {
+    const sale = cashoutSale({ workflow_status: 'WAITING_FOR_PAYMENT' });
+    addRow({ void: true, sale_id: sale.id, match_state: 'mismatch', score: 5, problem: 'Voided by Points4Days.' });
+    // A voided row whose sale this check never moved asks nothing.
+    const other = cashoutSale({ tracking_number: '1ZOTHER0000001' });
+    addRow({ receipt_id: 'R3', void: true, sale_id: other.id, tracking_numbers: ['1ZOTHER0000001'], match_state: 'mismatch', problem: 'Voided by Points4Days.' });
+    harness.db.activityLog.push({ id: uuid(), user_id: ids.user, kind: 'status', record_type: 'sale', record_id: sale.id, source: 'cashout', detail: {}, reverts_id: null, undone_at: null, undone_by: null, created_at: day(-1) });
+
+    const items = received((await list()).body.items);
+    expect(items).toEqual([expect.objectContaining({
+      key: `received:${RCONN}:R1`, type: 'cashout_received_check', title: 'Check a received item',
+      link: { kind: 'transaction', inventoryId: ids.inventory, saleId: sale.id },
+    })]);
+    expect(items[0].detail).toBe('Points4Days received QA Multi-unit Sneaker · Voided by Points4Days. Your sale already moved to Waiting for Payment.');
+  });
+
+  it('re-scores a sale shipped in two boxes as one, like the move does', async () => {
+    const sale = cashoutSale({ quantity: 2, extra_tracking_numbers: ['1ZSECONDBOX0001'] });
+    addRow({ qty: 2, sale_id: sale.id });
+    // The other box was fine on its own; together they are one too many.
+    addRow({ receipt_id: 'R5', tracking_numbers: ['1ZSECONDBOX0001'], match_state: 'matched', score: 5, sale_id: sale.id });
+    const items = received((await list()).body.items);
+    expect(items.map((entry) => entry.key)).toEqual([`received:${RCONN}:R1`]);
+    expect(items[0].detail).toContain('Received 3, your sale has 2.');
+  });
+
+  it('a scan with no quantity asks for a check', async () => {
+    cashoutSale();
+    addRow({ qty: 0, score: null });
+    const items = received((await list()).body.items);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ type: 'cashout_received_check' });
+    expect(items[0].detail).toContain('The scan has no quantity.');
+  });
+
+  it('never lists another user\'s received rows', async () => {
+    addRow({ user_id: ids.other, receipt_id: 'R9', tracking_numbers: ['1ZNOSALE000009'], match_state: 'unmatched', score: 0 });
+    expect(received((await list()).body.items)).toEqual([]);
+  });
+});

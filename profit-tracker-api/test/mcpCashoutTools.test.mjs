@@ -48,6 +48,15 @@ async function callTool(name, args = {}) {
   return { httpStatus: response.status, isError: result.isError || false, data };
 }
 
+async function listTools() {
+  const response = await fetch(`${baseUrl}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/list', params: {} }),
+  });
+  return (await response.json()).result;
+}
+
 function addConnection(overrides = {}) {
   const conn = {
     id: 'conn-1',
@@ -224,8 +233,8 @@ describe('MCP cashout tools', () => {
   });
 
   it('get_cashout_deal reports stale_reason: fetch_failed with the error message when the normal refresh fails', async () => {
-    const conn = addConnection({ last_synced_at: new Date(Date.now() - 120000) });
-    dealsCache.set(conn.id, { deals: [{ id: '7', provider: 'eb', name: 'Cached Deal', payout: 10, retail: 8, items: [] }], fetchedAt: Date.now() - 120000, error: null });
+    const conn = addConnection({ last_synced_at: new Date(Date.now() - 31 * 60 * 1000) });
+    dealsCache.set(conn.id, { deals: [{ id: '7', provider: 'eb', name: 'Cached Deal', payout: 10, retail: 8, items: [] }], fetchedAt: Date.now() - 31 * 60 * 1000, error: null });
     vi.spyOn(ebAdapter, 'fetchDeals').mockRejectedValue(new Error('ElectronicsBuyer rate limit exceeded.'));
 
     const { data } = await callTool('get_cashout_deal', { id: '7' });
@@ -269,6 +278,31 @@ describe('MCP cashout tools', () => {
     );
     expect(data.by_cashout).toEqual([{ cashout: 'EB Primary', deal_count: 3, status: 'active' }]);
     expect(data.by_store).toEqual([]);
+  });
+
+  it('lists whether each deal is still taking units, and leaves full ones out of the summary', async () => {
+    addConnection();
+    const full = { available: false, capacity: { pct: 100, committed: null, total: 3000, full: true, locked: false, userLimit: null } };
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([
+      { id: '1', provider: 'eb', name: 'Open', payout: 110, retail: 100, available: true, capacity: { pct: 40, committed: null, total: null, full: false, locked: false, userLimit: 5 }, items: [{ id: 'i1', purchaseLinks: [] }] },
+      { id: '2', provider: 'eb', name: 'Full', payout: 500, retail: 100, ...full, items: [{ id: 'i2', purchaseLinks: [] }] },
+    ]);
+    const { data: list } = await callTool('list_cashout_deals', {});
+    const byId = Object.fromEntries(list.deals.map((d) => [d.id, d]));
+    expect(byId['1']).toMatchObject({ available: true, capacity: { pct: 40, user_limit: 5 } });
+    expect(byId['2']).toMatchObject({ available: false, capacity: { full: true, total: 3000 } });
+
+    const { data } = await callTool('get_cashout_opportunity_summary', {});
+    expect(data.live_deal_count).toBe(1);
+    expect(data.best_margin.deal_id).toBe('1');
+  });
+
+  it('describes deal freshness as 30 minutes for EB and 3 hours for Points4Days and a day for LA', async () => {
+    const { tools } = await listTools();
+    const get = tools.find((t) => t.name === 'get_cashout_deal');
+    expect(get.description).toContain('30 minutes');
+    expect(get.description).toContain('up to 3 hours for Points4Days and a day for LA');
+    expect(get.description).not.toMatch(/about a minute|LA and Points4Days/);
   });
 
   it('get_cashout_opportunity_summary.by_store counts a deal at every store it is buyable at', async () => {

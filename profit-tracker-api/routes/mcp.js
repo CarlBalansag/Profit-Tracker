@@ -103,7 +103,7 @@ const strictDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be YYYY-MM
 
 // Every live deal across every connected cashout, each paired with the
 // connection it came from. Uses the same cache fetchConnectionDeals keeps
-// (about a minute for EB, a day for LA and Points4Days). No MCP tool forces a
+// (30 minutes for EB, 3 hours for Points4Days, a day for LA). No MCP tool forces a
 // fresh fetch: that is only the Sync now button on the Cashout page.
 async function loadLiveCashoutDeals(userId) {
   const connections = await cashoutService.listConnections(userId);
@@ -2732,7 +2732,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('get_cashout_deal', {
-    description: 'Look up one cashout deal right before buying. Reads the deals as they were last checked (about a minute ago for EB; up to a day for LA and Points4Days) and never forces a new check -- only the user can do that, with Sync now on the Cashout page. synced_at says when that cashout was last checked, from the same record list_cashout_connections.last_synced_at uses. fresh is false when the last refresh failed and older data is shown (stale_reason "fetch_failed", with error). If found is false, the deal has sold out, expired, or been pulled -- do not buy it.',
+    description: 'Look up one cashout deal right before buying. Reads the deals as they were last checked (up to 30 minutes ago for EB; up to 3 hours for Points4Days and a day for LA) and never forces a new check -- only the user can do that, with Sync now on the Cashout page. synced_at says when that cashout was last checked, from the same record list_cashout_connections.last_synced_at uses. fresh is false when the last refresh failed and older data is shown (stale_reason "fetch_failed", with error). If found is false, the deal has sold out, expired, or been pulled -- do not buy it.',
     inputSchema: { id: z.string().describe('The deal id from list_cashout_deals.') },
   }, async ({ id }) => {
     const connections = await cashoutService.listConnections(userId);
@@ -2768,7 +2768,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   }, async () => {
     try {
       const { deals, connections } = await loadLiveCashoutDeals(userId);
-      const live = deals.map((d) => d.deal).filter((deal) => !deal.is_expired);
+      const live = deals.map((d) => d.deal).filter((deal) => !deal.is_expired && deal.available);
       const withSpread = live.filter((deal) => deal.spread_vs_retail);
       const aboveRetail = withSpread.filter((deal) => deal.spread_vs_retail.amount > 0);
 
