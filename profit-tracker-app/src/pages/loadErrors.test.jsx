@@ -45,6 +45,7 @@ vi.mock('../hooks/useApi', () => ({
   useTodoState: () => ({}),
   usePaidBills: () => ({}),
   useCardFaces: () => ({}),
+  useCashoutReceived: () => ({}),
   useGoals: () => load(),
   useCalendarEvents: () => load(),
   useCalendarAutoEvents: () => load(),
