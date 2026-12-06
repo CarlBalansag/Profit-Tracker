@@ -154,3 +154,42 @@ describe('received items are read on each real LA / Points4Days check', () => {
     expect(receivedReads.has('conn-p4d')).toBe(false);
   });
 });
+
+describe('GET /api/cashouts/received', () => {
+  const addRow = (extra) => harness.db.cashoutReceivedItem.push({
+    id: `row-${harness.db.cashoutReceivedItem.length + 1}`, user_id: harness.ids.user, connection_id: 'conn-p4d', provider: 'p4d',
+    line_id: `L${harness.db.cashoutReceivedItem.length + 1}`, qty: 1, void: false, sale_id: null, tracking_numbers: [],
+    created_on: new Date('2026-12-02T18:15:00Z'), verified: true, paid: false, match_state: 'unmatched', baseline: false,
+    first_seen_at: new Date(), updated_at: new Date(), ...extra,
+  });
+
+  it('summarises checks and received quantities per sale, only for the signed-in user', async () => {
+    const checkedAt = new Date('2026-12-02T22:05:00Z');
+    addConnection('conn-p4d', 'p4d', { received_checked_at: checkedAt, received_last_error: 'Sign-in failed' });
+    addConnection('conn-eb', 'eb');
+    addConnection('conn-other', 'la', { user_id: harness.ids.other });
+    addRow({ sale_id: harness.ids.sale, qty: 1 });
+    addRow({ sale_id: harness.ids.sale, qty: 1, created_on: new Date('2026-12-03T18:15:00Z') });
+    addRow({ sale_id: harness.ids.sale, qty: 5, void: true });
+    addRow({ sale_id: null, qty: 4 });
+    addRow({ user_id: harness.ids.other, connection_id: 'conn-other', provider: 'la', sale_id: harness.ids.sale, qty: 9 });
+
+    const res = await fetch(`${baseUrl}/api/cashouts/received`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+
+    expect(body.connections).toEqual([{
+      id: 'conn-p4d', name: 'Points4Days', provider: 'p4d', checked_at: checkedAt.toISOString(), error: 'Sign-in failed',
+    }]);
+    expect(Object.keys(body.sales)).toEqual([harness.ids.sale]);
+    expect(body.sales[harness.ids.sale]).toEqual({
+      provider_name: 'Points4Days', received_on: '2026-12-03T18:15:00.000Z', received_qty: 2, quantity: 2,
+    });
+    expect(JSON.stringify(body)).not.toMatch(/encrypted|key_last4|qa-only/);
+  });
+
+  it('returns empty lists when nothing is connected', async () => {
+    const body = await (await fetch(`${baseUrl}/api/cashouts/received`)).json();
+    expect(body).toEqual({ connections: [], sales: {} });
+  });
+});
