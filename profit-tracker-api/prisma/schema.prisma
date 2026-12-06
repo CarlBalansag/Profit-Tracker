@@ -49,6 +49,7 @@ model User {
   cashout_deal_snapshots CashoutDealSnapshot[]
   cashout_item_matches   CashoutItemMatch[]
   cashout_commitments    CashoutCommitment[]
+  cashout_received_items CashoutReceivedItem[]
   cashout_write_logs     CashoutWriteLog[]
   todo_states            TodoState[]
   reminders              Reminder[]
@@ -499,6 +500,7 @@ model Sales {
   tracking_info                   Json?
   notes                           String?
   cashout_commitment              CashoutCommitment?
+  received_items                  CashoutReceivedItem[]
   // Rows of a cashout's sold/received items report this sale was imported from
   // (Settings > Data > Import from cashouts, services/cashouts/importSold.js),
   // e.g. "eb:<invoice>:<serial>" or "la:<line id>". Lets a later import of an
@@ -824,29 +826,70 @@ model EbayPriceCache {
 }
 
 model CashoutConnection {
-  id             String                @id @default(uuid())
-  user_id        String
-  user           User                  @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  provider       String
-  display_name   String?
-  encrypted_key  String
-  key_last4      String
-  status         String                @default("active")
-  platform_id    String?
-  platform       Platform?             @relation(fields: [platform_id], references: [id], onDelete: SetNull)
-  last_synced_at DateTime?
-  last_error     String?
-  // The last deal list, kept for cashouts checked once a day (adapter
-  // syncIntervalMs) so a restart doesn't sign in again. Null for the rest.
-  cached_deals   Json?
-  created_at     DateTime              @default(now())
-  updated_at     DateTime              @updatedAt
-  snapshots      CashoutDealSnapshot[]
-  matches        CashoutItemMatch[]
-  commitments    CashoutCommitment[]
+  id                  String                @id @default(uuid())
+  user_id             String
+  user                User                  @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  provider            String
+  display_name        String?
+  encrypted_key       String
+  key_last4           String
+  status              String                @default("active")
+  platform_id         String?
+  platform            Platform?             @relation(fields: [platform_id], references: [id], onDelete: SetNull)
+  last_synced_at      DateTime?
+  last_error          String?
+  // The last deal list, kept for cashouts checked every few hours or once a
+  // day (adapter syncIntervalMs: Points4Days every 3 hours, LA once a day) so
+  // a restart doesn't sign in again. Null for the rest.
+  cached_deals        Json?
+  // Last read of the site's received-items table, and why it last failed.
+  received_checked_at DateTime?
+  received_last_error String?
+  created_at          DateTime              @default(now())
+  updated_at          DateTime              @updatedAt
+  snapshots           CashoutDealSnapshot[]
+  matches             CashoutItemMatch[]
+  commitments         CashoutCommitment[]
+  received_items      CashoutReceivedItem[]
 
   @@index([user_id])
   @@index([provider])
+}
+
+// One row of a cashout site's received-items table, matched to a sale.
+// The site's own figures (price, commission) are kept here only; the sale's
+// price, fees and profit are never written from them.
+model CashoutReceivedItem {
+  id               String            @id @default(uuid())
+  user_id          String
+  user             User              @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  connection_id    String
+  connection       CashoutConnection @relation(fields: [connection_id], references: [id], onDelete: Cascade)
+  provider         String
+  line_id          String
+  receipt_id       String?
+  created_on       DateTime?
+  item             String?
+  qty              Int
+  unit_price       Decimal?          @db.Decimal(19, 2)
+  commission       Decimal?          @db.Decimal(19, 2)
+  status           String?
+  verified         Boolean           @default(false)
+  void             Boolean           @default(false)
+  paid             Boolean           @default(false)
+  tracking_numbers String[]          @default([])
+  sale_id          String?
+  sale             Sales?            @relation(fields: [sale_id], references: [id], onDelete: SetNull)
+  match_state      String            @default("unmatched")
+  problem          String?
+  score            Int?
+  baseline         Boolean           @default(false)
+  first_seen_at    DateTime          @default(now())
+  updated_at       DateTime          @updatedAt
+
+  @@unique([connection_id, line_id])
+  @@index([user_id, match_state])
+  @@index([sale_id])
 }
 
 model CashoutDealSnapshot {
