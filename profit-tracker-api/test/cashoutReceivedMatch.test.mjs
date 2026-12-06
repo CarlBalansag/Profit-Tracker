@@ -175,6 +175,11 @@ describe('toReceivedRow', () => {
     expect(toReceivedRow(tableRow({ f_void: 1 })).void).toBe(true);
   });
 
+  it('reads the paid column as paid only when it holds a value', () => {
+    expect(toReceivedRow(tableRow({ f_paid: '11/19/2026' })).paid).toBe(true);
+    for (const empty of [null, '', 0, '0', 'false', ' ']) expect(toReceivedRow(tableRow({ f_paid: empty })).paid).toBe(false);
+  });
+
   it('returns null without a line ID', () => {
     expect(toReceivedRow(tableRow({ f_id: null }))).toBeNull();
     expect(toReceivedRow(tableRow({ f_id: undefined }))).toBeNull();

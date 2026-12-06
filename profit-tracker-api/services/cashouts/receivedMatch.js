@@ -19,6 +19,8 @@
 const { cleanText, parsefileUnitPrice, parsefileDate, trackingList, num } = require('./importSold');
 
 const flag = (value) => value === true || value === 1 || /^(1|true|yes)$/i.test(String(value ?? '').trim());
+// The paid column holds the paid date; empty, 0 or "false" means not paid.
+const filled = (value) => value !== false && !/^(0|false|no|null)?$/i.test(String(value ?? '').trim());
 
 // One row of the site's Received items table -> the shape saved per line.
 function toReceivedRow(raw) {
@@ -38,7 +40,7 @@ function toReceivedRow(raw) {
     status: cleanText(raw.f_status, 60),
     verified: flag(raw.f_verified),
     void: flag(raw.f_void),
-    paid: Boolean(raw.f_paid),
+    paid: filled(raw.f_paid),
     tracking_numbers: trackingList(raw.f_tracking),
   };
 }
