@@ -44,7 +44,8 @@ function sameRow(saved, row) {
 // never move a sale. received_checked_at is set last, so a read cut short is
 // still a baseline read next time.
 async function saveReceivedRows(userId, connection, rawRows) {
-  const conn = await prisma.cashoutConnection.findFirst({ where: { id: connection?.id, user_id: userId } });
+  // Prisma drops an undefined filter, which would pick any of the user's connections.
+  const conn = connection?.id ? await prisma.cashoutConnection.findFirst({ where: { id: connection.id, user_id: userId } }) : null;
   if (!conn) throw Object.assign(new Error('Cashout connection not found'), { status: 404 });
   const baseline = conn.received_checked_at == null;
 
@@ -127,9 +128,11 @@ async function loadCandidateUnits(userId, trackingKeys, client = prisma) {
   return out;
 }
 
-// Rows that share any tracking number are one box. Rows with no tracking
-// number are each their own group.
-function groupByTracking(rows) {
+// Rows that share any tracking number are one box, and so are all the tracking
+// numbers of one candidate sale (its own, its extra boxes, its purchase's, and
+// its sale group's): a sale shipped in two boxes is checked as a whole. Rows
+// with no tracking number are each their own group.
+function groupByTracking(rows, unitsByKey = new Map()) {
   const parent = new Map();
   const find = (k) => { while (parent.get(k) !== k) k = parent.get(k); return k; };
   const groups = new Map();
@@ -139,6 +142,14 @@ function groupByTracking(rows) {
     if (!keys.length) { loose.push([row]); continue; }
     for (const k of keys) if (!parent.has(k)) parent.set(k, k);
     for (const k of keys.slice(1)) parent.set(find(k), find(keys[0]));
+  }
+  const unitRoot = new Map();
+  for (const [k, units] of unitsByKey) {
+    if (!parent.has(k)) continue;
+    for (const u of units) {
+      if (unitRoot.has(u.key)) parent.set(find(k), find(unitRoot.get(u.key)));
+      else unitRoot.set(u.key, k);
+    }
   }
   for (const row of rows) {
     const keys = (row.tracking_numbers || []).map(trackingKey).filter(Boolean);
@@ -167,8 +178,9 @@ async function applyReceivedMatches(userId, connectionId) {
     outcome.set(row.id, { match_state: 'mismatch', score: row.score, problem: `Voided by ${name}.`, sale_id: row.sale_id });
   }
 
-  const groups = groupByTracking(rows.filter((r) => !r.void));
-  const unitsByKey = await loadCandidateUnits(userId, groups.flatMap((g) => g.keys));
+  const live = rows.filter((r) => !r.void);
+  const unitsByKey = await loadCandidateUnits(userId, live.flatMap((r) => r.tracking_numbers || []));
+  const groups = groupByTracking(live, unitsByKey);
   const toMove = [];
   for (const group of groups) {
     const units = [...new Map(group.keys.flatMap((k) => unitsByKey.get(k) || []).map((u) => [u.key, u])).values()];

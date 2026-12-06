@@ -164,6 +164,35 @@ describe('received items: save, match and move', () => {
     expect(sale(id).workflow_status).toBe('OUTBOUND');
   });
 
+  it('a sale shipped in two boxes moves once both boxes are scanned', async () => {
+    const id = seedSale({ qty: 2, tracking: 'BOXONE0000001' });
+    sale(id).extra_tracking_numbers = ['BOXTWO0000001'];
+    const result = await read([raw({ f_id: 'B1', f_tracking: 'BOXONE0000001' }), raw({ f_id: 'B2', f_tracking: 'BOXTWO0000001' })]);
+
+    expect(result).toMatchObject({ moved: 1, matched: 2 });
+    expect(sale(id).workflow_status).toBe('WAITING_FOR_PAYMENT');
+    expect(cashoutEntries()[0].detail.received_line_ids).toEqual(['B1', 'B2']);
+  });
+
+  it("a wrong scan in the sale's second box holds the sale", async () => {
+    const id = seedSale({ tracking: 'BOXONE0000001' });
+    sale(id).extra_tracking_numbers = ['BOXTWO0000001'];
+    const result = await read([raw({ f_id: 'B1', f_tracking: 'BOXONE0000001' }), raw({ f_id: 'B2', f_tracking: 'BOXTWO0000001', f_price: 90, f_commission: 0 })]);
+
+    expect(rowOf('B2').match_state).toBe('mismatch');
+    expect(result.moved).toBe(0);
+    expect(sale(id).workflow_status).toBe('OUTBOUND');
+  });
+
+  it('saving needs a connection id', async () => {
+    harness.db.cashoutConnection.push({ id: 'conn-2', user_id: harness.ids.user, provider: 'la', status: 'active', received_checked_at: null });
+    await expect(saveReceivedRows(userId(), {}, [raw()])).rejects.toMatchObject({ status: 404 });
+    await expect(saveReceivedRows(userId(), null, [raw()])).rejects.toMatchObject({ status: 404 });
+    expect(harness.db.cashoutReceivedItem).toHaveLength(0);
+    // Never looked up without an id (Prisma would drop the filter and pick any connection).
+    expect(harness.calls.filter((c) => c.model === 'cashoutConnection')).toHaveLength(0);
+  });
+
   it('a row with no quantity never counts toward a move and holds the box', async () => {
     const id = seedSale();
     const result = await read([raw({ f_qty: 0, f_ext_total: null })]);
