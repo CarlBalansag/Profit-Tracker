@@ -473,6 +473,18 @@ const dashboardPreferences = z.object({
   settings: z.record(z.string(), z.unknown()),
 });
 
+// Statuses page: which details a card shows. Each switch is optional; one the
+// user never touched keeps the app's default.
+const STATUSES_CARD_KEYS = [
+  'storeLine', 'storeAccount', 'statusAge', 'tracking', 'receivedLine', 'qtyTags',
+  'listedTag', 'statusLabel', 'date', 'money', 'quickStatus', 'compact',
+];
+const statusesPreferences = z.object({
+  settings: z.object({
+    cards: z.object(Object.fromEntries(STATUSES_CARD_KEYS.map((key) => [key, z.boolean().optional()]))).strict(),
+  }).strict(),
+});
+
 const analyticsDashboardQuery = z.object({
   mode: z.enum(['All', 'Cashout', 'Marketplace']).optional(),
   date: z.enum(['All Time', '7 Days', '30 Days', 'YTD', 'Custom']).optional(),
@@ -774,6 +786,7 @@ module.exports = {
   ebayPriceQuery,
   ebayPrice,
   dashboardPreferences,
+  statusesPreferences,
   analyticsDashboardQuery,
   productNote,
   calendarEvent,
