@@ -16,6 +16,7 @@ const { REPEAT_LABEL } = require('./reminders');
 const { attentionDetails } = require('./email/attention');
 const { listReviewItems } = require('./statusReview');
 const { getSettings: getEmailSettings, storesOff } = require('./email/settings');
+const { appCommitsPaused } = require('./cashouts/appCommits');
 
 // How long something may sit before it becomes a to-do, in days.
 const THRESHOLDS = {
@@ -181,6 +182,9 @@ function cashoutCommitmentItems(commitments, today) {
     const noTracking = !(c.tracking_codes && c.tracking_codes.length) && !c.tracking_submitted_at;
 
     const ending = dealEnding(c, today);
+    // Committing from the app is paused for this cashout (appCommits.js): a
+    // purchase still waiting is the user's to commit on the cashout's site.
+    if (c.status === 'pending' && appCommitsPaused(c.connection?.provider)) continue;
 
     if (c.status === 'pending' && ending?.ended) {
       // Logged but never committed, and the deal is over: the units need

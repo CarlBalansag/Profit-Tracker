@@ -2954,7 +2954,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   const connectionOf = (conn) => ({ displayName: conn.displayName ?? conn.display_name, provider: conn.provider });
 
   server.registerTool('log_cashout_purchase', {
-    description: 'Log a cashout item you bought: records the purchase and its sale to the cashout together (the same combined write as Log Purchase on the Cashout page). Two modes, picked by tracking_codes. '
+    description: 'Log a cashout item you bought: records the purchase and its sale to the cashout together (the same combined write as Log Purchase on the Cashout page). '
+      + 'PAUSED FOR EB: committing to EB from the app is paused for now, so for EB this only records the purchase and sale (with the tracking number on the sale when given), creates no commitment and sends nothing to EB; the result has recordedOnly: true. The user commits and sends tracking on the EB site itself. LA and Points4Days were always recorded only. The two modes below apply only to a cashout whose committing is not paused. '
+      + 'Two modes, picked by tracking_codes. '
       + 'WITH tracking_codes (it has shipped): commits to the deal line item with the provider, submits the tracking, then records the purchase and sale. If the commit itself is refused (deal closed, over the limit), nothing is written at all. If only the tracking submission fails, everything is still saved and tracking_error says why (retry with submit_cashout_tracking). '
       + 'WITHOUT tracking_codes (bought, not shipped yet): records the purchase and sale plus a "pending" commitment (see list_cashout_commitments), and sends nothing to the provider. Once it ships, call commit_cashout_purchase with that commitment_id and the tracking number. '
       + 'Buying more of an item already committed is allowed: the purchase and sale are their own records and, once it has tracking, the existing commitment is raised by this quantity; if the provider refuses that raise, they stay saved and pending, and not_committed says why (contact the cashout). '
@@ -3038,7 +3040,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('commit_cashout_purchase', {
-    description: 'Commit a purchase that log_cashout_purchase saved as pending (logged without tracking), now that it has shipped: puts the first tracking number on its sale, commits to the deal item with the cashout at the cashout\'s payout right now (the sale is repriced if it changed), and submits the tracking. Moves the commitment from "pending" to "active". '
+    description: 'PAUSED FOR EB: committing to EB from the app is paused for now, so for an EB purchase this refuses and nothing is sent; the user commits on the EB site itself. '
+      + 'Commit a purchase that log_cashout_purchase saved as pending (logged without tracking), now that it has shipped: puts the first tracking number on its sale, commits to the deal item with the cashout at the cashout\'s payout right now (the sale is repriced if it changed), and submits the tracking. Moves the commitment from "pending" to "active". '
       + 'If the cashout refuses (deal closed, over the limit), the purchase, sale and tracking number stay saved, the commitment stays pending, and committed: false with commit_error says why -- try again later, or contact the cashout. If the cashout did not answer, the result is an error saying so: check list_cashout_commitments before trying again. '
       + 'activity_id is the tracking-number edit on the sale (undoable); commit_activity_id is the log-only entry for the commit, which undo can\'t take back (use delete_cashout_commitment).',
     inputSchema: {

@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
+// EB committing from the app is paused for users until the EB rework
+// (appCommits.js); these tests cover the commit code kept for it.
+require('../services/cashouts/appCommits').PAUSED_PROVIDERS.delete('eb');
 const harness = require('../../qa/harness.cjs');
 const { encryptKey, decryptKey, maskKey } = require('../services/cashouts/crypto');
 const { getAdapter, listAvailableCashouts } = require('../services/cashouts/registry');
