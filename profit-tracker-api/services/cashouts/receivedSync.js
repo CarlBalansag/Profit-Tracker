@@ -12,6 +12,7 @@ const prisma = require('../../prisma');
 const statusTransitions = require('../statusTransitions');
 const activityLog = require('../activityLog');
 const { getAdapter } = require('./registry');
+const { dateAtNoon } = require('./importSold');
 const { toReceivedRow, buildUnits, matchRows, trackingKey } = require('./receivedMatch');
 
 const MOVE_FROM = statusTransitions.SYSTEM_ACTION_FROM.sale.receipt_received;
@@ -53,7 +54,7 @@ async function saveReceivedRows(userId, connection, rawRows) {
   for (const raw of rawRows || []) {
     const row = toReceivedRow(raw);
     if (!row) continue;
-    byLine.set(row.line_id, { ...row, created_on: row.created_on ? new Date(`${row.created_on}T00:00:00.000Z`) : null });
+    byLine.set(row.line_id, { ...row, created_on: row.created_on ? dateAtNoon(row.created_on) : null });
   }
   const rows = [...byLine.values()];
 
@@ -107,7 +108,7 @@ async function loadCandidateUnits(userId, trackingKeys, client = prisma) {
       voided_at: null,
       OR: [
         { tracking_number: { in: keys, mode: 'insensitive' } },
-        { extra_tracking_numbers: { hasSome: keys } },
+        { extra_tracking_numbers: { hasSome: [...keys, ...keys.map((k) => k.toLowerCase())] } },
         { inventory: { tracking_number: { in: keys, mode: 'insensitive' } } },
       ],
     },
@@ -269,19 +270,26 @@ async function applyReceivedMatches(userId, connectionId) {
       select: { id: true },
     });
     if (before) continue;
-    for (const saleId of move.saleIds) {
-      try {
-        await prisma.$transaction(async (tx) => {
-          const fresh = await tx.sales.findFirst({ where: { id: saleId, inventory: { user_id: userId } }, include: { inventory: true } });
-          if (!fresh || fresh.paid_at || !MOVE_FROM.includes(fresh.workflow_status)) return;
-          const result = await statusTransitions.applyTransition(tx, 'sale', fresh, 'receipt_received', { received_at: move.receivedAt, user_id: userId });
-          await activityLog.logStatus(tx, userId, 'sale', fresh, result, { source: 'cashout', extra: { received_line_ids: move.lineIds, provider: conn.provider } });
-          moved += 1;
-        });
-      } catch (err) {
-        // A sale changed while saving: the next read tries again.
-        if (err?.status !== 409) throw err;
-      }
+    // Every line of the sale moves together or none does: a line no longer
+    // movable (status changed, paid, or a 409) leaves the whole sale as it was,
+    // with nothing written, so the next read tries again.
+    try {
+      const count = await prisma.$transaction(async (tx) => {
+        const fresh = [];
+        for (const saleId of move.saleIds) {
+          const line = await tx.sales.findFirst({ where: { id: saleId, inventory: { user_id: userId } }, include: { inventory: true } });
+          if (!line || line.paid_at || !MOVE_FROM.includes(line.workflow_status)) return 0;
+          fresh.push(line);
+        }
+        for (const line of fresh) {
+          const result = await statusTransitions.applyTransition(tx, 'sale', line, 'receipt_received', { received_at: move.receivedAt, user_id: userId });
+          await activityLog.logStatus(tx, userId, 'sale', line, result, { source: 'cashout', extra: { received_line_ids: move.lineIds, provider: conn.provider } });
+        }
+        return fresh.length;
+      });
+      moved += count;
+    } catch (err) {
+      if (err?.status !== 409) throw err;
     }
   }
 

@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
 const { saveReceivedRows, applyReceivedMatches, loadCandidateUnits } = require('../services/cashouts/receivedSync');
+const statusTransitions = require('../services/statusTransitions');
 
 const TRACK = '1ZRECEIVED00001';
 const P4D = randomUUID();
@@ -78,7 +79,7 @@ describe('received items: save, match and move', () => {
     expect(connection().received_checked_at.getTime()).toBeGreaterThan(new Date('2026-12-01T00:00:00Z').getTime());
     expect(connection().received_last_error).toBeNull();
     expect(sale(id).workflow_status).toBe('WAITING_FOR_PAYMENT');
-    expect(sale(id).delivered_at).toEqual(new Date('2026-12-02T00:00:00.000Z'));
+    expect(sale(id).delivered_at).toEqual(new Date('2026-12-02T12:00:00.000Z'));
 
     const entries = cashoutEntries();
     expect(entries).toHaveLength(1);
@@ -92,6 +93,81 @@ describe('received items: save, match and move', () => {
     // Undone by the user: the next read doesn't move it again.
     expect((await read([raw()])).moved).toBe(0);
     expect(sale(id).workflow_status).toBe('OUTBOUND');
+  });
+
+  it('a received day stays that day in US time zones (saved at noon UTC)', async () => {
+    const id = seedSale();
+    await read([raw({ f_created: 'Wed Dec 02 2026 10:15:00 -0800' })]);
+    const laDay = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
+    const nyDay = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+
+    expect(laDay(rowOf('L1').created_on)).toBe('2026-12-02');
+    expect(nyDay(rowOf('L1').created_on)).toBe('2026-12-02');
+    expect(sale(id).workflow_status).toBe('WAITING_FOR_PAYMENT');
+    expect(laDay(sale(id).delivered_at)).toBe('2026-12-02');
+    expect(nyDay(sale(id).delivered_at)).toBe('2026-12-02');
+  });
+
+  it('the date check is unchanged: received on the purchase day passes, the day before fails', async () => {
+    const id = seedSale();
+    const inv = harness.db.inventory.find((i) => i.id === sale(id).inventory_id);
+    inv.purchase_date = new Date('2026-12-02T12:00:00Z');
+    expect((await read([raw({ f_created: 'Tue Dec 01 2026 10:15:00 -0800' })])).moved).toBe(0);
+    expect(rowOf('L1').match_state).toBe('mismatch');
+    expect((await read([raw({ f_created: 'Wed Dec 02 2026 10:15:00 -0800' })])).moved).toBe(1);
+    expect(rowOf('L1').match_state).toBe('matched');
+  });
+
+  it("a multi-item sale whose second line can't move (409) moves neither line, then both on the next read", async () => {
+    const group = randomUUID();
+    const a = seedSale({ group, price: 320 });
+    const b = seedSale({ group, price: 150 });
+    const rows = [raw({ f_id: 'A1' }), raw({ f_id: 'B1', f_price: 140, f_commission: 10 })];
+    const real = statusTransitions.applyTransition;
+    let calls = 0;
+    statusTransitions.applyTransition = async (...args) => {
+      calls += 1;
+      if (calls === 2) throw Object.assign(new Error('Sale changed while saving. Reload and retry.'), { status: 409 });
+      return real(...args);
+    };
+    try {
+      expect((await read(rows)).moved).toBe(0);
+    } finally {
+      statusTransitions.applyTransition = real;
+    }
+    expect(sale(a).workflow_status).toBe('OUTBOUND');
+    expect(sale(b).workflow_status).toBe('OUTBOUND');
+    expect(cashoutEntries()).toHaveLength(0);
+
+    expect((await read(rows)).moved).toBe(2);
+    expect(sale(a).workflow_status).toBe('WAITING_FOR_PAYMENT');
+    expect(sale(b).workflow_status).toBe('WAITING_FOR_PAYMENT');
+    expect(cashoutEntries()).toHaveLength(2);
+  });
+
+  it('a multi-item sale with a line changed by hand mid-read moves neither line, then both once it is back', async () => {
+    const group = randomUUID();
+    const a = seedSale({ group, price: 320 });
+    const b = seedSale({ group, price: 150 });
+    const rows = [raw({ f_id: 'A1' }), raw({ f_id: 'B1', f_price: 140, f_commission: 10 })];
+    // The user moves line B by hand after the read scored the box, before it saves.
+    const real = harness.prisma.activityLog.findFirst;
+    harness.prisma.activityLog.findFirst = async (args) => {
+      sale(b).workflow_status = 'WAITING_FOR_PAYMENT';
+      return real(args);
+    };
+    try {
+      expect((await read(rows)).moved).toBe(0);
+    } finally {
+      harness.prisma.activityLog.findFirst = real;
+    }
+    expect(sale(a).workflow_status).toBe('OUTBOUND');
+    expect(cashoutEntries()).toHaveLength(0);
+
+    sale(b).workflow_status = 'OUTBOUND';
+    expect((await read(rows)).moved).toBe(2);
+    expect(sale(a).workflow_status).toBe('WAITING_FOR_PAYMENT');
+    expect(sale(b).workflow_status).toBe('WAITING_FOR_PAYMENT');
   });
 
   it('re-reading the same rows updates them and moves nothing twice', async () => {

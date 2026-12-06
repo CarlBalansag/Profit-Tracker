@@ -626,6 +626,7 @@ module.exports = {
   parseParsefileTableRows,
   parsefileUnitPrice,
   parsefileDate,
+  dateAtNoon,
   trackingList,
   num,
   groupRows,
