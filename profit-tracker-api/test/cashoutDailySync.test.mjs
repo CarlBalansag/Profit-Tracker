@@ -1,5 +1,5 @@
-// LA and Points4Days are checked once a day (they asked us to slow down;
-// we sign in to read their deals). EB is checked every 30 minutes.
+// LA is checked once a day and Points4Days every 3 hours (they asked us to
+// slow down; we sign in to read their deals). EB is checked every 30 minutes.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
@@ -34,10 +34,11 @@ beforeEach(() => {
   process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
 });
 
-describe('cashout sync timing (EB 30 min, LA and Points4Days once a day)', () => {
-  it('LA and Points4Days wait a day between checks and an hour between Sync nows; EB 30 minutes and its usual Sync now', () => {
+describe('cashout sync timing (EB 30 min, Points4Days 3 h, LA once a day)', () => {
+  it('LA waits a day and Points4Days 3 hours between checks, both an hour between Sync nows; EB 30 minutes and its usual Sync now', () => {
+    expect(laAdapter.syncIntervalMs).toBe(24 * HOUR);
+    expect(p4dAdapter.syncIntervalMs).toBe(3 * HOUR);
     for (const adapter of [laAdapter, p4dAdapter]) {
-      expect(adapter.syncIntervalMs).toBe(24 * HOUR);
       expect(adapter.manualSyncCooldownMs).toBe(HOUR);
     }
     expect(ebAdapter.syncIntervalMs).toBe(30 * 60 * 1000);
@@ -143,6 +144,22 @@ describe('cashout sync timing (EB 30 min, LA and Points4Days once a day)', () =>
     await expect(fetchConnectionDeals(harness.ids.user, 'conn-la')).rejects.toThrow('Sign-in failed');
     await expect(fetchConnectionDeals(harness.ids.user, 'conn-la')).rejects.toThrow(/paused/);
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks Points4Days every 3 hours', async () => {
+    const spy = vi.spyOn(p4dAdapter, 'fetchDeals').mockResolvedValue(DEALS);
+    addConnection('conn-p4d', 'p4d');
+
+    await fetchConnectionDeals(harness.ids.user, 'conn-p4d');
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    dealsCache.get('conn-p4d').fetchedAt = Date.now() - 2.9 * HOUR;
+    await fetchConnectionDeals(harness.ids.user, 'conn-p4d');
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    dealsCache.get('conn-p4d').fetchedAt = Date.now() - 3.1 * HOUR;
+    await fetchConnectionDeals(harness.ids.user, 'conn-p4d');
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 
   it('the background sync checks each when due and skips one waiting out a failure', async () => {

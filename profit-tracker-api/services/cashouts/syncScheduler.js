@@ -9,8 +9,8 @@ const MAX_EXECUTION_BUDGET_MS = 50 * 1000; // 50 seconds max per run
 // Skip a connection synced this recently (a Cashout page visit or the last
 // run). Under a minute, so a cron every minute reaches every connection each run.
 const RECENT_SYNC_SKIP_MS = 45 * 1000;
-// A cashout with its own interval (adapter.syncIntervalMs: EB 30 min, LA and
-// Points4Days a day) is due a minute early, so the minute the cron lands on
+// A cashout with its own interval (adapter.syncIntervalMs: EB 30 min, Points4Days
+// 3 h, LA a day) is due a minute early, so the minute the cron lands on
 // doesn't push each check a little later.
 const DUE_EARLY_MS = 60 * 1000;
 const skipFor = (provider) => {
