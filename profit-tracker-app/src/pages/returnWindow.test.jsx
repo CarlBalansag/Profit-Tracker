@@ -26,6 +26,7 @@ vi.mock('../hooks/useApi', () => ({
   useTransactionNoteMutations: () => ({ add: { mutate: vi.fn() }, update: { mutate: vi.fn() }, remove: { mutate: vi.fn() } }),
 }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 
 const today = localToday();
 // Local calendar date n days from today (n may be negative), as the API returns it.

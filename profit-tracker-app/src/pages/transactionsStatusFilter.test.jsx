@@ -25,6 +25,7 @@ vi.mock('../hooks/useApi', () => {
 });
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', username: 'Test' } }) }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 
 const sale = (extra = {}) => ({
   id: 'sale', inventory_id: 'p1', quantity: 1, unit_price: 150, commission_fee: 0, status: 'SOLD',

@@ -15,6 +15,7 @@ vi.mock('../hooks/useApi', () => ({
   useInvalidate: () => ({ all: vi.fn() }),
 }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 
 const batch = (id, name, cost, onHand = 3, bought = '2026-11-01') => ({
   id, product_name: name, qty_purchased: onHand, qty_on_hand: onHand, unit_purchase_cost: cost,

@@ -36,6 +36,7 @@ vi.mock('../hooks/useApi', () => ({
 }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { username: 'tester' }, logout: vi.fn() }) }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 
 afterEach(cleanup);
 

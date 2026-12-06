@@ -17,6 +17,7 @@ vi.mock('../hooks/useApi', () => ({
   useProductNoteMutations: () => ({ upsert: { mutate: vi.fn() }, remove: { mutate: vi.fn() } }),
 }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 
 const item = (extra = {}) => ({
   id: 'ipad', product_name: 'Tablet', category: 'Electronics', qty_purchased: 1, qty_on_hand: 1,

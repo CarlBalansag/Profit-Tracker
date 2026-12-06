@@ -20,6 +20,7 @@ vi.mock('../hooks/useApi', () => ({
   useInvalidate: () => ({ all: vi.fn() }),
 }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 
 // 11:30 PM local time on Nov 2. In any timezone behind UTC this instant is
 // already Nov 3 in UTC, which is what the forms used to default to.

@@ -21,6 +21,7 @@ vi.mock('../hooks/useApi', () => ({
 }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', username: 'Test' } }) }));
 vi.mock('../components/ProductNoteButton', () => ({ default: () => null }));
+vi.mock('../components/RecordNoteButton', () => ({ default: () => null }));
 
 const purchase = (over = {}) => ({
   id: 'purchase-1', product_name: 'Nintendo Switch OLED', category: 'Gaming',

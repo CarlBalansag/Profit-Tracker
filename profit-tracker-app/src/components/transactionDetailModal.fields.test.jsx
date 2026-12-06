@@ -19,6 +19,7 @@ vi.mock('../hooks/useApi', () => ({
   useProductNoteMutations: () => ({ upsert: { mutate: vi.fn() }, remove: { mutate: vi.fn() } }),
 }));
 vi.mock('./ProductNoteButton', () => ({ default: () => null }));
+vi.mock('./RecordNoteButton', () => ({ default: () => null }));
 vi.mock('./TransactionNotesPanel', () => ({ default: () => null }));
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 

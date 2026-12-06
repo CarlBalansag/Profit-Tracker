@@ -18,7 +18,7 @@ import { useMatchMedia } from '../hooks/useMatchMedia';
 import ShowMoreButton from '../components/UI/ShowMoreButton';
 import TransactionDetailModal from '../components/TransactionDetailModal';
 import ConfirmDialog from '../components/UI/ConfirmDialog';
-import ProductNoteButton from '../components/ProductNoteButton';
+import RecordNoteButton from '../components/RecordNoteButton';
 import { detectCarrier } from '../utils/carrier';
 import { orderTransactionRows } from '../utils/transactionRowOrder';
 import { isValidRange, rangeLabel } from '../utils/dateRange';
@@ -330,6 +330,20 @@ const Transactions = () => {
   const { data: platforms = [] } = usePlatforms();
   const { data: paymentMethods = [] } = usePaymentMethods();
   const { data: buyers = [] } = useBuyers();
+  // The row's own record, for its note icon, plus the records linked to it
+  // (a sale's purchase, a purchase's sales) whose notes show read-only.
+  const noteProps = (row) => {
+    if (row.isSale) {
+      return { entityType: 'sale', entityId: row.saleId, name: row.product, linked: [{ entityType: 'purchase', entityId: row.rawId, label: 'On the purchase' }] };
+    }
+    const sales = transactions.find((t) => t.id === row.rawId)?.sales || [];
+    return {
+      entityType: 'purchase',
+      entityId: row.rawId,
+      name: row.product,
+      linked: sales.map((s, i) => ({ entityType: 'sale', entityId: s.id, label: sales.length > 1 ? `On sale ${i + 1} of ${sales.length}` : 'On the sale' })),
+    };
+  };
   const invalidate = useInvalidate();
   const [editingId, setEditingId] = useState(null);
   const [editData, setEditData] = useState({});
@@ -1227,7 +1241,7 @@ const Transactions = () => {
                 <TypePill row={row} />
                 <p className="text-sm font-semibold text-gray-100 line-clamp-2 leading-snug" title={row.product}>{row.product}</p>
                 {row.restoredUnits > 0 ? <BackInStockBadge units={row.restoredUnits} /> : null}
-                <ProductNoteButton productName={row.product} />
+                <RecordNoteButton {...noteProps(row)} />
               </div>
               <button
                 type="button"
@@ -1477,7 +1491,7 @@ const Transactions = () => {
                             <div className="flex items-center gap-1">
                               <p className="text-sm font-semibold text-gray-100 leading-tight truncate" title={row.product}>{row.product}</p>
                               {row.restoredUnits > 0 ? <BackInStockBadge units={row.restoredUnits} /> : null}
-                              <ProductNoteButton productName={row.product} />
+                              <RecordNoteButton {...noteProps(row)} />
                             </div>
                             {row.receipt && <div className="mt-1"><ReceiptTag receipt={row.receipt} onPick={pickReceipt} /></div>}
                             </>

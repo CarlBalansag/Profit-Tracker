@@ -404,9 +404,21 @@ export const useTransactionNotes = (entityType, entityId) =>
     enabled: !!entityType && !!entityId,
   });
 
+// { purchase: { [inventoryId]: n }, sale: { [saleId]: n } } for every record
+// with live notes; list pages use it to mark rows without a request per row.
+export const useTransactionNoteCounts = () =>
+  useQuery({
+    queryKey: ['transaction-note-counts'],
+    queryFn: () => fetcher('/api/transaction-notes/counts'),
+    staleTime: 30_000,
+  });
+
 export const useTransactionNoteMutations = (entityType, entityId) => {
   const qc = useQueryClient();
-  const invalidate = () => qc.invalidateQueries({ queryKey: ['transaction-notes', entityType, entityId] });
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ['transaction-notes', entityType, entityId] });
+    qc.invalidateQueries({ queryKey: ['transaction-note-counts'] });
+  };
 
   const add = useMutation({
     mutationFn: ({ body, pinned }) => apiFetch('/api/transaction-notes', {
