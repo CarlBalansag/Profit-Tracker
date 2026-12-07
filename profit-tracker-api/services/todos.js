@@ -17,6 +17,7 @@ const { attentionDetails } = require('./email/attention');
 const { listReviewItems } = require('./statusReview');
 const { getSettings: getEmailSettings, storesOff } = require('./email/settings');
 const { appCommitsPaused } = require('./cashouts/appCommits');
+const { CONNECTION_SELECT } = require('./cashouts/connectionSelect');
 
 // How long something may sit before it becomes a to-do, in days.
 const THRESHOLDS = {
@@ -1233,11 +1234,11 @@ async function loadTodoData(prisma, userId, today) {
     prisma.cashoutCommitment.findMany({
       where: { user_id: userId, status: { in: ['pending', 'active', 'expired', 'closed'] } },
       include: {
-        connection: { include: { platform: true } },
+        connection: { select: CONNECTION_SELECT },
         sale: { include: { inventory: true } },
       },
     }),
-    prisma.cashoutConnection.findMany({ where: { user_id: userId }, include: { platform: true } }),
+    prisma.cashoutConnection.findMany({ where: { user_id: userId }, select: CONNECTION_SELECT }),
     prisma.sales.findMany({
       where: { inventory: { user_id: userId }, sale_date: { gte: lookback } },
       include: { inventory: { include: { vendor: true } }, platform: true, buyer: true, cashout_commitment: true },
