@@ -58,6 +58,7 @@ const LOCK_ID = 948273615;
 describe('scheduled cashout sync lock', () => {
   it('lets run after run go through (the lock is released every time)', async () => {
     for (let i = 0; i < 5; i += 1) {
+      scheduler.wakeScheduledSync(); // skip the wait for the next due connection
       const result = await scheduler.runScheduledSync();
       expect(result.status).not.toBe('locked');
       expect(result).toMatchObject({ total: 0, synced: 0 });
@@ -77,9 +78,11 @@ describe('scheduled cashout sync lock', () => {
       await gate;
     }, { timeout: 30000 });
     await held;
+    scheduler.wakeScheduledSync();
     expect(await scheduler.runScheduledSync()).toMatchObject({ status: 'locked' });
     release();
     await other;
+    scheduler.wakeScheduledSync();
     expect((await scheduler.runScheduledSync()).status).not.toBe('locked');
   });
 });

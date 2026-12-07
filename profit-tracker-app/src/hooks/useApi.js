@@ -501,10 +501,12 @@ export const useActivity = (group, source, review) =>
 export const todosQuery = () => ({
   queryKey: ['todos'],
   queryFn: () => fetcher(`/api/todos?today=${localToday()}`),
-  // Always refetched when the page (or the Dashboard card) opens, so a record
-  // fixed on another page has already dropped off the list.
-  staleTime: 0,
-  refetchInterval: 1000 * 60 * 5,
+  // Building it reads most of the user's records, so it is reused for 2
+  // minutes when a page (or the Dashboard card) opens, and the open app checks
+  // every 15. Any save marks it out of date at once (main.jsx), so a record
+  // fixed on another page has still dropped off the list.
+  staleTime: 1000 * 60 * 2,
+  refetchInterval: 1000 * 60 * 15,
 });
 export const useTodos = () => useQuery(todosQuery());
 
@@ -752,7 +754,9 @@ export const cashoutDealsQuery = (connectionId = null) => ({
 export const useCashoutDeals = (connectionId = null) =>
   useQuery({
     ...cashoutDealsQuery(connectionId),
-    refetchInterval: 60_000,
+    // The server checks EB every 30 minutes and LA/P4D less often; Sync now
+    // refreshes at once.
+    refetchInterval: 1000 * 60 * 5,
     refetchIntervalInBackground: false,
   });
 
@@ -762,7 +766,7 @@ export const useCashoutDealAlerts = (enabled = true) => useQuery({
   queryKey: ['cashout', 'deal-alerts'],
   queryFn: () => fetcher('/api/cashouts/deal-alerts'),
   enabled,
-  refetchInterval: 60_000,
+  refetchInterval: 1000 * 60 * 5,
   refetchIntervalInBackground: false,
 });
 

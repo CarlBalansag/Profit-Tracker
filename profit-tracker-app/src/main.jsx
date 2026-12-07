@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import './index.css'
 import './monitoring.js'
 import App from './App.jsx'
@@ -9,6 +9,12 @@ import { CACHE_MAX_AGE, startPersistedCache } from './data/persistedCache.js'
 
 const isDev = import.meta.env.DEV;
 const queryClient = new QueryClient({
+  // Any save can change the To-Do list. Mark it out of date (no fetch now), so
+  // the next page that shows it asks again instead of waiting out its
+  // staleTime (hooks/useApi.js todosQuery).
+  mutationCache: new MutationCache({
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['todos'], refetchType: 'none' }),
+  }),
   defaultOptions: {
     queries: {
       // dev: always refetch so changes are instant during development

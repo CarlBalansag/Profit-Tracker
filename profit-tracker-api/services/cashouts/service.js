@@ -40,6 +40,13 @@ function waitText(seconds) {
   return rest ? `${hours} h ${rest} min` : `${hours} h`;
 }
 
+// A connection that background sync should look at again soon (new, new key,
+// working again): the scheduler stops waiting (syncScheduler.js). Required
+// late: the scheduler requires this file.
+function wakeScheduler() {
+  require('./syncScheduler').wakeScheduledSync();
+}
+
 function safeConnection(conn) {
   if (!conn) return null;
   return {
@@ -57,10 +64,13 @@ function safeConnection(conn) {
   };
 }
 
+// Connection lookups leave the saved deal list out (connectionSelect.js).
+const { CONNECTION_SELECT } = require('./connectionSelect');
+
 async function listConnections(userId) {
   const connections = await prisma.cashoutConnection.findMany({
     where: { user_id: userId },
-    include: { platform: { select: { id: true, name: true } } },
+    select: CONNECTION_SELECT,
     orderBy: { created_at: 'desc' },
   });
   return connections.map(safeConnection);
@@ -69,7 +79,7 @@ async function listConnections(userId) {
 async function getConnection(userId, connectionId) {
   const conn = await prisma.cashoutConnection.findFirst({
     where: { id: connectionId, user_id: userId },
-    include: { platform: { select: { id: true, name: true } } },
+    select: CONNECTION_SELECT,
   });
   if (!conn) {
     const error = new Error('Cashout connection not found or access denied');
@@ -138,9 +148,10 @@ async function createConnection(userId, { provider, displayName, apiKey, email, 
       status: 'active',
       last_synced_at: new Date(),
     },
-    include: { platform: { select: { id: true, name: true } } },
+    select: CONNECTION_SELECT,
   })));
 
+  wakeScheduler();
   return { ...safeConnection(created), activity_id: activity?.id ?? null };
 }
 
@@ -183,7 +194,7 @@ async function updateConnection(userId, connectionId, { displayName, apiKey, ema
     }, () => tx.cashoutConnection.update({
       where: { id: connectionId },
       data: updateData,
-      include: { platform: { select: { id: true, name: true } } },
+      select: CONNECTION_SELECT,
     }));
     if (!credential) return tracked;
     if (tracked.activity) {
@@ -200,6 +211,7 @@ async function updateConnection(userId, connectionId, { displayName, apiKey, ema
     return { ...tracked, activity: entry };
   });
 
+  if (credential) wakeScheduler();
   return { ...safeConnection(updated), activity_id: activity?.id ?? null };
 }
 
@@ -211,17 +223,19 @@ async function testConnection(userId, connectionId) {
     const rawKey = decryptKey(conn.encrypted_key);
     await adapter.testKey(rawKey);
 
-    const updated = await prisma.cashoutConnection.update({
+    await prisma.cashoutConnection.update({
       where: { id: connectionId },
       data: {
         status: 'active',
         last_error: null,
       },
+      select: { id: true },
     });
 
     // Same idempotent grant as createConnection -- a key that still works on
     // re-test is just as much proof as one that worked the first time.
     await prisma.user.update({ where: { id: userId }, data: { cashout_access_granted: true } });
+    if (conn.status !== 'active') wakeScheduler();
 
     return { success: true, message: 'Connection test passed.' };
   } catch (err) {
@@ -234,6 +248,7 @@ async function testConnection(userId, connectionId) {
         ...(err.keyRejected ? { status: 'attention_needed' } : {}),
         last_error: err.message,
       },
+      select: { id: true },
     });
 
     return { success: false, message: err.message };
@@ -322,7 +337,7 @@ async function readReceived(userId, conn, adapter, rawKey) {
   } catch (err) {
     console.warn(`[cashouts] could not read received items for ${conn.provider}:`, err.message);
     try {
-      await prisma.cashoutConnection.update({ where: { id: conn.id }, data: { received_last_error: err.message } });
+      await prisma.cashoutConnection.update({ where: { id: conn.id }, data: { received_last_error: err.message }, select: { id: true } });
     } catch (saveErr) {
       console.warn('[cashouts] could not save the received items error:', saveErr.message);
     }
@@ -349,9 +364,13 @@ async function fetchConnectionDeals(userId, connectionId, { forceRefresh = false
   const now = Date.now();
   const ttl = maxAgeMs && typeof adapter.createCommit === 'function' ? Math.min(refreshEvery(adapter), maxAgeMs) : refreshEvery(adapter);
   // After a restart, a once-a-day cashout's saved list stands in for the cache.
-  if (!cached && adapter.syncIntervalMs && Array.isArray(conn.cached_deals) && conn.last_synced_at) {
-    cached = { deals: conn.cached_deals, fetchedAt: new Date(conn.last_synced_at).getTime(), error: null };
-    dealsCache.set(connectionId, cached);
+  // (Read only here: getConnection leaves the list out.)
+  if (!cached && adapter.syncIntervalMs && conn.last_synced_at) {
+    const saved = await prisma.cashoutConnection.findUnique({ where: { id: conn.id }, select: { cached_deals: true } });
+    if (Array.isArray(saved?.cached_deals)) {
+      cached = { deals: saved.cached_deals, fetchedAt: new Date(conn.last_synced_at).getTime(), error: null };
+      dealsCache.set(connectionId, cached);
+    }
   }
 
   if (!forceRefresh && cached && !cached.error && now - cached.fetchedAt < ttl) {
@@ -414,6 +433,8 @@ async function fetchConnectionDeals(userId, connectionId, { forceRefresh = false
         status: 'active',
         ...(adapter.syncIntervalMs ? { cached_deals: deals } : {}),
       },
+      // Don't send the saved deal list back.
+      select: { id: true },
     });
 
     startReceivedRead(userId, conn, adapter, rawKey);
@@ -436,6 +457,7 @@ async function fetchConnectionDeals(userId, connectionId, { forceRefresh = false
       data: err.keyRejected
         ? { status: 'attention_needed', last_error: err.message }
         : { last_error: err.message },
+      select: { id: true },
     });
 
     // If we have cached deals, return them as stale with a warning

@@ -100,11 +100,39 @@ async function withRunLock(run) {
   }
 }
 
+// When the next connection is due, kept in memory. The outside cron calls every
+// minute, but EB is due every 30 minutes, Points4Days every 3 hours and LA once
+// a day: until then a call answers without touching the database, so it can go
+// to sleep between checks instead of being kept awake (and read) all day.
+// Never trusted for longer than MAX_IDLE_MS, so a connection added or fixed
+// some other way is still picked up; empty after a restart, so the first call
+// always looks.
+const MAX_IDLE_MS = 15 * 60 * 1000;
+let nextDueAt = 0;
+
+// Something changed (a connection added, its key replaced): look on the next call.
+function wakeScheduledSync() {
+  nextDueAt = 0;
+}
+
+function earliestDue(connections, now, synced) {
+  let due = now + MAX_IDLE_MS;
+  for (const conn of connections) {
+    const last = synced.has(conn.id) ? now : (conn.last_synced_at ? new Date(conn.last_synced_at).getTime() : 0);
+    const at = Math.max(last + skipFor(conn.provider), syncBlockedUntil.get(conn.id) || 0);
+    due = Math.min(due, at);
+  }
+  return due;
+}
+
 /**
  * Run scheduled background sync of all active cashout connections.
  */
 async function runScheduledSync() {
   const startTime = Date.now();
+  if (startTime < nextDueAt) {
+    return { status: 'idle', total: 0, synced: 0, skipped: 0, failed: 0, nextDueAt: new Date(nextDueAt).toISOString(), durationMs: 0 };
+  }
   const summary = {
     total: 0,
     synced: 0,
@@ -118,10 +146,13 @@ async function runScheduledSync() {
       where: {
         status: 'active', // Exclude attention_needed or disconnected
       },
+      // Only what the loop checks: the saved deal lists stay in the database.
+      select: { id: true, user_id: true, provider: true, last_synced_at: true },
       orderBy: { last_synced_at: 'asc' }, // Prioritize least-recently synced
     });
 
     summary.total = connections.length;
+    const synced = new Set();
 
     for (const conn of connections) {
       // Check execution time budget to prevent server timeouts
@@ -145,19 +176,25 @@ async function runScheduledSync() {
         const result = await fetchConnectionDeals(conn.user_id, conn.id, { forceRefresh: true });
         // A failed refresh hands back old deals instead of throwing.
         if (result.isStale) summary.failed++;
-        else summary.synced++;
+        else { summary.synced++; synced.add(conn.id); }
       } catch (err) {
         summary.failed++;
         // Single connection failure must not abort the rest of the connections
       }
     }
 
-    // Push the new deals this sync found (dealAlerts.js). Best effort.
-    try {
-      summary.dealAlerts = await require('./dealAlerts').dispatchDealAlerts();
-    } catch (err) {
-      console.error('[deal-alerts] dispatch failed:', err.message);
+    // Push the new deals this sync found (dealAlerts.js). Best effort. Only
+    // after a real check: alerts come from checks (the notification run sends
+    // the ones a Sync now found).
+    if (summary.synced > 0) {
+      try {
+        summary.dealAlerts = await require('./dealAlerts').dispatchDealAlerts();
+      } catch (err) {
+        console.error('[deal-alerts] dispatch failed:', err.message);
+      }
     }
+    // Ran out of time: the rest are due now.
+    nextDueAt = summary.skipped && Date.now() - startTime > MAX_EXECUTION_BUDGET_MS ? 0 : earliestDue(connections, Date.now(), synced);
     return summary;
   });
 
@@ -174,5 +211,6 @@ async function runScheduledSync() {
 module.exports = {
   verifySyncSecret,
   runScheduledSync,
+  wakeScheduledSync,
   timingSafeEqual,
 };

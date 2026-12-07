@@ -12,7 +12,8 @@ const { encryptKey, decryptKey, maskKey } = require('../services/cashouts/crypto
 const { getAdapter, listAvailableCashouts } = require('../services/cashouts/registry');
 const ebAdapter = require('../services/cashouts/eb');
 const { dealsCache, syncBlockedUntil } = require('../services/cashouts/service');
-const { verifySyncSecret, runScheduledSync } = require('../services/cashouts/syncScheduler');
+const { verifySyncSecret, runScheduledSync, wakeScheduledSync } = require('../services/cashouts/syncScheduler');
+const prisma = require('../prisma');
 
 let server;
 let baseUrl;
@@ -38,6 +39,7 @@ beforeEach(() => {
   harness.reset();
   dealsCache.clear();
   syncBlockedUntil.clear();
+  wakeScheduledSync();
   vi.restoreAllMocks();
   process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
   process.env.CASHOUT_SYNC_SECRET = TEST_SYNC_SECRET;
@@ -660,6 +662,33 @@ describe('Background Scheduler & /internal/cashouts/sync', () => {
     // Verify no keys or deal payloads in the response
     expect(res.body.deals).toBeUndefined();
     expect(res.body.keys).toBeUndefined();
+  });
+
+  it('answers without the database until a connection is due, and looks again after a change', async () => {
+    harness.db.cashoutConnection.push({
+      id: 'conn-due', user_id: harness.ids.user, provider: 'eb', display_name: 'EB',
+      encrypted_key: encryptKey('live_key_due'), key_last4: '3333', status: 'active',
+      last_synced_at: new Date(Date.now() - 35 * 60 * 1000), created_at: new Date(), updated_at: new Date(),
+      cached_deals: [{ id: 'big' }],
+    });
+    const listSpy = vi.spyOn(prisma.cashoutConnection, 'findMany');
+    const first = await runScheduledSync();
+    expect(first).toMatchObject({ total: 1, synced: 1 });
+    // The run reads only what it checks, never the saved deal list.
+    expect(listSpy.mock.calls[0][0].select).toEqual({ id: true, user_id: true, provider: true, last_synced_at: true });
+
+    // Just synced: EB isn't due for ~30 minutes, so the next call doesn't look.
+    listSpy.mockClear();
+    const second = await runScheduledSync();
+    expect(second.status).toBe('idle');
+    expect(new Date(second.nextDueAt).getTime()).toBeGreaterThan(Date.now() + 10 * 60 * 1000);
+    expect(listSpy).not.toHaveBeenCalled();
+
+    // A new key (or new connection) wakes it up.
+    wakeScheduledSync();
+    await runScheduledSync();
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    listSpy.mockRestore();
   });
 
   it('one failing connection does not abort the rest', async () => {

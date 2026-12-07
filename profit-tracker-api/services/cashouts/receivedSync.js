@@ -10,6 +10,7 @@
 
 const prisma = require('../../prisma');
 const statusTransitions = require('../statusTransitions');
+const { CONNECTION_FIELDS } = require('./connectionSelect');
 const activityLog = require('../activityLog');
 const { getAdapter } = require('./registry');
 const { dateAtNoon } = require('./importSold');
@@ -46,7 +47,7 @@ function sameRow(saved, row) {
 // still a baseline read next time.
 async function saveReceivedRows(userId, connection, rawRows) {
   // Prisma drops an undefined filter, which would pick any of the user's connections.
-  const conn = connection?.id ? await prisma.cashoutConnection.findFirst({ where: { id: connection.id, user_id: userId } }) : null;
+  const conn = connection?.id ? await prisma.cashoutConnection.findFirst({ where: { id: connection.id, user_id: userId }, select: CONNECTION_FIELDS }) : null;
   if (!conn) throw Object.assign(new Error('Cashout connection not found'), { status: 404 });
   const baseline = conn.received_checked_at == null;
 
@@ -80,6 +81,7 @@ async function saveReceivedRows(userId, connection, rawRows) {
   await prisma.cashoutConnection.update({
     where: { id: conn.id },
     data: { received_checked_at: new Date(), received_last_error: null },
+    select: { id: true },
   });
   return { saved: rows.length, baseline };
 }
@@ -220,7 +222,7 @@ async function loadReceivedBoxes(userId, seeds, client = prisma) {
 // Matches the connection's saved rows and moves the sales that are certainly
 // all in. Returns how many sales moved and how many rows matched / need a look.
 async function applyReceivedMatches(userId, connectionId) {
-  const conn = await prisma.cashoutConnection.findFirst({ where: { id: connectionId, user_id: userId } });
+  const conn = await prisma.cashoutConnection.findFirst({ where: { id: connectionId, user_id: userId }, select: CONNECTION_FIELDS });
   if (!conn) return { moved: 0, matched: 0, flagged: 0 };
   const name = providerName(conn.provider);
   const rows = await prisma.cashoutReceivedItem.findMany({ where: { user_id: userId, connection_id: conn.id } });
