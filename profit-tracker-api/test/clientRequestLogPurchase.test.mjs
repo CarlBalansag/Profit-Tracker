@@ -77,8 +77,9 @@ describe('Log Purchase with a request_id', () => {
     const commit = vi.spyOn(ebAdapter, 'createCommit').mockResolvedValue({ id: 'commit-uuid-1', item_id: 101, quantity: 2, created_at: 1732924800 });
     vi.spyOn(ebAdapter, 'submitTracking').mockResolvedValue({ ok: true });
     const update = vi.spyOn(ebAdapter, 'updateCommit');
-    const first = await logPurchase({ request_id: REQUEST, tracking_codes: ['1Z999AA10123456784'] });
-    const second = await logPurchase({ request_id: REQUEST, tracking_codes: ['1Z999AA10123456784'] });
+    // The commit checks the payout against the deal's current one ($495).
+    const first = await logPurchase({ request_id: REQUEST, tracking_codes: ['1Z999AA10123456784'], unit_payout: 495 });
+    const second = await logPurchase({ request_id: REQUEST, tracking_codes: ['1Z999AA10123456784'], unit_payout: 495 });
     expect(first.status).toBe(201);
     expect(second.body).toEqual(first.body);
     expect(commit).toHaveBeenCalledTimes(1);
