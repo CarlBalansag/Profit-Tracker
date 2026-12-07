@@ -15,7 +15,7 @@
 // (and none was simply gone), the claim is dropped so the next run retries.
 const crypto = require('node:crypto');
 const prisma = require('../prisma');
-const { listTodos } = require('./todos');
+const todosService = require('./todos');
 const { sendToUser, pushConfig } = require('./push');
 
 const QUIET_FROM = '21:00';
@@ -153,15 +153,55 @@ const unclaim = (userId, keys) => prisma.notificationSent.deleteMany({ where: { 
 
 async function deliver(userId, keys, payload) {
   const result = await sendToUser(userId, payload);
-  if (!result.sent && !result.removed) await unclaim(userId, keys);
+  if (!result.sent && !result.removed) {
+    await unclaim(userId, keys);
+    lastBuilt.delete(userId); // retried on the next run, not in 15 minutes
+  }
   return result.sent > 0;
+}
+
+// Building the To-Do list reads most of a user's records, so a run builds it
+// only when something could go out (the cron calls every few minutes):
+//   - while awake (summary time to 9 PM): at most every FULL_EVERY_MINUTES,
+//     and on the first run past the summary time so it goes out on time;
+//   - any time: when a reminder with a time is due and not sent yet.
+// Otherwise the run skips the user. Kept in memory: after a restart the first
+// run builds it.
+const FULL_EVERY_MINUTES = 15;
+const lastBuilt = new Map(); // userId -> { date, time } of the last build (user's local)
+
+function buildDue(last, local, settings) {
+  if (!settings.digest_enabled && !settings.urgent_alerts) return false;
+  const now = minutes(local.time);
+  const summary = minutes(settings.digest_time);
+  if (now < summary || now >= minutes(QUIET_FROM)) return false;
+  if (!last || last.date !== local.date) return true;
+  const then = minutes(last.time);
+  // (now < then: the clock or time zone moved back; look again.)
+  return now - then >= FULL_EVERY_MINUTES || now < then || (then < summary && now >= summary);
+}
+
+async function reminderDue(userId, settings, local) {
+  if (!settings.reminder_alerts) return false;
+  const now = minutes(local.time);
+  const due = await prisma.reminder.findMany({
+    where: { user_id: userId, done_at: null, due_date: local.date, due_time: { not: null, lte: local.time } },
+    select: { id: true, due_date: true, due_time: true },
+  });
+  const keys = due.filter((rem) => now - minutes(rem.due_time) <= REMINDER_GRACE_MINUTES)
+    .map((rem) => `reminder:${rem.id}:${rem.due_date}`);
+  if (!keys.length) return false;
+  const sent = await prisma.notificationSent.count({ where: { user_id: userId, key: { in: keys } } });
+  return sent < keys.length;
 }
 
 async function runForUser(userId, now) {
   const stored = await prisma.notificationSettings.findUnique({ where: { user_id: userId } });
   const settings = { ...DEFAULTS, ...(stored || {}) };
   const local = localNow(now, settings.timezone);
-  const todos = await listTodos(prisma, userId, local.date);
+  if (!buildDue(lastBuilt.get(userId), local, settings) && !(await reminderDue(userId, settings, local))) return 0;
+  lastBuilt.set(userId, local);
+  const todos = await todosService.listTodos(prisma, userId, local.date);
   const plan = planNotifications({ todos, settings, local });
   const badge = todos.items.length;
   let sent = 0;
@@ -238,4 +278,7 @@ function verifyRunSecret(authHeader) {
   return { ok: true };
 }
 
-module.exports = { verifyRunSecret, runNotifications, planNotifications, localNow, isValidTimeZone, DEFAULTS, URGENT_TYPES };
+// Tests: forget when each user's list was last built.
+const resetBuildMemory = () => lastBuilt.clear();
+
+module.exports = { verifyRunSecret, runNotifications, resetBuildMemory, planNotifications, localNow, isValidTimeZone, DEFAULTS, URGENT_TYPES };

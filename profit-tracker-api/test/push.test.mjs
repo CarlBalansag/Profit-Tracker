@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -224,6 +224,7 @@ describe('test notification', () => {
 });
 
 describe('scheduled run', () => {
+  beforeEach(() => run.resetBuildMemory());
   const turnOn = async (settings = {}) => {
     await request('POST', '/api/push/subscriptions', { subscription: subscription(), timezone: 'UTC' });
     if (Object.keys(settings).length) await request('PUT', '/api/push/settings', settings);
@@ -309,6 +310,25 @@ describe('scheduled run', () => {
     expect(sent).toHaveLength(0);
     await runAt('08:05');
     expect(sent).toHaveLength(1);
+  });
+
+  it('builds the To-Do list at most every 15 minutes, and at night only for a due reminder', async () => {
+    await turnOn();
+    addSale({ workflow_status: 'DISPUTED' });
+    const todos = require('../services/todos.js');
+    const listSpy = vi.spyOn(todos, 'listTodos');
+    const builds = async (time) => { listSpy.mockClear(); await runAt(time); return listSpy.mock.calls.length; };
+    expect(await builds('07:30')).toBe(0); // before the summary time
+    expect(await builds('08:00')).toBe(1); // summary time: right away
+    expect(await builds('08:05')).toBe(0);
+    expect(await builds('08:15')).toBe(1);
+    expect(await builds('21:30')).toBe(0); // quiet hours
+    harness.db.reminder.push({ id: 'rem-n', user_id: ids.user, title: 'Late call', due_date: TODAY, due_time: '22:00', repeat: 'none', done_at: null, notes: null });
+    expect(await builds('21:55')).toBe(0);
+    expect(await builds('22:01')).toBe(1);
+    expect(sent.map((n) => n.title)).toContain('Reminder: Late call');
+    expect(await builds('22:06')).toBe(0); // already sent
+    listSpy.mockRestore();
   });
 
   it('only sends to users with a device on', async () => {
