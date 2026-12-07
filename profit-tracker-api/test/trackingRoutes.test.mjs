@@ -13,7 +13,16 @@ beforeAll(async () => {
   baseUrl = `http://127.0.0.1:${server.address().port}`;
 });
 
-beforeEach(() => harness.reset());
+// No carrier keys here, even when the local .env has real ones (loaded with
+// the app): the checks below go through the not_configured path and never
+// call a carrier.
+const dropCarrierKeys = () => {
+  for (const key of Object.keys(process.env)) {
+    if (/^(FEDEX|UPS|USPS|DHL)_/.test(key)) delete process.env[key];
+  }
+};
+
+beforeEach(() => { harness.reset(); dropCarrierKeys(); });
 afterAll(() => server.close());
 
 const request = async (path) => {
