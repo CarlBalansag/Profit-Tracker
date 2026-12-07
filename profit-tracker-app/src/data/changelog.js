@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.67',
+    date: '2026-12-07',
+    notes: "Cashout deal cards now group each product's open deals with how full each one is and which stores they take, and LA and Points4Days are checked for what they received: sales that match move to Waiting for Payment on their own, and anything that doesn't fit shows on your To-Do. Also new: choose what each Statuses card shows, a note icon on each Transactions and Inventory row for that record's own note, and EB prices for each item in a deal. Committing to EB from the app is paused for now, so Log Purchase only records the purchase.",
+  },
+  {
     version: '1.66',
     date: '2026-12-02',
     notes: "A sale of several items now shows as one card on Statuses, even before it has tracking. The Edit Transaction window saves a sale's tracking together with your other changes, the Dashboard's Owed to You now matches Cash Flow, and store account names next to items stay readable.",

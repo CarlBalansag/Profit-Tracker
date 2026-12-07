@@ -18,6 +18,17 @@
 
 export const AI_GUIDE_UPDATES = [
   {
+    version: '1.67',
+    date: '2026-12-07',
+    notes: [
+      'Committing to EB from the app is paused for now. For EB, log_cashout_purchase only records the purchase and sale (recordedOnly: true; tracking numbers just go on the sale) and commit_cashout_purchase refuses. The user commits and sends tracking on the EB site. Don’t try to commit EB purchases still pending from before.',
+      'Each item in a deal now has its own payout, retail and spread_vs_retail; an EB deal’s items can pay differently and the deal’s figures are its best-paying item’s. Quote and log the bought item’s payout as unit_payout.',
+      'Deals now carry expiresAt, available and capacity. A deal with available: false is listed but can’t be committed to and isn’t a buying suggestion. When the same product is on several cashouts, suggest the highest payout among the available ones.',
+      'Deal freshness: EB is checked every 30 minutes, Points4Days every 3 hours, LA once a day. Only Sync now in the app forces a check.',
+      'LA and Points4Days received items are checked: a sale that passes every check moves to Waiting for Payment on its own (shown in Activity). get_todos lists the rest as cashout_wrong_price or cashout_received_check. Don’t edit a sale just to clear one; tell the user what the cashout saw, and fix the record only if they say it is wrong.',
+    ],
+  },
+  {
     version: '1.65',
     date: '2026-12-02',
     notes: [
