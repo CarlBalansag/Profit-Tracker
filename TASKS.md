@@ -4,3 +4,4 @@ Shared ledger for agents/developers working on different branches at the same ti
 
 | Branch | Task | Files / folders owned | Status | Started |
 |---|---|---|---|---|
+| feat-dashboard-notes | Dashboard notes: one per-user reminder note in a dialog from the Dashboard header | profit-tracker-app/src/pages/Dashboard.jsx (header buttons only), profit-tracker-app/src/components/Dashboard/DashboardNotes*, profit-tracker-app/src/hooks/useDashboardNote*, profit-tracker-api/routes/dashboardNote.js, profit-tracker-api/index.js (mount line), profit-tracker-api/prisma/schema.prisma (new DashboardNote model), new migration | In progress | 2026-12-09 |
