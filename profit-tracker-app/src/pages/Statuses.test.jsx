@@ -1836,3 +1836,30 @@ describe('Statuses card settings', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
+
+describe('Change all on a package card', () => {
+  const correct = act('correct_status', 'Correct Workflow Step', { requiresForm: true, secondary: true });
+
+  it('groups the same tracking number typed differently into one card with a Change all control', () => {
+    setData({
+      sales: [
+        saleRecord({ id: 's1', workflow_type: 'CASHOUT', workflow_status: 'OUTBOUND', tracking_number: '1Z999AA10123456784', allowed_actions: [correct] }),
+        saleRecord({ id: 's2', workflow_type: 'CASHOUT', workflow_status: 'OUTBOUND', tracking_number: '1z999aa1 0123456784', allowed_actions: [correct] }),
+      ],
+    });
+    renderPage();
+    expect(column('Outbound').querySelectorAll('[data-group]')).toHaveLength(1);
+    expect(inColumn('Outbound').getByRole('combobox', { name: 'Change all 2 with this tracking' })).toBeTruthy();
+  });
+
+  it('offers no Change all for a package without a tracking number', () => {
+    setData({
+      sales: [
+        saleRecord({ id: 's1', sale_group_id: 'g1', workflow_status: 'AWAITING_SHIPMENT', allowed_actions: [correct] }),
+        saleRecord({ id: 's2', sale_group_id: 'g1', workflow_status: 'AWAITING_SHIPMENT', allowed_actions: [correct] }),
+      ],
+    });
+    renderPage();
+    expect(inColumn('Outbound').queryByRole('combobox', { name: /Change all/ })).toBeNull();
+  });
+});

@@ -9,6 +9,8 @@ import StatusPipeline from '../components/UI/StatusPipeline';
 import ContextualActions from '../components/UI/ContextualActions';
 import MoreActionsMenu from '../components/UI/MoreActionsMenu';
 import QuickStatusSelect from '../components/UI/QuickStatusSelect';
+import GroupStatusChange from '../components/UI/GroupStatusChange';
+import { normalizeTracking } from '../data/groupStatusChange';
 import { detectCarrier } from '../utils/carrier';
 import ExtraBoxes from '../components/Sales/ExtraBoxes';
 import { expectedPayout } from '../../../shared/finance.mjs';
@@ -180,7 +182,8 @@ const sortByDate = (records, direction) => {
 //
 // A sale of several items (one sale_group_id) is one card too, before it has a
 // tracking number: it is one sale, as Cash Flow and the To-Do list count it.
-const groupKeyOf = (record) => record.tracking_number
+// Tracking numbers match upper-cased with spaces removed, as the server does.
+const groupKeyOf = (record) => normalizeTracking(record.tracking_number)
   || (isSale(record) && record.sale_group_id ? `sale-group:${record.sale_group_id}` : null);
 
 const groupByTracking = (records) => {
@@ -755,6 +758,13 @@ function GroupedRecordCard({ records, quickStatus = false }) {
         {show.tracking && first.__kind === 'sale' && <ExtraBoxes sale={first} />}
 
         <GroupMarkPaid records={records} />
+
+        {/* Every item in the package to one status at once; each item below
+            keeps its own dropdown. One kind per control: purchases and sales
+            have different statuses. */}
+        {first.tracking_number && records.every((record) => record.__kind === first.__kind) && (
+          <GroupStatusChange records={records} kind={first.__kind} trackingNumber={first.tracking_number} />
+        )}
 
         {descriptor && (
           <button

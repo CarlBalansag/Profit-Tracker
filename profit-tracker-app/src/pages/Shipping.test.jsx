@@ -574,3 +574,31 @@ describe('Shipping item names', () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('changing the status of a whole package', () => {
+  const correct = { action: 'correct_status', label: 'Correct Workflow Step', requiresForm: true, destructive: false, secondary: true };
+  const shipped = (overrides) => saleRecord({
+    workflow_type: 'CASHOUT', workflow_status: 'OUTBOUND', allowed_actions: [correct], ...overrides,
+  });
+
+  it('groups the same number typed differently and offers one Change all for the package', async () => {
+    mocks.apiFetch.mockResolvedValue(new Response(JSON.stringify({ changed: ['s1', 's2'], skipped: [], activity_id: 'a1' })));
+    setData({ sales: [shipped({ id: 's1', tracking_number: UPS }), shipped({ id: 's2', tracking_number: ` ${UPS.toLowerCase()} ` })] });
+    render(<Shipping />);
+    expect(tabCount(OUTBOUND, TRACKED)).toBe('2');
+    const select = inSection(OUTBOUND).getByRole('combobox', { name: 'Change all 2 with this tracking' });
+    fireEvent.change(select, { target: { value: 'DELIVERED_TO_PROVIDER' } });
+    fireEvent.click(inSection(OUTBOUND).getByRole('button', { name: 'Change all to Delivered to Provider' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Change 2/ }));
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/sales/tracking-status', expect.any(Object)));
+    expect(JSON.parse(mocks.apiFetch.mock.calls[0][1].body).ids).toEqual(['s1', 's2']);
+  });
+
+  it('keeps a status dropdown on each item once the package is opened', () => {
+    setData({ sales: [shipped({ id: 's1', tracking_number: UPS }), shipped({ id: 's2', tracking_number: UPS })] });
+    render(<Shipping />);
+    expect(inSection(OUTBOUND).queryAllByRole('combobox', { name: 'Change sale status' })).toHaveLength(0);
+    fireEvent.click(inSection(OUTBOUND).getByRole('button', { name: /Show entries/ }));
+    expect(inSection(OUTBOUND).getAllByRole('combobox', { name: 'Change sale status' })).toHaveLength(2);
+  });
+});
