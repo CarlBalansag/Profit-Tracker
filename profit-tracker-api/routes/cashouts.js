@@ -250,6 +250,17 @@ router.get('/deals', isAuthenticated, async (req, res, next) => {
   }
 });
 
+// GET /api/cashouts/market/stock — Inventory > Other cash-outs: what other
+// buying groups pay for the items in stock, from two public deal boards
+// (services/marketFeeds). Read only; the boards are read at most every 30 min.
+router.get('/market/stock', isAuthenticated, async (req, res, next) => {
+  try {
+    res.json(await require('../services/marketFeeds').stockOffers(req.user.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/cashouts/history — deal snapshot history
 router.get('/history', isAuthenticated, async (req, res, next) => {
   try {

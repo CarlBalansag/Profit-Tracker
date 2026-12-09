@@ -760,6 +760,15 @@ export const useCashoutDeals = (connectionId = null) =>
     refetchIntervalInBackground: false,
   });
 
+// Inventory > Other cash-outs: other buying groups' offers for the items in
+// stock (api services/marketFeeds). The server reads the boards every 30 min.
+export const useMarketStockOffers = (enabled = true) => useQuery({
+  queryKey: ['cashout', 'market', 'stock'],
+  queryFn: () => fetcher('/api/cashouts/market/stock'),
+  enabled,
+  staleTime: 1000 * 60 * 10,
+});
+
 // New cashout deals from every cashout (api services/cashouts/dealAlerts.js),
 // with the signed-in user's profit at their best card.
 export const useCashoutDealAlerts = (enabled = true) => useQuery({

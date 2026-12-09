@@ -1938,7 +1938,7 @@ nav[aria-label="Main"] :is(a, button):focus-visible {
   transform: translateX(calc(var(--tab-index) * 100%));
   transition: transform 360ms var(--pt-ease-out);
 }
-@media (pointer: coarse) { .pt-form .pt-tabs > button[role="tab"] { min-height: 44px; } }
+@media (pointer: coarse) { .pt-form .pt-tabs > button[role="tab"], .inventory-tabs .pt-tabs > button[role="tab"] { min-height: 44px; } }
 
 /* "Has this item been sold?" switch row. */
 .pt-switch-row {
