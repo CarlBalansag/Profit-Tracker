@@ -1,0 +1,155 @@
+// Change the status of every item in one package (items sharing a tracking
+// number) in one go, from the Statuses and Shipping pages.
+//
+// It is the per-item "Change status" (correct_status) applied to several
+// records, nothing more: each record goes through statusTransitions.
+// applyTransition exactly as a single change does, so the same rules decide
+// what is allowed. Prices, fees and profit are never touched -- correct_status
+// only writes the status (and the legacy status column it mirrors).
+//
+//   - The caller sends the ids it showed as one package. Every id must be the
+//     signed-in user's and must carry that tracking number (as its main number
+//     or one of a sale's extra boxes), compared upper-cased with spaces removed.
+//   - Items that can't take the status (already in it, no status yet, a
+//     cancelled purchase, a sale whose kind of sale has no such step, a fully
+//     returned sale) are skipped and reported, never forced.
+//   - Everything else changes in one transaction: all or none. A record that
+//     changed under us (409) rolls the whole batch back.
+//   - One Activity entry with one Undo for the whole batch (trackChange).
+
+const { z } = require('zod');
+const statusTransitions = require('./statusTransitions');
+const activityLog = require('./activityLog');
+
+const MAX_ITEMS = 200;
+
+const normalizeTracking = (value) => String(value ?? '').replace(/\s+/g, '').toUpperCase();
+
+const KINDS = {
+  inventory: { model: 'inventory', field: 'receiving_status', recordType: 'inventory', noun: 'purchase' },
+  sale: { model: 'sales', field: 'workflow_status', recordType: 'sale', noun: 'sale' },
+};
+
+// Statuses that move money or stock come from their own actions (Cancel,
+// Report Return, Report Dispute), never from a status list.
+const ACTION_STATUSES = ['CANCELLED', 'RETURNED', 'DISPUTED'];
+
+const knownStatuses = (kind) => (kind === 'inventory'
+  ? statusTransitions.INVENTORY_RECEIVING_STATUSES
+  : [...new Set([
+    ...Object.values(statusTransitions.SALE_STATUSES_BY_WORKFLOW).flat(),
+    ...statusTransitions.SALE_EXCEPTION_STATUSES,
+  ])].filter((status) => !ACTION_STATUSES.includes(status)));
+
+const bodySchema = z.object({
+  tracking_number: z.string().trim().min(1, 'Tracking number is required').max(200),
+  ids: z.array(z.string().uuid()).min(1, 'Pick at least one item').max(MAX_ITEMS),
+  status: z.string().trim().min(1, 'Status is required').max(60),
+}).strict();
+
+const requestError = (status, message) => Object.assign(new Error(message), { status });
+
+const sharesTracking = (record, key) => normalizeTracking(record.tracking_number) === key
+  || (record.extra_tracking_numbers || []).some((number) => normalizeTracking(number) === key);
+
+const productNameOf = (kind, record) => (kind === 'inventory'
+  ? record.product_name
+  : record.inventory?.product_name) || 'Item';
+
+// Why this record can't take `status`, or null when it can. Mirrors what the
+// per-item dropdown offers; applyTransition still re-checks everything.
+function refusalFor(kind, record, status) {
+  const { field } = KINDS[kind];
+  const current = record[field];
+  if (!current) return 'Has no status yet. Set it on its own card first.';
+  if (current === status) return 'Already in that status';
+  if (kind === 'inventory' && record.cancelled_at) return 'This purchase was cancelled';
+  const correct = statusTransitions.allowedActions(record, kind)
+    .find((entry) => entry.action === 'correct_status' && !entry.initial);
+  if (!correct) return "Its status can't be changed from here";
+  if (kind === 'sale') {
+    const workflow = statusTransitions.SALE_STATUSES_BY_WORKFLOW[record.workflow_type]
+      || statusTransitions.SALE_STATUSES_BY_WORKFLOW[statusTransitions.DEFAULT_SALE_WORKFLOW];
+    if (![...workflow, ...statusTransitions.SALE_EXCEPTION_STATUSES].includes(status)) {
+      return `This kind of sale has no "${statusTransitions.displayLabel(status)}" step`;
+    }
+    if (statusTransitions.reopensRestoredSale(record, { workflow_status: status })) {
+      return statusTransitions.REOPEN_REFUSED_MESSAGE;
+    }
+  }
+  return null;
+}
+
+async function loadRecords(db, kind, userId, ids) {
+  if (kind === 'inventory') {
+    return db.inventory.findMany({ where: { id: { in: ids }, user_id: userId } });
+  }
+  return db.sales.findMany({ where: { id: { in: ids }, inventory: { user_id: userId } }, include: { inventory: true } });
+}
+
+/**
+ * Applies `status` to every record in `ids` that can take it.
+ * Returns { changed: [ids], skipped: [{ id, product_name, reason }], activity }.
+ */
+async function changeStatusByTracking(prisma, { kind, userId, body, source = 'web' }) {
+  if (!KINDS[kind]) throw requestError(400, 'Unknown record kind');
+  const parsed = bodySchema.safeParse(body || {});
+  if (!parsed.success) throw requestError(400, parsed.error.issues[0]?.message || 'Invalid request');
+  const { tracking_number, status } = parsed.data;
+  const ids = [...new Set(parsed.data.ids)];
+  const key = normalizeTracking(tracking_number);
+  if (!key) throw requestError(400, 'Tracking number is required');
+  if (ACTION_STATUSES.includes(status.toUpperCase())) {
+    throw requestError(400, 'Cancelled, Returned and Disputed come from their own actions, one item at a time');
+  }
+  if (!knownStatuses(kind).includes(status)) throw requestError(400, 'A valid status is required');
+
+  const { model, field, recordType } = KINDS[kind];
+
+  return prisma.$transaction(async (tx) => {
+    // Read inside the transaction so the decisions and the writes see the same rows.
+    const records = await loadRecords(tx, kind, userId, ids);
+    if (records.length !== ids.length) throw requestError(404, 'Not found or access denied');
+    const byId = new Map(records.map((record) => [record.id, record]));
+    const ordered = ids.map((id) => byId.get(id));
+    const stray = ordered.find((record) => !sharesTracking(record, key));
+    if (stray) throw requestError(400, `"${productNameOf(kind, stray)}" doesn't have this tracking number`);
+
+    const skipped = [];
+    const toChange = [];
+    for (const record of ordered) {
+      const reason = refusalFor(kind, record, status);
+      if (reason) skipped.push({ id: record.id, product_name: productNameOf(kind, record), reason });
+      else toChange.push(record);
+    }
+    if (!toChange.length) return { changed: [], skipped, activity: null };
+
+    const names = [...new Set(toChange.map((record) => productNameOf(kind, record)))];
+    const changedIds = toChange.map((record) => record.id);
+    const { activity } = await activityLog.trackChange(tx, userId, {
+      action: 'edit',
+      recordType,
+      recordId: changedIds[0],
+      productName: names.length === 1 ? names[0] : `${toChange.length} items`,
+      source,
+      extra: { bulk_status: { tracking_number: tracking_number.trim(), status, count: toChange.length } },
+      refs: async () => ({ [model]: changedIds }),
+    }, async () => {
+      for (const record of toChange) {
+        const payload = { [field]: status, user_id: userId };
+        try {
+          await statusTransitions.applyTransition(tx, kind, record, 'correct_status', payload);
+        } catch (err) {
+          // A record that changed while saving: all or none, so the batch stops.
+          if (err.status === 409) {
+            throw requestError(409, `"${productNameOf(kind, record)}" changed while saving. Reload and try again.`);
+          }
+          throw err;
+        }
+      }
+    });
+    return { changed: changedIds, skipped, activity };
+  });
+}
+
+module.exports = { changeStatusByTracking, normalizeTracking, refusalFor, MAX_ITEMS };

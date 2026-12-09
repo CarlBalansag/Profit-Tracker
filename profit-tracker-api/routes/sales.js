@@ -9,6 +9,7 @@ const { requireOwned, checkInOrder } = require('../services/ownership');
 const { saleTaxFields } = require('../services/saleTax');
 const { checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes, refreshOneExtraBox } = require('../services/tracking');
 const statusTransitions = require('../services/statusTransitions');
+const { changeStatusByTracking } = require('../services/trackingStatusChange');
 const activityLog = require('../services/activityLog');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { markPaidBatch } = require('../validation/schemas');
@@ -526,6 +527,19 @@ async function partialReturn(tx, userId, existing, payload) {
   });
   return { ...transition, activity };
 }
+
+// POST /api/sales/tracking-status - change every sale in one package (same
+// tracking number) to one status at once. Skips the ones that can't take it and
+// says why; all or none, one Activity entry with one Undo.
+router.post('/tracking-status', isAuthenticated, async (req, res, next) => {
+  try {
+    const result = await changeStatusByTracking(prisma, { kind: 'sale', userId: req.user.id, body: req.body });
+    if (result.changed.length) queueCalendarFeed(req.user.id);
+    res.json({ changed: result.changed, skipped: result.skipped, activity_id: result.activity?.id ?? null });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // POST /api/sales/:id/actions/:action - perform one status-workflow action
 router.post('/:id/actions/:action', isAuthenticated, validateBody(statusActionBody), async (req, res, next) => {
