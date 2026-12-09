@@ -249,6 +249,7 @@ app.use('/api/creditcard', creditCardRouter);
 app.use('/api/ebay-price', ebayPriceRouter);
 app.use('/api/goals', goalsRouter);
 app.use('/api/product-notes', productNotesRouter);
+app.use('/api/dashboard-note', require('./routes/dashboardNote'));
 app.use('/api/transaction-notes', transactionNotesRouter);
 app.use('/api/refunds', refundsRouter);
 app.use('/api/calendar-events', calendarEventsRouter);

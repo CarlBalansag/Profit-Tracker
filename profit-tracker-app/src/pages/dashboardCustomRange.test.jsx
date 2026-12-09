@@ -28,6 +28,8 @@ vi.mock('../hooks/useApi', () => ({
   useNavTodosQuery: () => ({ data: undefined }),
   useNavCashFlow: () => undefined,
   useNavCashFlowQuery: () => ({ data: undefined }),
+  // The Notes button loads the note; nothing saved here.
+  apiFetch: () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ note: { body: '', updated_at: null } }) }),
 }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', username: 'Test' } }) }));
 vi.mock('../hooks/useUiPreferences', () => ({ useUiPreferences: () => ({ preferences: { style: uiStyle } }) }));
