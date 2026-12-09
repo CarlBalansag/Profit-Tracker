@@ -26,7 +26,7 @@ const MAX_ITEMS = 200;
 const normalizeTracking = (value) => String(value ?? '').replace(/\s+/g, '').toUpperCase();
 
 const KINDS = {
-  inventory: { model: 'inventory', field: 'receiving_status', recordType: 'inventory', noun: 'purchase' },
+  inventory: { model: 'inventory', field: 'receiving_status', recordType: 'purchase', noun: 'purchase' },
   sale: { model: 'sales', field: 'workflow_status', recordType: 'sale', noun: 'sale' },
 };
 
@@ -64,6 +64,9 @@ function refusalFor(kind, record, status) {
   if (!current) return 'Has no status yet. Set it on its own card first.';
   if (current === status) return 'Already in that status';
   if (kind === 'inventory' && record.cancelled_at) return 'This purchase was cancelled';
+  // Moving a sale out of Cancelled/Returned/Disputed counts it as revenue
+  // again: a deliberate one-item change, never a side effect of a package.
+  if (kind === 'sale' && ACTION_STATUSES.includes(current)) return 'Cancelled, returned or disputed. Change it on its own card.';
   const correct = statusTransitions.allowedActions(record, kind)
     .find((entry) => entry.action === 'correct_status' && !entry.initial);
   if (!correct) return "Its status can't be changed from here";
@@ -149,7 +152,7 @@ async function changeStatusByTracking(prisma, { kind, userId, body, source = 'we
       }
     });
     return { changed: changedIds, skipped, activity };
-  });
+  }, { timeout: 30000, maxWait: 10000 });
 }
 
 module.exports = { changeStatusByTracking, normalizeTracking, refusalFor, MAX_ITEMS };

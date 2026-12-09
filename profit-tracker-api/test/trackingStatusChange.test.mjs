@@ -99,6 +99,15 @@ describe('POST /api/sales/tracking-status', () => {
     expect(byId('sales', c.id).workflow_status).toBe('OUTBOUND');
   });
 
+  it('never pulls a disputed or cancelled sale out of that status as part of a package', async () => {
+    const { a, b } = seedSales();
+    Object.assign(byId('sales', b.id), { workflow_status: 'DISPUTED', status: 'DISPUTED' });
+    const res = await bulk('sales', { tracking_number: TRACKING, ids: [a.id, b.id], status: 'DELIVERED_TO_PROVIDER' });
+    expect(res.body.changed).toEqual([a.id]);
+    expect(res.body.skipped[0]).toMatchObject({ id: b.id, reason: expect.stringMatching(/own card/) });
+    expect(byId('sales', b.id)).toMatchObject({ workflow_status: 'DISPUTED', status: 'DISPUTED' });
+  });
+
   it('does nothing and logs nothing when no item can take the status', async () => {
     const { a } = seedSales();
     const activityBefore = harness.db.activityLog.length;
@@ -193,6 +202,8 @@ describe('POST /api/inventory/tracking-status', () => {
     expect(byId('inventory', first.id).receiving_status).toBe('ON_HAND');
     expect(byId('inventory', second.id).receiving_status).toBe('ON_HAND');
     expect(byId('inventory', cancelled.id).receiving_status).toBe('INBOUND');
+    // Logged as a purchase change, like every other purchase entry.
+    expect(harness.db.activityLog.find((e) => e.id === res.body.activity_id).record_type).toBe('purchase');
     // Stock and cost are left alone.
     expect([first, second].map((row) => byId('inventory', row.id).qty_on_hand)).toEqual(qtyBefore);
   });
