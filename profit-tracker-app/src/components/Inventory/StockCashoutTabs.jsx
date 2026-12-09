@@ -88,7 +88,7 @@ const Intro = ({ children }) => <p className="text-sm text-[var(--dp-text-second
 
 // ── My cash-outs ────────────────────────────────────────────────────────────
 const pct = (value) => (value === null || value === undefined ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(1)}%`);
-const TH = 'px-3 py-2.5 font-semibold';
+const TH = 'px-3 py-2.5 font-semibold whitespace-nowrap';
 const TD = 'px-3 py-3 align-top';
 
 // Payout against the deal's listed retail price, as a quiet second line.
@@ -164,7 +164,7 @@ const OffersTable = ({ row, onHide }) => (
           const ends = formatDealExpiry(offer.expiresAt);
           const cap = capacityLines(offer.capacity)[0];
           return (
-            <tr key={offer.id} className={offer.isBest ? 'bg-[var(--dp-green-bg)]' : ''}>
+            <tr key={offer.id}>
               <td className={TD}>
                 <p className="font-semibold text-[var(--dp-text-primary)]">{offer.cashout}</p>
                 <div className="mt-1 flex flex-wrap gap-1"><OfferBadges offer={offer} /></div>
