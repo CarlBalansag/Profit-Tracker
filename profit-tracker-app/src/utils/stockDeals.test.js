@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { matchName, nameTokens, prepareCandidate, scoreMatch } from '../../../shared/stockMatch.mjs';
-import { agoLabel, cashoutCandidates, dealState, hiddenKey, loadHidden, matchStockToDeals, matchStockToMarket, saveHidden } from './stockDeals';
+import { agoLabel, cashoutCandidates, dealState, hiddenKey, loadHidden, matchStockToDeals, matchStockToMarket, saveHidden, stockDealsSummary } from './stockDeals';
 
 const cand = (names, ids = []) => prepareCandidate({ names, ids });
 
@@ -65,6 +65,15 @@ describe('My cash-outs rows', () => {
       ['c1:d2', 'Full', 165, 15, 45],
     ]);
     expect(row.offers[0]).toMatchObject({ cashout: 'EB', dealUrl: 'https://eb.example/d1', level: 'strong' });
+  });
+
+  it('adds ROI, the gap to retail, the best deal and a summary', () => {
+    const rows = matchStockToDeals([{ ...groups[0], oldestDays: 12 }], cashoutCandidates(results));
+    const [open, full] = rows[0].offers;
+    expect(open).toMatchObject({ roi: 14.7, overRetail: 23, isBest: true });
+    expect(full).toMatchObject({ roi: 10, overRetail: null, isBest: false });
+    expect(rows[0]).toMatchObject({ totalCost: 450, daysHeld: 12, bestRoi: 14.7 });
+    expect(stockDealsSummary(rows)).toEqual({ products: 1, units: 3, cost: 450, profit: 66, closedOnly: 0 });
   });
 
   it('names a cash-out without a display name by its provider', () => {

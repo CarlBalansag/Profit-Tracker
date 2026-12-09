@@ -55,10 +55,16 @@ export function cashoutCandidates(results = []) {
   return out;
 }
 
+// Profit per unit and for every unit in stock, and the return on what a unit
+// cost (ROI %, one decimal).
 const profitOf = (payout, unitCost, qty) => {
-  if (payout === null || unitCost === null) return { profit: null, totalProfit: null };
+  if (payout === null || unitCost === null) return { profit: null, totalProfit: null, roi: null };
   const profit = roundCents(payout - unitCost);
-  return { profit, totalProfit: roundCents(profit * qty) };
+  return {
+    profit,
+    totalProfit: roundCents(profit * qty),
+    roi: unitCost > 0 ? Math.round((profit / unitCost) * 1000) / 10 : null,
+  };
 };
 
 const unitCostOf = (group) => (group.totalQty > 0 ? group.totalCost / group.totalQty : null);
@@ -95,9 +101,41 @@ export function matchStockToDeals(groups, candidates, hidden = new Set()) {
     const offers = [...perDeal.values()].sort((a, b) => (b.state === 'Open') - (a.state === 'Open') || (b.payout ?? 0) - (a.payout ?? 0));
     if (!offers.length) continue;
     const open = offers.filter((o) => o.state === 'Open' && o.totalProfit !== null);
-    rows.push({ name: group.product_name, qty: group.totalQty, unitCost, offers, best: open.length ? Math.max(...open.map((o) => o.totalProfit)) : null });
+    const best = open.length ? Math.max(...open.map((o) => o.totalProfit)) : null;
+    // The open deal paying the most is marked, when more than one deal is listed.
+    const bestOffer = offers.length > 1 && open.length ? open.find((o) => o.totalProfit === best) : null;
+    for (const offer of offers) {
+      offer.isBest = offer === bestOffer;
+      // Payout against the deal's listed retail price (above retail is positive).
+      offer.overRetail = offer.retail > 0 && offer.payout !== null ? roundCents(offer.payout - offer.retail) : null;
+    }
+    rows.push({
+      name: group.product_name,
+      qty: group.totalQty,
+      unitCost,
+      totalCost: unitCost === null ? null : roundCents(group.totalCost),
+      daysHeld: Number.isFinite(group.oldestDays) ? group.oldestDays : null,
+      offers,
+      best,
+      bestRoi: best === null ? null : open.find((o) => o.totalProfit === best).roi,
+    });
   }
   return rows.sort(byBestTotal);
+}
+
+// The numbers above the My cash-outs list: how many products and units are on
+// an open deal, what they cost, and the profit if each went to its best open
+// deal.
+export function stockDealsSummary(rows) {
+  const onOpen = rows.filter((row) => row.best !== null);
+  const sum = (list, pick) => roundCents(list.reduce((total, row) => total + (pick(row) || 0), 0));
+  return {
+    products: onOpen.length,
+    units: onOpen.reduce((total, row) => total + row.qty, 0),
+    cost: sum(onOpen, (row) => row.totalCost),
+    profit: sum(onOpen, (row) => row.best),
+    closedOnly: rows.length - onOpen.length,
+  };
 }
 
 // Other cash-outs: the server's matches (GET /api/cashouts/market/stock) for

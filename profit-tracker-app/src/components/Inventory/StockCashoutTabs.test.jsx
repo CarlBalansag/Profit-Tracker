@@ -62,8 +62,10 @@ describe.each([['desktop', false], ['phone', true]])('Inventory cash-out tabs (%
     expect(within(section).queryByText('Desk Lamp')).toBeNull();
     expect(within(section).getByText('$172.00')).toBeTruthy();
     expect(within(section).getByText('+$22.00')).toBeTruthy();
-    expect(within(section).getByText('+$44.00')).toBeTruthy();
-    expect(within(section).getByRole('link', { name: /Open deal/ }).getAttribute('href')).toBe('https://eb.example/d1');
+    expect(within(section).getAllByText('+$44.00').length).toBeGreaterThan(1); // the row and the summary
+    expect(within(section).getAllByText('$150.00').length).toBeGreaterThan(0); // your cost per unit
+    expect(within(section).getAllByText(/14.7%/).length).toBeGreaterThan(0);
+    expect(within(section).getByRole('link', { name: 'Open EB deal' }).getAttribute('href')).toBe('https://eb.example/d1');
 
     fireEvent.click(within(section).getByRole('button', { name: /Not this: hide EB deal/ }));
     expect(await within(section).findByText('None of your items are on a deal right now')).toBeTruthy();

@@ -8,7 +8,8 @@ import { useQuery } from '@tanstack/react-query';
 import { cashoutDealsQuery, useMarketStockOffers } from '../../hooks/useApi';
 import { roundCents } from '../../../../shared/finance.mjs';
 import { capacityLines, formatDealExpiry } from '../../utils/cashoutDeals';
-import { agoLabel, cashoutCandidates, hiddenKey, loadHidden, matchStockToDeals, matchStockToMarket, saveHidden } from '../../utils/stockDeals';
+import { agoLabel, cashoutCandidates, hiddenKey, loadHidden, matchStockToDeals, matchStockToMarket, saveHidden, stockDealsSummary } from '../../utils/stockDeals';
+import { useMatchMedia } from '../../hooks/useMatchMedia';
 import LoadError from '../UI/LoadError';
 
 const money = (value) => roundCents(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -69,15 +70,6 @@ const StockHeader = ({ row, children }) => (
   </div>
 );
 
-// Payout and profit numbers of one offer, wrapping as a 3-column grid.
-const OfferNumbers = ({ payout, profit, totalProfit, qty }) => (
-  <dl className="grid grid-cols-3 gap-2 text-center">
-    <div><dt className="text-[10px] uppercase tracking-wide text-[var(--dp-text-muted)]">Pays</dt><dd className="text-sm font-semibold text-[var(--dp-text-primary)] tabular-nums">{payout === null ? '—' : `$${money(payout)}`}</dd></div>
-    <div><dt className="text-[10px] uppercase tracking-wide text-[var(--dp-text-muted)]">Profit / unit</dt><dd className={`text-sm font-semibold tabular-nums ${profitTone(profit)}`}>{signed(profit)}</dd></div>
-    <div><dt className="text-[10px] uppercase tracking-wide text-[var(--dp-text-muted)]">All {qty}</dt><dd className={`text-sm font-semibold tabular-nums ${profitTone(totalProfit)}`}>{signed(totalProfit)}</dd></div>
-  </dl>
-);
-
 const Empty = ({ title, children }) => (
   <div className="card p-6 text-center">
     <p className="text-sm font-semibold text-[var(--dp-text-primary)]">{title}</p>
@@ -95,11 +87,162 @@ const HiddenNote = ({ count, onReset }) => (count > 0 ? (
 const Intro = ({ children }) => <p className="text-sm text-[var(--dp-text-secondary)]">{children}</p>;
 
 // ── My cash-outs ────────────────────────────────────────────────────────────
+const pct = (value) => (value === null || value === undefined ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(1)}%`);
+const TH = 'px-3 py-2.5 font-semibold';
+const TD = 'px-3 py-3 align-top';
+
+// Payout against the deal's listed retail price, as a quiet second line.
+const RetailGap = ({ overRetail }) => (overRetail === null || overRetail === undefined ? null : (
+  <span className={`block text-[11px] tabular-nums ${overRetail >= 0 ? 'text-[var(--dp-green-text)]' : 'text-[var(--dp-text-muted)]'}`}>
+    {overRetail === 0 ? 'at retail' : `${overRetail > 0 ? '+' : '-'}$${money(Math.abs(overRetail))} ${overRetail > 0 ? 'over' : 'under'} retail`}
+  </span>
+));
+
+const OfferBadges = ({ offer }) => (
+  <>
+    <Pill tone={stateTone[offer.state]}>{offer.state}</Pill>
+    {offer.isBest && <Pill tone="green">Best</Pill>}
+    <MatchTag level={offer.level} />
+  </>
+);
+
+const OfferActions = ({ offer, row, onHide }) => (
+  <span className="flex items-center justify-end gap-1">
+    {offer.dealUrl && (
+      <a href={offer.dealUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open ${offer.cashout} deal`}
+        className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--dp-accent-text)] hover:bg-[var(--dp-hover-bg)]">
+        Open deal <ExternalLink className="h-3.5 w-3.5" />
+      </a>
+    )}
+    <HideButton label={`Not this: hide ${offer.cashout} deal for ${row.name}`} onClick={onHide} />
+  </span>
+);
+
+// The product heading: name, then what's in stock and what it cost, and the
+// best open deal's profit on the right.
+const ProductHeader = ({ row }) => (
+  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+    <div className="min-w-0 flex-1 basis-56 space-y-1.5">
+      <h3 className="text-sm font-semibold text-[var(--dp-text-primary)] line-clamp-2 break-words">{row.name}</h3>
+      <div className="flex flex-wrap gap-1.5">
+        <Pill>{row.qty} in stock</Pill>
+        {row.unitCost !== null && <Pill>Cost ${money(row.unitCost)} / unit</Pill>}
+        {row.totalCost !== null && row.qty > 1 && <Pill>${money(row.totalCost)} total</Pill>}
+        {row.daysHeld !== null && <Pill tone={row.daysHeld > 30 ? 'warning' : 'neutral'}>Held {row.daysHeld}d</Pill>}
+      </div>
+    </div>
+    <div className="shrink-0 text-right">
+      <p className="text-[10px] uppercase tracking-wide text-[var(--dp-text-muted)]">{row.best === null ? 'No open deal' : `Best profit, all ${row.qty}`}</p>
+      {row.best !== null && (
+        <p className={`text-lg font-bold tabular-nums ${profitTone(row.best)}`}>
+          {signed(row.best)} <span className="text-xs font-semibold">{pct(row.bestRoi)}</span>
+        </p>
+      )}
+    </div>
+  </div>
+);
+
+// Tablet and up: one table row per deal.
+const OffersTable = ({ row, onHide }) => (
+  <div className="overflow-x-auto rounded-lg border border-[var(--dp-border)]">
+    <table className="w-full text-left text-sm">
+      <thead>
+        <tr className="border-b border-[var(--dp-border)] text-[10px] uppercase tracking-wider text-[var(--dp-text-muted)]">
+          <th className={TH}>Cash-out</th>
+          <th className={`${TH} w-[28%]`}>Deal item</th>
+          <th className={`${TH} text-right`}>Pays</th>
+          <th className={`${TH} text-right`}>Your cost</th>
+          <th className={`${TH} text-right`}>Profit / unit</th>
+          <th className={`${TH} text-right`}>ROI</th>
+          <th className={`${TH} text-right`}>All {row.qty}</th>
+          <th className={TH}>Ends / limit</th>
+          <th className={TH}><span className="sr-only">Actions</span></th>
+        </tr>
+      </thead>
+      <tbody className="divide-y divide-[var(--dp-border)]">
+        {row.offers.map((offer) => {
+          const ends = formatDealExpiry(offer.expiresAt);
+          const cap = capacityLines(offer.capacity)[0];
+          return (
+            <tr key={offer.id} className={offer.isBest ? 'bg-[var(--dp-green-bg)]' : ''}>
+              <td className={TD}>
+                <p className="font-semibold text-[var(--dp-text-primary)]">{offer.cashout}</p>
+                <div className="mt-1 flex flex-wrap gap-1"><OfferBadges offer={offer} /></div>
+              </td>
+              <td className={`${TD} text-xs text-[var(--dp-text-secondary)]`}><span className="line-clamp-2 break-words">{offer.itemName}</span></td>
+              <td className={`${TD} text-right tabular-nums`}>
+                <span className="font-semibold text-[var(--dp-text-primary)]">{offer.payout === null ? '—' : `$${money(offer.payout)}`}</span>
+                <RetailGap overRetail={offer.overRetail} />
+              </td>
+              <td className={`${TD} text-right tabular-nums text-[var(--dp-text-secondary)]`}>{row.unitCost === null ? '—' : `$${money(row.unitCost)}`}</td>
+              <td className={`${TD} text-right font-semibold tabular-nums ${profitTone(offer.profit)}`}>{signed(offer.profit)}</td>
+              <td className={`${TD} text-right tabular-nums ${profitTone(offer.roi)}`}>{pct(offer.roi)}</td>
+              <td className={`${TD} text-right font-semibold tabular-nums ${profitTone(offer.totalProfit)}`}>{signed(offer.totalProfit)}</td>
+              <td className={`${TD} text-xs text-[var(--dp-text-secondary)]`}>
+                {ends && !ends.expired ? <span className={`block whitespace-nowrap ${ends.urgent ? 'text-[var(--dp-warning-text)]' : ''}`}>{ends.date} · {ends.note}</span> : <span className="block">—</span>}
+                {cap && <span className="block whitespace-nowrap text-[var(--dp-text-muted)]">{cap}</span>}
+              </td>
+              <td className={TD}><OfferActions offer={offer} row={row} onHide={() => onHide(offer)} /></td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  </div>
+);
+
+const Stat = ({ label, children, tone }) => (
+  <div className="rounded-lg bg-[var(--dp-neutral-bg)] px-2 py-1.5 text-center">
+    <dt className="text-[10px] uppercase tracking-wide text-[var(--dp-text-muted)]">{label}</dt>
+    <dd className={`text-sm font-semibold tabular-nums ${tone || 'text-[var(--dp-text-primary)]'}`}>{children}</dd>
+  </div>
+);
+
+// Phones: one card per deal.
+const OfferCards = ({ row, onHide }) => (
+  <ul className="space-y-2">
+    {row.offers.map((offer) => {
+      const cap = capacityLines(offer.capacity)[0];
+      return (
+        <li key={offer.id} className={`rounded-lg border p-3 space-y-2 ${offer.isBest ? 'border-[color:var(--dp-green-text)]' : 'border-[var(--dp-border)]'}`}>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-semibold text-[var(--dp-text-primary)]">{offer.cashout}</span>
+            <OfferBadges offer={offer} />
+          </div>
+          <p className="text-xs text-[var(--dp-text-secondary)] line-clamp-2 break-words">{offer.itemName}</p>
+          <dl className="grid grid-cols-2 gap-1.5">
+            <Stat label="Pays">{offer.payout === null ? '—' : `$${money(offer.payout)}`}</Stat>
+            <Stat label="Your cost">{row.unitCost === null ? '—' : `$${money(row.unitCost)}`}</Stat>
+            <Stat label={`Profit / unit · ${pct(offer.roi)}`} tone={profitTone(offer.profit)}>{signed(offer.profit)}</Stat>
+            <Stat label={`All ${row.qty}`} tone={profitTone(offer.totalProfit)}>{signed(offer.totalProfit)}</Stat>
+          </dl>
+          <RetailGap overRetail={offer.overRetail} />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <EndsPill expiresAt={offer.expiresAt} />
+            {cap && <Pill>{cap}</Pill>}
+          </div>
+          <OfferActions offer={offer} row={row} onHide={() => onHide(offer)} />
+        </li>
+      );
+    })}
+  </ul>
+);
+
+const SummaryTile = ({ label, value, sub, tone }) => (
+  <div className="card p-3">
+    <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--dp-text-muted)]">{label}</p>
+    <p className={`mt-1 text-lg font-bold tabular-nums ${tone || 'text-[var(--dp-text-primary)]'}`}>{value}</p>
+    {sub && <p className="text-[11px] text-[var(--dp-text-secondary)]">{sub}</p>}
+  </div>
+);
+
 export function MyCashoutsPanel({ groups }) {
   const { data, isLoading, isError, refetch } = useQuery({ ...cashoutDealsQuery(), staleTime: 1000 * 60 * 2 });
   const { hidden, hide, reset } = useHiddenMatches();
+  const isPhone = useMatchMedia('(max-width: 767px)');
   const candidates = useMemo(() => cashoutCandidates(data?.results), [data]);
   const rows = useMemo(() => matchStockToDeals(groups, candidates, hidden), [groups, candidates, hidden]);
+  const summary = useMemo(() => stockDealsSummary(rows), [rows]);
 
   if (isLoading) return <Empty title="Checking your cash-outs…" />;
   if (isError) return <LoadError title="Cash-out deals" what="your cash-out deals" onRetry={() => refetch()} />;
@@ -112,6 +255,14 @@ export function MyCashoutsPanel({ groups }) {
     <section className="space-y-3" aria-label="Cash-outs taking my items">
       <Intro>Deals on your connected cash-outs for items you have in stock, matched by name. Profit is the payout minus what each unit cost you.</Intro>
       {failed.length > 0 && <p className="text-xs text-[var(--dp-warning-text)]">Couldn't load {failed.map((r) => r.connection?.displayName || r.connection?.provider).join(', ')} just now; those deals aren't included.</p>}
+      {rows.length > 0 && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <SummaryTile label="On an open deal" value={`${summary.products} ${summary.products === 1 ? 'item' : 'items'}`} sub={`${summary.units} ${summary.units === 1 ? 'unit' : 'units'} in stock`} />
+          <SummaryTile label="Their cost" value={`$${money(summary.cost)}`} sub="What those units cost you" />
+          <SummaryTile label="Profit at best deals" value={signed(summary.profit)} tone={profitTone(summary.profit)} sub="If each goes to its best open deal" />
+          <SummaryTile label="Return" value={summary.cost > 0 ? pct(Math.round((summary.profit / summary.cost) * 1000) / 10) : '—'} tone={profitTone(summary.profit)} sub={summary.closedOnly ? `${summary.closedOnly} more only on full or closed deals` : 'On what they cost'} />
+        </div>
+      )}
       <HiddenNote count={hidden.size} onReset={reset} />
       {rows.length === 0 ? (
         <Empty title="None of your items are on a deal right now">When a connected cash-out lists something you have in stock, it shows up here.</Empty>
@@ -119,35 +270,10 @@ export function MyCashoutsPanel({ groups }) {
         <ul className="space-y-3">
           {rows.map((row) => (
             <li key={row.name} className="card p-4 space-y-3">
-              <StockHeader row={row} />
-              <ul className="space-y-2">
-                {row.offers.map((offer) => {
-                  const cap = capacityLines(offer.capacity)[0];
-                  return (
-                    <li key={offer.id} className="rounded-lg border border-[var(--dp-border)] p-3 space-y-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-sm font-semibold text-[var(--dp-text-primary)]">{offer.cashout}</span>
-                        <Pill tone={stateTone[offer.state]}>{offer.state}</Pill>
-                        <MatchTag level={offer.level} />
-                      </div>
-                      <p className="text-xs text-[var(--dp-text-secondary)] line-clamp-2 break-words">{offer.itemName}</p>
-                      <OfferNumbers payout={offer.payout} profit={offer.profit} totalProfit={offer.totalProfit} qty={row.qty} />
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <EndsPill expiresAt={offer.expiresAt} />
-                        {cap && <Pill>{cap}</Pill>}
-                        <span className="ml-auto flex items-center gap-1">
-                          {offer.dealUrl && (
-                            <a href={offer.dealUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--dp-accent-text)] hover:bg-[var(--dp-hover-bg)]">
-                              Open deal <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
-                          )}
-                          <HideButton label={`Not this: hide ${offer.cashout} deal for ${row.name}`} onClick={() => hide(row.name, offer.id)} />
-                        </span>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+              <ProductHeader row={row} />
+              {isPhone
+                ? <OfferCards row={row} onHide={(offer) => hide(row.name, offer.id)} />
+                : <OffersTable row={row} onHide={(offer) => hide(row.name, offer.id)} />}
             </li>
           ))}
         </ul>
