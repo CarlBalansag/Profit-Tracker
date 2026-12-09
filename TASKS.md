@@ -4,3 +4,4 @@ Shared ledger for agents/developers working on different branches at the same ti
 
 | Branch | Task | Files / folders owned | Status | Started |
 |---|---|---|---|---|
+| feat-tracking-bulk-status | Change the status of every item sharing a tracking number at once (Statuses + Shipping) | profit-tracker-api/services/trackingStatusChange.js (new), profit-tracker-api/routes/sales.js + routes/inventory.js (one new POST route each), profit-tracker-app/src/pages/Statuses.jsx (group card), profit-tracker-app/src/pages/Shipping.jsx (rows), profit-tracker-app/src/components/UI/GroupStatusChange* (new), tests for these | In progress | 2026-12-09 |
