@@ -28,6 +28,8 @@ import StoreAccountTag from '../components/UI/StoreAccountTag';
 import TodoSummary from '../components/Dashboard/TodoSummary';
 import DashboardGoalsCard from '../components/Goals/DashboardGoalsCard';
 import DateRangePicker from '../components/Dashboard/DateRangePicker';
+import { NotesButton, NotesDialog } from '../components/Dashboard/DashboardNotes';
+import { useDashboardNote } from '../hooks/useDashboardNote';
 import { isValidRange, rangeLabel } from '../utils/dateRange';
 import { useMatchMedia } from '../hooks/useMatchMedia';
 
@@ -204,6 +206,10 @@ const Dashboard = () => {
     setRangePickerOpen(false);
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Notes: kept here so the dialog stays open when the header re-lays out.
+  const note = useDashboardNote(user?.id);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const notesDialog = notesOpen && <NotesDialog note={note} onClose={() => setNotesOpen(false)} />;
   const [lastUpdated, setLastUpdated] = useState(null);
   const [trendMode, setTrendMode] = useState('period'); // 'period' | 'cumulative'
   // Line or Bar, remembered with the filters.
@@ -1052,6 +1058,11 @@ const Dashboard = () => {
               onClose={() => setRangePickerOpen(false)}
             />
 
+            <NotesButton
+              note={note}
+              onOpen={() => setNotesOpen(true)}
+              className="flex items-center justify-center w-9 h-9 rounded-xl text-white/30 hover:text-[#d8a65a] hover:bg-white/[0.06] border border-white/[0.06] transition-all"
+            />
             <button
               aria-label="Dashboard settings"
               onClick={() => setSettingsOpen(true)}
@@ -1077,6 +1088,8 @@ const Dashboard = () => {
 
         {/* Under the Status Pipeline (part of the grid above). */}
         <TodoSummary isGlass />
+
+        {notesDialog}
 
         {settingsOpen && (
           <DashboardSettingsModal
@@ -1105,6 +1118,14 @@ const Dashboard = () => {
     >
       <Settings className="w-4 h-4" aria-hidden="true" />
     </button>
+  );
+
+  const notesButton = (
+    <NotesButton
+      note={note}
+      onOpen={() => setNotesOpen(true)}
+      className="flex items-center justify-center w-9 h-9 rounded-full bg-[var(--dp-card-bg)] text-[var(--dp-text-secondary)] dp-elevated hover:text-[var(--dp-text-primary)] transition-colors"
+    />
   );
 
   if (isLoading) return <PageLoader variant="dashboard" />;
@@ -1143,7 +1164,7 @@ const Dashboard = () => {
           </p>
         </div>
 
-        {isPhone && settingsButton}
+        {isPhone && <div className="flex items-center gap-2">{notesButton}{settingsButton}</div>}
 
         <div className="col-span-2 flex flex-wrap items-center gap-2 sm:ml-auto">
           {/* Mode Filters */}
@@ -1209,6 +1230,7 @@ const Dashboard = () => {
             </button>
           </div>
           {/* Wider screens: settings ends the filter row. */}
+          {!isPhone && notesButton}
           {!isPhone && settingsButton}
           </div>
           </MotionConfig>
@@ -1251,6 +1273,8 @@ const Dashboard = () => {
       ))}
 
 
+
+      {notesDialog}
 
       {/* Settings Modal */}
       {settingsOpen && (

@@ -73,6 +73,7 @@ model User {
   email_matches          EmailMatch[]
   email_rules            EmailMerchantRule[]
   email_store_candidates EmailStoreCandidate[]
+  dashboard_note         DashboardNote?
 }
 
 // A per-user bearer token for the MCP server (AI assistant access), separate
@@ -1645,4 +1646,14 @@ model ClientRequest {
 
   @@unique([user_id, request_id])
   @@index([created_at])
+}
+
+// The user's own reminders, typed in the Dashboard notes dialog. One per user,
+// made on the first save. updated_at is also the version a save must match, so
+// a phone and a laptop editing at once can't silently overwrite each other.
+model DashboardNote {
+  user_id    String   @id
+  user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  body       String
+  updated_at DateTime
 }
