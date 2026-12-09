@@ -16,6 +16,15 @@ import LoadError from '../components/UI/LoadError';
 import { useMatchMedia } from '../hooks/useMatchMedia';
 import QuickStatusSelect from '../components/UI/QuickStatusSelect';
 import ItemNameButton from '../components/UI/ItemNameButton';
+import { SlideTabs } from '../components/UI/FormBits';
+import { MyCashoutsPanel, OtherCashoutsPanel } from '../components/Inventory/StockCashoutTabs';
+
+// The page's tabs: the stock list, then which cash-outs take those items.
+const TABS = [
+  { id: 'stock', label: 'In stock' },
+  { id: 'mine', label: 'My cash-outs' },
+  { id: 'other', label: 'Other cash-outs' },
+];
 
 // The batch whose return window runs out first, so a collapsed group still
 // warns about it. Closed windows only count when no batch is still open.
@@ -240,6 +249,7 @@ const money = (value) => roundCents(value).toLocaleString(undefined, { minimumFr
 const Inventory = () => {
   const { data: rawInventory = [], isLoading, isLoadingError, refetch } = useInventory();
   const [expandedGroups, setExpandedGroups] = useState(new Set());
+  const [tab, setTab] = useState('stock');
   const isPhone = useMatchMedia('(max-width: 767px)');
   const toggleGroup = (name) => setExpandedGroups(prev => {
     const next = new Set(prev);
@@ -330,6 +340,14 @@ const Inventory = () => {
         <StatCard label="Active Listings" value={`${activeListings} units`} sub="Currently listed for sale" icon={ListChecks} tone="amber" />
       </div>
       
+      <div className="inventory-tabs">
+        <SlideTabs tabs={TABS} value={tab} onChange={setTab} label="Inventory views" />
+      </div>
+
+      {tab === 'mine' && <MyCashoutsPanel groups={grouped} />}
+      {tab === 'other' && <OtherCashoutsPanel groups={grouped} />}
+
+      {tab === 'stock' && (<>
       {/* Filters Card */}
       <div className="card p-4 animate-in slide-in-from-bottom-4 duration-500 fade-in delay-300 fill-mode-both">
         <div className="flex flex-col md:flex-row gap-3">
@@ -561,6 +579,7 @@ const Inventory = () => {
         </table>
       </div>
       )}
+      </>)}
 
     </div>
   );
