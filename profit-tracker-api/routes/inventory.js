@@ -10,6 +10,7 @@ const { saleTaxFields } = require('../services/saleTax');
 const { withReceiptLink } = require('../services/privateReceipts');
 const { checkTrackingRateLimit, refreshSharedTracking } = require('../services/tracking');
 const statusTransitions = require('../services/statusTransitions');
+const { changeStatusByTracking } = require('../services/trackingStatusChange');
 const { cancelPurchase } = require('../services/cancelPurchase');
 const activityLog = require('../services/activityLog');
 const { deletedPurchaseRefs } = require('../services/purchaseRefs');
@@ -676,6 +677,19 @@ router.delete('/:id', isAuthenticated, async (req, res, next) => {
     res.json({ success: true, activity_id: activity?.id ?? null, ...(cashoutWarning ? { cashout_warning: cashoutWarning } : {}) });
   } catch (err) {
     console.error('DELETE inventory error:', err);
+    next(err);
+  }
+});
+
+// POST /api/inventory/tracking-status - change every purchase in one package (same
+// tracking number) to one status at once. Skips the ones that can't take it and
+// says why; all or none, one Activity entry with one Undo.
+router.post('/tracking-status', isAuthenticated, async (req, res, next) => {
+  try {
+    const result = await changeStatusByTracking(prisma, { kind: 'inventory', userId: req.user.id, body: req.body });
+    if (result.changed.length) queueCalendarFeed(req.user.id);
+    res.json({ changed: result.changed, skipped: result.skipped, activity_id: result.activity?.id ?? null });
+  } catch (err) {
     next(err);
   }
 });

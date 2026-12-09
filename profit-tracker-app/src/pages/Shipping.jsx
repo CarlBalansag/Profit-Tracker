@@ -8,6 +8,9 @@ import ExtraBoxes from '../components/Sales/ExtraBoxes';
 import { NOT_TRACKABLE_MESSAGE } from '../utils/trackingStatus';
 import ItemNameButton from '../components/UI/ItemNameButton';
 import { useShownAccount } from '../hooks/useShownAccount';
+import QuickStatusSelect from '../components/UI/QuickStatusSelect';
+import GroupStatusChange from '../components/UI/GroupStatusChange';
+import { normalizeTracking } from '../data/groupStatusChange';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────
 function timeAgo(iso) {
@@ -261,6 +264,10 @@ function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving, inP
             </a>
           )}
         </div>
+        {/* This item's own status, the same dropdown a Statuses card has. */}
+        {row.record && (
+          <QuickStatusSelect record={row.record} kind={row.kind} className="mt-2 md:ml-auto md:max-w-56" />
+        )}
       </td>
     </tr>
   );
@@ -271,8 +278,10 @@ function groupByTracking(rows) {
   const order = [];
   const map = new Map();
   for (const row of rows) {
-    if (!map.has(row.trackingNumber)) { map.set(row.trackingNumber, []); order.push(row.trackingNumber); }
-    map.get(row.trackingNumber).push(row);
+    // Same number typed differently (case, spaces) is the same package.
+    const key = normalizeTracking(row.trackingNumber);
+    if (!map.has(key)) { map.set(key, []); order.push(key); }
+    map.get(key).push(row);
   }
   return order.map(key => map.get(key));
 }
@@ -361,6 +370,16 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
               </a>
             )}
           </div>
+          {/* Every item in this package to one status at once. Each item still
+              has its own dropdown once the package is opened. */}
+          {first.record && items.every(i => i.kind === first.kind && i.record) && (
+            <GroupStatusChange
+              records={items.map(i => i.record)}
+              kind={first.kind}
+              trackingNumber={first.trackingNumber}
+              className="mt-2 md:ml-auto md:max-w-56"
+            />
+          )}
         </td>
       </tr>
       {/* Each member is the exact same TrackedRow a standalone tracked item
@@ -553,6 +572,8 @@ export default function Shipping() {
     trackingInfo: inv.tracking_info || null,
     // Shipped (the store said so) but the number isn't known yet.
     shipped: inv.receiving_status === 'INBOUND',
+    kind: 'inventory',
+    record: inv,
   }));
 
   const outboundRows = sales.filter(sale => OUTBOUND_WORKFLOW_STATUSES.includes(sale.workflow_status)).map(sale => ({
@@ -569,6 +590,8 @@ export default function Shipping() {
     trackingInfo: sale.tracking_info || null,
     // For the boxes beyond the first, when it shipped in more than one.
     sale,
+    kind: 'sale',
+    record: sale,
   }));
 
   // Returns true only when the write landed. The Tracked row's inline editor uses
