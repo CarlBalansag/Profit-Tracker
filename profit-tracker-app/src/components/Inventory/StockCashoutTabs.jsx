@@ -54,7 +54,7 @@ const EndsPill = ({ expiresAt }) => {
 
 const HideButton = ({ onClick, label }) => (
   <button type="button" onClick={onClick} aria-label={label} title="Not this product: hide this match on this device"
-    className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--dp-text-secondary)] hover:bg-[var(--dp-hover-bg)]">
+    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--dp-text-secondary)] hover:bg-[var(--dp-hover-bg)]">
     <EyeOff className="h-3.5 w-3.5" /> Not this
   </button>
 );
@@ -93,7 +93,7 @@ const TD = 'px-4 py-3 align-top';
 
 // Payout against the deal's listed retail price, as a quiet second line.
 const RetailGap = ({ overRetail }) => (overRetail === null || overRetail === undefined ? null : (
-  <span className={`block text-[11px] tabular-nums ${overRetail >= 0 ? 'text-[var(--dp-green-text)]' : 'text-[var(--dp-text-muted)]'}`}>
+  <span className={`block whitespace-nowrap text-[11px] tabular-nums ${overRetail >= 0 ? 'text-[var(--dp-green-text)]' : 'text-[var(--dp-text-muted)]'}`}>
     {overRetail === 0 ? 'at retail' : `${overRetail > 0 ? '+' : '-'}$${money(Math.abs(overRetail))} ${overRetail > 0 ? 'over' : 'under'} retail`}
   </span>
 ));
@@ -106,8 +106,8 @@ const OfferBadges = ({ offer }) => (
   </>
 );
 
-const OfferActions = ({ offer, row, onHide }) => (
-  <span className="flex items-center justify-end gap-1">
+const OfferActions = ({ offer, row, onHide, stacked = false }) => (
+  <span className={`flex justify-end gap-1 whitespace-nowrap ${stacked ? 'flex-col items-end' : 'items-center'}`}>
     {offer.dealUrl && (
       <a href={offer.dealUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open ${offer.cashout} deal`}
         className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--dp-accent-text)] hover:bg-[var(--dp-hover-bg)]">
@@ -182,7 +182,7 @@ const OffersTable = ({ row, onHide }) => (
                 {ends && !ends.expired ? <span className={`block whitespace-nowrap ${ends.urgent ? 'text-[var(--dp-warning-text)]' : ''}`}>{ends.date} · {ends.note}</span> : <span className="block">—</span>}
                 {cap && <span className="block whitespace-nowrap text-[var(--dp-text-muted)]">{cap}</span>}
               </td>
-              <td className={TD}><OfferActions offer={offer} row={row} onHide={() => onHide(offer)} /></td>
+              <td className={`${TD} w-px`}><OfferActions stacked offer={offer} row={row} onHide={() => onHide(offer)} /></td>
             </tr>
           );
         })}
