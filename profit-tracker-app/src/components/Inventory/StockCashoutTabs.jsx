@@ -88,8 +88,8 @@ const Intro = ({ children }) => <p className="text-sm text-[var(--dp-text-second
 
 // ── My cash-outs ────────────────────────────────────────────────────────────
 const pct = (value) => (value === null || value === undefined ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(1)}%`);
-const TH = 'px-3 py-2.5 font-semibold whitespace-nowrap';
-const TD = 'px-3 py-3 align-top';
+const TH = 'px-4 py-2.5 font-semibold whitespace-nowrap';
+const TD = 'px-4 py-3 align-top';
 
 // Payout against the deal's listed retail price, as a quiet second line.
 const RetailGap = ({ overRetail }) => (overRetail === null || overRetail === undefined ? null : (
@@ -150,12 +150,12 @@ const OffersTable = ({ row, onHide }) => (
         <tr className="border-b border-[var(--dp-border)] text-[10px] uppercase tracking-wider text-[var(--dp-text-muted)]">
           <th className={TH}>Cash-out</th>
           <th className={`${TH} w-[28%]`}>Deal item</th>
-          <th className={`${TH} text-right`}>Pays</th>
-          <th className={`${TH} text-right`}>Your cost</th>
-          <th className={`${TH} text-right`}>Profit / unit</th>
-          <th className={`${TH} text-right`}>ROI</th>
-          <th className={`${TH} text-right`}>All {row.qty}</th>
-          <th className={TH}>Ends / limit</th>
+          <th className={`${TH} text-center`}>Pays</th>
+          <th className={`${TH} text-center`}>Your cost</th>
+          <th className={`${TH} text-center`}>Profit / unit</th>
+          <th className={`${TH} text-center`}>ROI</th>
+          <th className={`${TH} text-center`}>All {row.qty}</th>
+          <th className={`${TH} pl-6 text-center`}>Ends / limit</th>
           <th className={TH}><span className="sr-only">Actions</span></th>
         </tr>
       </thead>
@@ -170,15 +170,15 @@ const OffersTable = ({ row, onHide }) => (
                 <div className="mt-1 flex flex-wrap gap-1"><OfferBadges offer={offer} /></div>
               </td>
               <td className={`${TD} text-xs text-[var(--dp-text-secondary)]`}><span className="line-clamp-2 break-words">{offer.itemName}</span></td>
-              <td className={`${TD} text-right tabular-nums`}>
+              <td className={`${TD} text-center tabular-nums`}>
                 <span className="font-semibold text-[var(--dp-text-primary)]">{offer.payout === null ? '—' : `$${money(offer.payout)}`}</span>
                 <RetailGap overRetail={offer.overRetail} />
               </td>
-              <td className={`${TD} text-right tabular-nums text-[var(--dp-text-secondary)]`}>{row.unitCost === null ? '—' : `$${money(row.unitCost)}`}</td>
-              <td className={`${TD} text-right font-semibold tabular-nums ${profitTone(offer.profit)}`}>{signed(offer.profit)}</td>
-              <td className={`${TD} text-right tabular-nums ${profitTone(offer.roi)}`}>{pct(offer.roi)}</td>
-              <td className={`${TD} text-right font-semibold tabular-nums ${profitTone(offer.totalProfit)}`}>{signed(offer.totalProfit)}</td>
-              <td className={`${TD} text-xs text-[var(--dp-text-secondary)]`}>
+              <td className={`${TD} text-center tabular-nums text-[var(--dp-text-secondary)]`}>{row.unitCost === null ? '—' : `$${money(row.unitCost)}`}</td>
+              <td className={`${TD} text-center font-semibold tabular-nums ${profitTone(offer.profit)}`}>{signed(offer.profit)}</td>
+              <td className={`${TD} text-center tabular-nums ${profitTone(offer.roi)}`}>{pct(offer.roi)}</td>
+              <td className={`${TD} text-center font-semibold tabular-nums ${profitTone(offer.totalProfit)}`}>{signed(offer.totalProfit)}</td>
+              <td className={`${TD} pl-6 text-center text-xs text-[var(--dp-text-secondary)]`}>
                 {ends && !ends.expired ? <span className={`block whitespace-nowrap ${ends.urgent ? 'text-[var(--dp-warning-text)]' : ''}`}>{ends.date} · {ends.note}</span> : <span className="block">—</span>}
                 {cap && <span className="block whitespace-nowrap text-[var(--dp-text-muted)]">{cap}</span>}
               </td>
