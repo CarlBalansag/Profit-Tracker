@@ -122,7 +122,7 @@ const GroupStatusChange = ({ records, kind, trackingNumber, className = '' }) =>
             role="dialog"
             aria-modal="true"
             aria-label="Change all with this tracking"
-            className="relative w-full max-w-sm rounded-2xl bg-[var(--dp-card-bg)] border border-[color:var(--dp-border)] dp-elevated flex flex-col text-[var(--dp-text-primary)] overflow-y-auto"
+            className="relative w-full max-w-sm text-left rounded-2xl bg-[var(--dp-card-bg)] border border-[color:var(--dp-border)] dp-elevated flex flex-col text-[var(--dp-text-primary)] overflow-y-auto"
           >
             <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-4 border-b border-[color:var(--dp-border)]">
               <h2 className="text-base font-semibold">
