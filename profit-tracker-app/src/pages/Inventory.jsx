@@ -22,8 +22,10 @@ import { MyCashoutsPanel, OtherCashoutsPanel } from '../components/Inventory/Sto
 // The page's tabs: the stock list, then which cash-outs take those items.
 const TABS = [
   { id: 'stock', label: 'In stock' },
-  { id: 'mine', label: 'My cash-outs' },
-  { id: 'other', label: 'Other cash-outs' },
+  // "cash-outs" stays whole: a narrow phone breaks the label at the space,
+  // never after the hyphen.
+  { id: 'mine', label: <>My <span className="whitespace-nowrap">cash-outs</span></> },
+  { id: 'other', label: <>Other <span className="whitespace-nowrap">cash-outs</span></> },
 ];
 
 // The batch whose return window runs out first, so a collapsed group still

@@ -180,6 +180,27 @@ describe('POST /api/sales/tracking-status', () => {
     }
     for (const sale of [a, b, c]) expect(byId('sales', sale.id).workflow_status).toBe('OUTBOUND');
   });
+  it('skips a sale with no status yet and a fully returned sale whose units are back in stock', async () => {
+    const { a, b, c } = seedSales();
+    Object.assign(byId('sales', b.id), { workflow_status: null });
+    Object.assign(byId('sales', c.id), { restored_qty: byId('sales', c.id).quantity, workflow_status: 'OUTBOUND' });
+    const res = await bulk('sales', { tracking_number: TRACKING, ids: [a.id, b.id, c.id], status: 'SCANNED_IN' });
+    expect(res.status).toBe(200);
+    expect(res.body.changed).toEqual([a.id]);
+    expect(res.body.skipped.map((s) => s.id)).toEqual([b.id, c.id]);
+    expect(res.body.skipped[0].reason).toMatch(/no status yet/);
+    expect(byId('sales', c.id).workflow_status).toBe('OUTBOUND');
+    expect(byId('sales', c.id).restored_qty).toBe(byId('sales', c.id).quantity);
+  });
+
+  it('counts a repeated id once', async () => {
+    const { a } = seedSales();
+    const activityBefore = harness.db.activityLog.length;
+    const res = await bulk('sales', { tracking_number: TRACKING, ids: [a.id, a.id], status: 'SCANNED_IN' });
+    expect(res.status).toBe(200);
+    expect(res.body.changed).toEqual([a.id]);
+    expect(harness.db.activityLog.length).toBe(activityBefore + 1);
+  });
 });
 
 describe('POST /api/inventory/tracking-status', () => {
@@ -211,5 +232,32 @@ describe('POST /api/inventory/tracking-status', () => {
   it('rejects a sale status for purchases', async () => {
     const { first } = seedPurchases();
     expect((await bulk('inventory', { tracking_number: TRACKING, ids: [first.id], status: 'PAID' })).status).toBe(400);
+  });
+  it("rejects another user's purchase with 404, and one Undo puts every purchase back", async () => {
+    const { first, second } = seedPurchases();
+    const foreign = await harness.prisma.inventory.create({
+      data: { user_id: harness.ids.other, product_name: 'Not yours', unit_purchase_cost: 5, qty_purchased: 1, qty_on_hand: 1, receiving_status: 'INBOUND', tracking_number: TRACKING },
+    });
+    const denied = await bulk('inventory', { tracking_number: TRACKING, ids: [first.id, foreign.id], status: 'ON_HAND' });
+    expect(denied.status).toBe(404);
+    expect(byId('inventory', first.id).receiving_status).toBe('INBOUND');
+    expect(byId('inventory', foreign.id).receiving_status).toBe('INBOUND');
+
+    const res = await bulk('inventory', { tracking_number: TRACKING, ids: [first.id, second.id], status: 'ON_HAND' });
+    expect(res.status).toBe(200);
+    const undone = await send('POST', `/api/activity/${res.body.activity_id}/undo`);
+    expect(undone.status).toBe(200);
+    expect(byId('inventory', first.id).receiving_status).toBe('INBOUND');
+    expect(byId('inventory', second.id).receiving_status).toBe('INBOUND');
+  });
+
+  it('skips a purchase with no status and one already in that status', async () => {
+    const { first, second, cancelled } = seedPurchases();
+    Object.assign(byId('inventory', second.id), { receiving_status: null });
+    Object.assign(byId('inventory', cancelled.id), { cancelled_at: null, receiving_status: 'ON_HAND' });
+    const res = await bulk('inventory', { tracking_number: TRACKING, ids: [first.id, second.id, cancelled.id], status: 'ON_HAND' });
+    expect(res.body.changed).toEqual([first.id]);
+    expect(res.body.skipped.map((s) => s.id)).toEqual([second.id, cancelled.id]);
+    expect(byId('inventory', second.id).receiving_status).toBeNull();
   });
 });
