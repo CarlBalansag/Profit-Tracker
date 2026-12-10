@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.68',
+    date: '2026-12-10',
+    notes: "Items that share a tracking number can now be moved to a new status all at once from Statuses or Shipping, with one Undo, and each item can still be changed on its own. Also new: Inventory tabs showing which cash-outs take the items you have in stock, and a note you can keep on your Dashboard.",
+  },
+  {
     version: '1.67',
     date: '2026-12-07',
     notes: "Cashout deal cards now group each product's open deals with how full each one is and which stores they take, and LA and Points4Days are checked for what they received: sales that match move to Waiting for Payment on their own, and anything that doesn't fit shows on your To-Do. Also new: choose what each Statuses card shows, a note icon on each Transactions and Inventory row for that record's own note, and EB prices for each item in a deal. Committing to EB from the app is paused for now, so Log Purchase only records the purchase.",
