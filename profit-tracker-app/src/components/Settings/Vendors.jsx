@@ -174,9 +174,22 @@ function VendorBadge({ name }) {
   );
 }
 
+// Purchases at a store marked tax exempt start with Tax Exempt ticked.
+function TaxExemptToggle({ id, checked, onChange }) {
+  return (
+    <div>
+      <label htmlFor={id} className="flex items-center gap-2.5 min-h-[44px] cursor-pointer select-none w-fit">
+        <input id={id} type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} className="w-4 h-4 rounded" />
+        <span className="text-sm text-gray-300">Tax-exempt purchases</span>
+      </label>
+      <p className="text-[11px] text-gray-500">New purchases from this vendor start with Tax Exempt ticked. You can still change it per purchase.</p>
+    </div>
+  );
+}
+
 // ─── Custom Add Vendor Modal ──────────────────────────────────────────────────
 function CustomModal({ onClose, onSave }) {
-  const [form, setForm] = useState({ name: '', type: 'Vendor', address: '', notes: '', default_return_days: '' });
+  const [form, setForm] = useState({ name: '', type: 'Vendor', address: '', notes: '', default_return_days: '', tax_exempt_place: false });
   const [saving, setSaving] = useState(false);
   const modalRef = useModalKeyboard(true, () => { if (!saving) onClose(); });
 
@@ -262,6 +275,8 @@ function CustomModal({ onClose, onSave }) {
             <p className="text-[11px] text-gray-500 mt-1">Fills in on new purchases from this vendor. You can still change it per purchase.</p>
           </div>
 
+          <TaxExemptToggle id="new-vendor-tax-exempt" checked={form.tax_exempt_place} onChange={v => setForm(f => ({ ...f, tax_exempt_place: v }))} />
+
           <div>
             <label className="block text-xs text-gray-400 mb-1.5">Notes</label>
             <textarea
@@ -297,6 +312,7 @@ function EditModal({ vendor, onClose, onSave }) {
     address: vendor.address || '',
     notes: vendor.notes || '',
     default_return_days: vendor.default_return_days ?? '',
+    tax_exempt_place: Boolean(vendor.tax_exempt_place),
   });
   const [saving, setSaving] = useState(false);
   const modalRef = useModalKeyboard(true, () => { if (!saving) onClose(); });
@@ -314,6 +330,7 @@ function EditModal({ vendor, onClose, onSave }) {
           address: form.address,
           notes: form.notes,
           default_return_days: form.default_return_days,
+          tax_exempt_place: form.tax_exempt_place,
         })
       });
       const successRes = await requireSuccessfulResponse(res, 'Could not update vendor');
@@ -375,6 +392,8 @@ function EditModal({ vendor, onClose, onSave }) {
             />
             <p className="text-[11px] text-gray-500 mt-1">Fills in on new purchases from this vendor. You can still change it per purchase.</p>
           </div>
+
+          <TaxExemptToggle id="vendor-tax-exempt" checked={form.tax_exempt_place} onChange={v => setForm(f => ({ ...f, tax_exempt_place: v }))} />
 
           <div>
             <label className="block text-xs text-gray-400 mb-1.5">Notes</label>
@@ -674,6 +693,9 @@ export function Vendors() {
                 </div>
                 {vendor.default_return_days != null && (
                   <p className="text-xs text-gray-400 mt-2">{vendor.default_return_days}-day returns</p>
+                )}
+                {vendor.tax_exempt_place && (
+                  <p className="text-xs text-green-400 mt-2">Tax-exempt purchases</p>
                 )}
                 {vendor.notes && (
                   <p className="text-xs text-gray-500 mt-2 italic">{vendor.notes}</p>
