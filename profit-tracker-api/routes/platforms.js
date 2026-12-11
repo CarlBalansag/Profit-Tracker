@@ -109,7 +109,10 @@ router.put('/:id', isAuthenticated, validateBody(updatePlatform), async (req, re
       ? (tax_exempt_place === true || tax_exempt_place === 'true')
       : existing.tax_exempt_place;
 
-    const taxChanging = tax_exempt_place !== undefined && newTaxExempt !== existing.tax_exempt_place;
+    // On a store you buy from (Vendor) the switch only pre-ticks Tax Exempt on
+    // new purchases; it rewrites sales only on places you sell to.
+    const taxChanging = tax_exempt_place !== undefined && newTaxExempt !== existing.tax_exempt_place
+      && existing.type !== 'Vendor';
     // A type change sets the cash-out preset, or clears it when leaving
     // Cashout; any other preset is kept.
     const typeChanging = type !== undefined && type !== null && type !== existing.type;
@@ -139,7 +142,7 @@ router.put('/:id', isAuthenticated, validateBody(updatePlatform), async (req, re
 
       // Bulk-update all sales for this platform when tax_exempt_place changes
       let bulk = { count: 0 };
-      if (tax_exempt_place !== undefined && newTaxExempt !== existing.tax_exempt_place) {
+      if (taxChanging) {
         bulk = await tx.sales.updateMany({
           where: { platform_id: req.params.id },
           data: newTaxExempt

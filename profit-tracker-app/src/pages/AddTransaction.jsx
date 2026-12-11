@@ -160,6 +160,7 @@ const DRAFT_KEY = 'add_transaction_draft';
     return_window_days: '',
     // Set once the person types in the box, so a vendor default never overwrites it.
     return_days_edited: false,
+    tax_exempt_edited: false,
     sales_tax: '',
     shipping_cost_inbound: '',
     fees: '',
@@ -345,6 +346,7 @@ const DRAFT_KEY = 'add_transaction_draft';
       gift_card_amount: recentTxn.gift_card_amount ?? prev.gift_card_amount,
       gift_card_cost: recentTxn.gift_card_cost ?? prev.gift_card_cost,
       tax_exempt: recentTxn.tax_exempt ?? prev.tax_exempt,
+      tax_exempt_edited: recentTxn.tax_exempt != null || prev.tax_exempt_edited,
       category: recentTxn.category ?? prev.category,
       vendor_id: recentTxn.vendor_id ?? prev.vendor_id,
       account_id: recentTxn.vendor_id ? (recentTxn.account_id ?? '') : prev.account_id,
@@ -723,6 +725,14 @@ const DRAFT_KEY = 'add_transaction_draft';
       ? prev
       : { ...prev, return_window_days: vendorReturnDays }));
   }, [vendorReturnDays, formData.return_days_edited]);
+
+  // A store marked "Tax-exempt purchases" ticks Tax Exempt until the person
+  // changes the box themselves.
+  const storeTaxExempt = Boolean(selectedVendor?.tax_exempt_place);
+  useEffect(() => {
+    if (formData.tax_exempt_edited) return;
+    setFormData(prev => (Boolean(prev.tax_exempt) === storeTaxExempt ? prev : { ...prev, tax_exempt: storeTaxExempt }));
+  }, [storeTaxExempt, formData.tax_exempt, formData.tax_exempt_edited]);
 
   const getCategoryRate = (card, vendorName) => {
     if (!card || !vendorName) return null;
@@ -1191,10 +1201,13 @@ const DRAFT_KEY = 'add_transaction_draft';
                 <input
                   type="checkbox"
                   checked={formData.tax_exempt}
-                  onChange={e => setFormData(p => ({ ...p, tax_exempt: e.target.checked }))}
+                  onChange={e => setFormData(p => ({ ...p, tax_exempt: e.target.checked, tax_exempt_edited: true }))}
                   className="w-4 h-4 rounded"
                 />
                 <span className="text-sm text-gray-300">Tax Exempt</span>
+                {storeTaxExempt && !formData.tax_exempt_edited && (
+                  <span className="text-xs text-gray-500">{selectedVendor.name}&apos;s setting</span>
+                )}
               </label>
             </div>
 

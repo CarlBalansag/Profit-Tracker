@@ -34,3 +34,22 @@ describe('Vendors: return window', () => {
     expect(await screen.findByText('30-day returns')).toBeInTheDocument();
   });
 });
+
+describe('Vendors: tax-exempt purchases', () => {
+  it('saves the switch and shows it on the store card', async () => {
+    mocks.apiFetch.mockImplementation(async (url, options) => (options?.method === 'PUT'
+      ? json({ ...vendor, tax_exempt_place: true }) : json([vendor])));
+    const { container } = render(<Vendors />);
+    await screen.findByText('Home Depot');
+    expect(screen.queryByText('Tax-exempt purchases')).not.toBeInTheDocument();
+    fireEvent.click(container.querySelector('.lucide-pen, .lucide-pencil, .lucide-edit-2, .lucide-square-pen').closest('button'));
+    const box = screen.getByLabelText('Tax-exempt purchases');
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/platforms/v1', expect.objectContaining({ method: 'PUT' })));
+    const [, options] = mocks.apiFetch.mock.calls.find(([url, o]) => url === '/api/platforms/v1' && o?.method === 'PUT');
+    expect(JSON.parse(options.body).tax_exempt_place).toBe(true);
+    expect(await screen.findByText('Tax-exempt purchases')).toBeInTheDocument();
+  });
+});
