@@ -1672,6 +1672,24 @@ describe('Cashout Page', () => {
       expect(screen.getByRole('checkbox', { name: 'Send tracking to EB Primary' })).not.toBeChecked();
     });
 
+    it('has no Commit button on a not-committed purchase while that cashout\'s commits are paused', () => {
+      currentProviders = [{ id: 'eb', name: 'ElectronicsBuyer', supportsCommits: false }];
+      const base = {
+        status: 'pending', send_tracking: true, external_deal_id: '5232', external_item_id: '1', quantity: 1,
+        created_at: new Date().toISOString(), tracking_codes: [], sale: { tracking_number: '1ZIN' },
+      };
+      // One row names its cashout, the other is matched through its connection.
+      currentCommitments = [
+        { ...base, id: 'p1', sale_id: 's1', connection: { display_name: 'EB Primary', provider: 'eb' } },
+        { ...base, id: 'p2', sale_id: 's2', connection_id: 'conn-1', connection: { display_name: 'EB Primary' }, commit_error: 'Paused' },
+      ];
+      render(<MemoryRouter><Cashout /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('tab', { name: /Commitments/i }));
+      expect(screen.queryByRole('button', { name: 'Commit' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2);
+    });
+
     it('does not offer Send tracking on a committed purchase whose Send tracking was off', () => {
       currentCommitments = [{
         id: 'a1', status: 'active', send_tracking: false, external_commitment_id: 'eb-1', external_deal_id: '5232', external_item_id: '1', quantity: 1,

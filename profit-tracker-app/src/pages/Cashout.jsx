@@ -196,6 +196,14 @@ export default function Cashout() {
     return aggregated;
   }, [dealsData, providers]);
 
+  // Cashouts whose commits are off here (EB while the app's commits are
+  // paused): a not-committed purchase on one gets no Commit button.
+  const commitsOff = useMemo(() => {
+    const providerIds = new Set(providers.filter((p) => p.supportsCommits === false).map((p) => p.id));
+    const connectionIds = new Set(connections.filter((c) => providerIds.has(c.provider)).map((c) => c.id));
+    return (commitment) => providerIds.has(commitment.connection?.provider) || connectionIds.has(commitment.connection_id);
+  }, [providers, connections]);
+
   const storeOptions = useMemo(
     () => dealStoreOptions(allDeals),
     [allDeals],
@@ -536,7 +544,7 @@ export default function Cashout() {
         )}
       </div>
 
-      {showCommitments && <CommitmentsPanel commitments={commitments} allDeals={allDeals} />}
+      {showCommitments && <CommitmentsPanel commitments={commitments} allDeals={allDeals} commitsOff={commitsOff} />}
 
       {showNewDeals && <NewDeals highlightId={highlightAlert} />}
 
@@ -1239,7 +1247,7 @@ function CommitSwitches({ commitment }) {
   );
 }
 
-function CommitmentsPanel({ commitments, allDeals }) {
+function CommitmentsPanel({ commitments, allDeals, commitsOff = () => false }) {
   const { deleteCommitment } = useCashoutMutations();
   const invalidate = useInvalidate();
   const [openGroups, setOpenGroups] = useState(() => new Set());
@@ -1396,7 +1404,7 @@ function CommitmentsPanel({ commitments, allDeals }) {
     <>
       {c.status === 'pending' && (
         <div className="inline-flex flex-wrap justify-end gap-1.5">
-          {c.sale?.tracking_number && c.auto_commit !== false && (
+          {c.sale?.tracking_number && c.auto_commit !== false && !commitsOff(c) && (
             <button type="button" onClick={() => offerPendingCommit(c.id)} className={PRIMARY_BTN}>
               {c.commit_error ? 'Try again' : 'Commit'}
             </button>
