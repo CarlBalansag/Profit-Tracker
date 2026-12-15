@@ -24,7 +24,7 @@ const { nextOnHand } = require('../services/transactionEdit');
 const { cancelPurchase } = require('../services/cancelPurchase');
 const { saleTaxFields } = require('../services/saleTax');
 const { detectCarrier } = require('../services/tracking');
-const { computeCardDashboard, nextDueDate } = require('../services/cardNetToPay');
+const { computeCardDashboard } = require('../services/cardNetToPay');
 const { recordChanges } = require('../services/changeLog');
 const { resolveRewardFields } = require('../services/cardRewards');
 const { autoUpdateFromCatalog, withCatalogFields } = require('../services/linkedCards');
@@ -1913,12 +1913,14 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     },
   }, async ({ month }) => {
     const { cards } = await computeCardDashboard(prisma, userId, month);
-    const now = new Date();
+    // The bill the To-Do list and Credit Card page show: due today or next,
+    // in the user's own time zone.
+    const today = await userToday();
     return jsonResult(cards.map((card) => ({
       card: card.name,
       last4: card.last4,
       net_to_pay: card.amountToPay,
-      due_date: toDateOnly(nextDueDate(card.due_day, now)),
+      due_date: card.due_day ? monthlyDates(card.due_day, today).next : null,
       // Rewards earned this month in dollars; for a points card, also the points.
       rewards_type: card.rewardType,
       rewards_earned: card.cashbackEarned,

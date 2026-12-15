@@ -146,6 +146,13 @@ describe('mark_card_bill_paid', () => {
     expect(data).toMatchObject({ due_date: today, key: bill.key });
   });
 
+  it('get_card_net_to_pay gives the same due date as the bill, due today included', async () => {
+    const { data: list } = await callTool('get_todos', {});
+    card().due_day = Number(list.today.slice(8));
+    const { data: cards } = await callTool('get_card_net_to_pay', {});
+    expect(cards.find((c) => c.card === 'QA Credit Card').due_date).toBe(list.today);
+  });
+
   it('a due day past the end of a short month falls on its last day', async () => {
     card().due_day = 31;
     const { isError, data } = await callTool('mark_card_bill_paid', { card: 'QA Credit Card', due_date: '2026-11-30' });
