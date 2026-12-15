@@ -1588,7 +1588,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       + 'Matches the number as the main tracking number or one of a sale\'s extra boxes, ignoring spaces and case. Items that can\'t take the status (already in it, no status yet, cancelled, a kind of sale with no such step) are listed in skipped and left alone. '
       + 'The rest change together with one Activity entry, so one Undo puts them all back. Only the status changes: no money, stock or tracking. '
       + 'kind is needed because a drop-shipped item can have the same number on its purchase and its sale. '
-      + 'CANCELLED, RETURNED and DISPUTED are refused (the user does those in the app), and so is PAID for a sale -- use mark_sale_paid. To change one item use update_shipment.',
+      + 'CANCELLED, RETURNED and DISPUTED are refused (the user does those in the app), and so is PAID for a sale -- use mark_sale_paid. A sale already paid is skipped, never moved back. Up to 200 items per package. To change one item use update_shipment.',
     inputSchema: z.object({
       tracking_number: z.string().min(1),
       kind: z.enum(['purchase', 'sale']),
@@ -1601,19 +1601,28 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       const key = normalizeTracking(tracking_number);
       const rows = kind === 'purchase'
         ? await prisma.inventory.findMany({ where: { user_id: userId }, select: { id: true, tracking_number: true } })
-        : await prisma.sales.findMany({ where: { inventory: { user_id: userId } }, select: { id: true, tracking_number: true, extra_tracking_numbers: true } });
-      const ids = rows.filter((r) => normalizeTracking(r.tracking_number) === key
-        || (r.extra_tracking_numbers || []).some((n) => normalizeTracking(n) === key)).map((r) => r.id);
-      if (!ids.length) throw catchupError(`No ${kind} has tracking number ${tracking_number.trim()}.`);
+        : await prisma.sales.findMany({ where: { inventory: { user_id: userId } }, select: { id: true, tracking_number: true, extra_tracking_numbers: true, workflow_status: true, paid_at: true, inventory: { select: { product_name: true } } } });
+      const inBox = rows.filter((r) => normalizeTracking(r.tracking_number) === key
+        || (r.extra_tracking_numbers || []).some((n) => normalizeTracking(n) === key));
+      if (!inBox.length) throw catchupError(`No ${kind} has tracking number ${tracking_number.trim()}.`);
+      if (inBox.length > TRACKING_MAX_ITEMS) {
+        throw catchupError(`${inBox.length} ${kind === 'purchase' ? 'purchases' : 'sales'} have this tracking number, more than ${TRACKING_MAX_ITEMS} can change at once. Change them in the app.`);
+      }
+      // A paid sale stays where it is: moving it back would leave its status
+      // disagreeing with the payment recorded on it.
+      const isPaid = (r) => kind === 'sale' && (r.paid_at || r.workflow_status === 'PAID');
+      const paidSkipped = inBox.filter(isPaid).map((r) => ({ id: r.id, product_name: r.inventory?.product_name || 'Item', reason: 'Already paid. Change it on its own card if it is wrong.' }));
+      const ids = inBox.filter((r) => !isPaid(r)).map((r) => r.id);
+      if (!ids.length) return jsonResult({ status: wanted, changed: [], skipped: paidSkipped.map((x) => ({ id: x.id, item: x.product_name, reason: x.reason })), activity_id: null });
       const result = await changeStatusByTracking(prisma, {
         kind: kind === 'purchase' ? 'inventory' : 'sale', userId, source: 'assistant',
-        body: { tracking_number, ids: ids.slice(0, TRACKING_MAX_ITEMS), status: wanted },
+        body: { tracking_number, ids, status: wanted },
       });
       await logWrite(userId, apiKeyId, 'change_status_by_tracking', { tracking_number, kind, status: wanted });
       return jsonResult({
         status: wanted,
         changed: result.changed,
-        skipped: result.skipped.map((s) => ({ id: s.id, item: s.product_name, reason: s.reason })),
+        skipped: [...paidSkipped, ...result.skipped].map((x) => ({ id: x.id, item: x.product_name, reason: x.reason })),
         activity_id: result.activity?.id ?? null,
       });
     } catch (err) {
@@ -1623,12 +1632,12 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
 
   server.registerTool('list_stock_cashout_matches', {
     description: 'Which connected cash-outs are taking the items the user has in stock, and for how much -- the Inventory page\'s My cash-outs tab. '
-      + 'Each in-stock item (grouped by name, like the Inventory page) lists the matching deals with payout, profit_per_unit and total_profit against what a unit cost, roi_pct, and state (Open, or Closed when expired, full or not taking units). '
+      + 'Each in-stock item (grouped by name, like the Inventory page) lists the matching deals with payout, profit_per_unit and total_profit against what a unit cost, roi_pct, and state (Open; Full; Locked, when the cash-out is not taking more from you right now; or Closed). '
       + 'Purchases have no UPC, so matching is by name: match is "strong" or "possible" (a best guess for the user to check). best_total_profit is the best Open deal\'s, or null. '
       + 'Deals are as last checked (see connections.synced_at); this never forces a new check. Read-only.',
     inputSchema: {
       cashout: z.string().optional().describe('Only this connected cash-out (display name, partial, case-insensitive).'),
-      open_only: z.boolean().optional().describe('Leave out Closed deals. Default false.'),
+      open_only: z.boolean().optional().describe('Only Open deals. Default false.'),
       limit: z.number().int().min(1).max(200).optional().describe('Items returned, best first. Default all.'),
     },
   }, async ({ cashout, open_only: openOnly, limit }) => {
@@ -1639,13 +1648,18 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       const candidates = [];
       for (const { deal } of deals) {
         if (query && !deal.cashout.toLowerCase().includes(query)) continue;
-        const open = (deal.status || 'active') === 'active' && deal.available !== false && !deal.is_expired && !deal.capacity?.full;
+        // The same words as the app's My cash-outs tab (stockDeals.js dealState).
+        let state = 'Open';
+        if (deal.capacity?.full) state = 'Full';
+        else if ((deal.status || 'active') !== 'active' || deal.available === false || deal.is_expired) state = 'Closed';
+        else if (deal.capacity?.locked) state = 'Locked';
+        const open = state === 'Open';
         if (openOnly && !open) continue;
         const items = deal.items.length ? deal.items : [{ item_id: null, name: deal.name, payout: deal.payout, upc: null }];
         for (const item of items) {
           candidates.push({
             id: `${deal.cashout}:${deal.id}`,
-            deal, item, open,
+            deal, item, open, state,
             payout: Number(item.payout) > 0 ? Number(item.payout) : Number(deal.payout),
             prepared: prepareCandidate({ names: [item.name, deal.name], ids: [item.upc].filter(Boolean) }),
           });
@@ -1672,7 +1686,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           offers.push({
             cashout: c.deal.cashout, deal_id: c.deal.id, deal_name: c.deal.name, item_name: c.item.name || c.deal.name,
             payout: Number.isFinite(c.payout) ? c.payout : null,
-            state: c.open ? 'Open' : 'Closed', expires_at: c.deal.expires_at, match: m.level,
+            state: c.state, expires_at: c.deal.expires_at, match: m.level,
             profit_per_unit: profit === null ? null : cents(profit),
             total_profit: profit === null ? null : cents(profit * g.qty),
             roi_pct: profit === null || !(unitCost > 0) ? null : Math.round((profit / unitCost) * 1000) / 10,

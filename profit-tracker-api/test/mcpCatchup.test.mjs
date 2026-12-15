@@ -188,6 +188,25 @@ describe('change_status_by_tracking', () => {
     expect(none.data).toMatch(/No purchase has tracking number/);
   });
 
+  it('leaves a paid sale alone when its box moves', async () => {
+    const paid = harness.db.sales[0];
+    Object.assign(paid, { tracking_number: '1ZBOX0001', workflow_type: 'CASHOUT', workflow_status: 'PAID', paid_at: new Date('2026-12-01T12:00:00Z') });
+    const open = { ...paid, id: uuid(), workflow_status: 'OUTBOUND', paid_at: null };
+    harness.db.sales.push(open);
+    const { data } = await callTool('change_status_by_tracking', { tracking_number: '1ZBOX0001', kind: 'sale', status: 'DELIVERED_TO_PROVIDER' });
+    expect(data.changed).toEqual([open.id]);
+    expect(data.skipped).toEqual([{ id: paid.id, item: 'QA Multi-unit Sneaker', reason: 'Already paid. Change it on its own card if it is wrong.' }]);
+    expect(paid.workflow_status).toBe('PAID');
+  });
+
+  it('refuses a package too big to change at once instead of leaving some out', async () => {
+    for (let i = 0; i < 201; i++) addPurchase({ tracking_number: '1ZHUGE' });
+    const { isError, data } = await callTool('change_status_by_tracking', { tracking_number: '1ZHUGE', kind: 'purchase', status: 'INBOUND' });
+    expect(isError).toBe(true);
+    expect(data).toMatch(/201 purchases/);
+    expect(harness.db.inventory.filter((i) => i.receiving_status === 'INBOUND')).toEqual([]);
+  });
+
   it('never touches another user\'s package', async () => {
     const theirs = addPurchase({ user_id: ids.other, tracking_number: '1ZTHEIRS' });
     const { isError } = await callTool('change_status_by_tracking', { tracking_number: '1ZTHEIRS', kind: 'purchase', status: 'INBOUND' });
@@ -232,6 +251,14 @@ describe('list_stock_cashout_matches', () => {
     vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([deal({ expiresAt: futureIso(-1) })]);
     const { data } = await callTool('list_stock_cashout_matches', {});
     expect(data.items[0].offers[0].state).toBe('Closed');
+    expect(data.items[0].best_total_profit).toBe(null);
+  });
+
+  it('a locked deal is not counted as open', async () => {
+    connect();
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([deal({ capacity: { pct: 40, locked: true } })]);
+    const { data } = await callTool('list_stock_cashout_matches', {});
+    expect(data.items[0].offers[0].state).toBe('Locked');
     expect(data.items[0].best_total_profit).toBe(null);
   });
 
