@@ -117,8 +117,7 @@ describe('add_reminder', () => {
 describe('mark_card_bill_paid', () => {
   it('marks the bill the Credit Card page shows (the next due date) paid, once', async () => {
     billDueSoon();
-    const { data: cards } = await callTool('get_card_net_to_pay', {});
-    const dueDate = cards.find((c) => c.card === 'QA Credit Card').due_date;
+    const dueDate = (await todoOf('card_due')).due_date;
     const { isError, data } = await callTool('mark_card_bill_paid', { card: 'QA Credit Card' });
     expect(isError).toBe(false);
     expect(data).toMatchObject({ card: 'QA Credit Card', due_date: dueDate, already_paid: false, key: `card-due:${ids.card}:${dueDate}` });
@@ -135,6 +134,23 @@ describe('mark_card_bill_paid', () => {
     const bad = await callTool('mark_card_bill_paid', { card: 'QA Credit Card', due_date: '2026-11-11' });
     expect(bad.isError).toBe(true);
     expect(bad.data).toMatch(/due on the 10th/);
+  });
+
+  it('on the due day itself, marks the bill the To-Do list shows, not next month\'s', async () => {
+    const { data: list } = await callTool('get_todos', {});
+    const today = list.today;
+    card().due_day = Number(today.slice(8));
+    const bill = await todoOf('card_due');
+    expect(bill.due_date).toBe(today);
+    const { data } = await callTool('mark_card_bill_paid', { card: 'QA Credit Card' });
+    expect(data).toMatchObject({ due_date: today, key: bill.key });
+  });
+
+  it('a due day past the end of a short month falls on its last day', async () => {
+    card().due_day = 31;
+    const { isError, data } = await callTool('mark_card_bill_paid', { card: 'QA Credit Card', due_date: '2026-11-30' });
+    expect(isError).toBe(false);
+    expect(data.key).toBe(`card-due:${ids.card}:2026-11-30`);
   });
 
   it('refuses a card with no due day', async () => {

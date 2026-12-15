@@ -240,7 +240,7 @@ TOOLS -- CHANGE DATA (confirm with the user first)
 - undo_activity: reverse one Activity entry (needs confirm: true).
 - update_todo: act on a To-Do item the way its buttons do -- done (a card bill paid, a reminder finished, a cash-out move confirmed as right), snooze until a date, dismiss, until_paid (a late payout), or show_again to undo. Each item from get_todos lists the actions it takes. Most items clear on their own once their record is fixed; use update_todo when the user says it is handled.
 - add_reminder: a reminder of the user's own (title, date, optional time, repeat, card). It shows on the To-Do list, the Calendar and their phone calendar.
-- mark_card_bill_paid: mark a card's bill paid, like Mark paid on the Credit Card page (the next due date unless you pass an earlier one). It records no payment; it only stops the bill showing as due.
+- mark_card_bill_paid: mark a card's bill paid, like Mark paid on the Credit Card page (the bill due today or next, unless you pass an earlier due date). It records no payment; it only stops the bill showing as due.
 - log_cashout_purchase without tracking_codes: record a cashout purchase and sale as pending (see LOGGING A CASHOUT PURCHASE). Nothing goes to the cashout.
 - Binding with a cashout -- only when the user clearly asks, and only if their key allows cashout writes: commit_cashout_deal, update_cashout_commitment, delete_cashout_commitment, submit_cashout_tracking, log_cashout_purchase with tracking_codes (commit + tracking + record the purchase and sale), commit_cashout_purchase (commit a pending purchase once it ships).`;
 

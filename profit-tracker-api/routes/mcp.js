@@ -40,7 +40,7 @@ const { splitByWeight } = require('../services/splitByWeight');
 const { changeStatusByTracking, normalizeTracking, MAX_ITEMS: TRACKING_MAX_ITEMS } = require('../services/trackingStatusChange');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const { logCashout } = require('../services/cashouts/activityEvents');
-const { listTodos, GROUPS: TODO_GROUPS } = require('../services/todos');
+const { listTodos, monthlyDates, GROUPS: TODO_GROUPS } = require('../services/todos');
 const { localNow, DEFAULTS: NOTIFY_DEFAULTS } = require('../services/notificationRun');
 const { runOnce } = require('../services/clientRequest');
 const { computeCashFlowPeriod } = require('../services/cashFlow');
@@ -906,7 +906,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
 
   server.registerTool('mark_card_bill_paid', {
     description: 'Mark a credit card\'s bill paid, like Mark paid on the Credit Card page: the bill stops showing as due there and on the To-Do list. It records no payment and moves no money -- it only marks that bill. '
-      + 'Leave due_date out for the bill the Credit Card page shows (its next due date, as get_card_net_to_pay gives it); pass an earlier due date for a bill that was due before. '
+      + 'Leave due_date out for the bill the Credit Card page and To-Do list show (due today or next); pass an earlier due date for a bill that was due before. '
       + 'Marking a bill already marked paid changes nothing (already_paid: true). To unmark it, update_todo with the returned key and show_again.',
     inputSchema: z.object({
       card: z.string().min(1).describe('Existing card name.'),
@@ -917,7 +917,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       const pm = await findPaymentMethod(userId, card);
       if (pm.type !== 'Credit') throw writeError(`${pm.name} is not a credit card, so it has no bill.`);
       if (!pm.due_day) throw writeError(`${pm.name} has no due day set. Add one first (update_payment_method, or Settings > Data Setup).`);
-      const nextDue = toDateOnly(nextDueDate(pm.due_day, new Date()));
+      // The bill the To-Do list and Credit Card page show: due today or next,
+      // in the user's own time zone, on the month's last day when it is short.
+      const nextDue = monthlyDates(pm.due_day, await userToday()).next;
       let date = nextDue;
       if (due_date) {
         const [y, m, d] = due_date.split('-').map(Number);
