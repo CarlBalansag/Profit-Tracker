@@ -42,6 +42,10 @@ const pendingCommit = require('../services/cashouts/pendingCommit');
 const { logCashout } = require('../services/cashouts/activityEvents');
 const { listTodos, GROUPS: TODO_GROUPS } = require('../services/todos');
 const { localNow, DEFAULTS: NOTIFY_DEFAULTS } = require('../services/notificationRun');
+const { runOnce } = require('../services/clientRequest');
+const { computeCashFlowPeriod } = require('../services/cashFlow');
+const reminderRules = require('../services/reminders');
+const { queueCalendarFeed } = require('../services/calendarFeed');
 
 // The AI guide (shared/aiGuide.mjs) is an ES module shared with the website,
 // so it loads asynchronously once; every request waits for it before building
@@ -635,9 +639,23 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('get_cashflow_summary', {
-    description: 'Overall cash-flow snapshot: owed to you (sold but unpaid/short-paid), spend, and on-hand inventory value, broken down by buyer (the sale\'s marketplace/cashout), plus market value and unrealized profit of priced stock.',
-    inputSchema: {},
-  }, async () => {
+    description: 'Overall cash-flow snapshot: owed to you (sold but unpaid/short-paid), spend, and on-hand inventory value, broken down by buyer (the sale\'s marketplace/cashout), plus market value and unrealized profit of priced stock. '
+      + 'Pass period (7 Days, 30 Days, YTD, All Time) or from and to for a date range: the answer then adds period, the Cash Flow page\'s tiles for that range -- sold (what sales made, by sale date), paid (payouts received, by payout date), spent (purchases plus expenses, by date) and how many sales each counts, items sold together counting once -- plus previous, the same for the period just before it. The rest of the answer is always as of today.',
+    inputSchema: {
+      period: z.enum(['7 Days', '30 Days', 'YTD', 'All Time']).optional().describe('A named range ending today, as on the Cash Flow page.'),
+      from: strictDate.optional().describe('First day of a custom range (YYYY-MM-DD). Needs to.'),
+      to: strictDate.optional().describe('Last day of a custom range, included. Needs from.'),
+    },
+  }, async ({ period, from, to }) => {
+    if (Boolean(from) !== Boolean(to)) return errorResult('Pass both from and to for a date range.');
+    if (from && period) return errorResult('Pass either period or from and to, not both.');
+    if (from && from > to) return errorResult('to is before from.');
+    let periodBlock = null;
+    if (period || from) {
+      const shapePeriod = (p) => ({ from: p.from, to: p.to, sold: p.sold, sold_count: p.soldCount, paid: p.paid, paid_count: p.paidCount, spent: p.spent, purchases: p.purchases, expenses: p.expenses });
+      const result = await computeCashFlowPeriod(prisma, userId, from ? { date: 'Custom', from, to } : { date: period });
+      periodBlock = { date: result.date, ...shapePeriod(result), previous: result.previous ? shapePeriod(result.previous) : null };
+    }
     const [allInventories, sales] = await Promise.all([
       prisma.inventory.findMany({ where: { user_id: userId } }),
       prisma.sales.findMany({ where: { inventory: { user_id: userId } }, include: { inventory: true, platform: true } }),
@@ -683,6 +701,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       priced_cost_basis: toNum(pricedCostBasis.toDecimalPlaces(2)),
       unrealized_profit: toNum(marketValueOnHand.minus(pricedCostBasis).toDecimalPlaces(2)),
       unpriced_items: liveStock.length - pricedStock.length,
+      ...(periodBlock ? { period: periodBlock } : {}),
     });
   });
 
@@ -709,11 +728,24 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       .sort((a, b) => b.owed - a.owed));
   });
 
+  // "Today" in the user's own time zone (saved with their notification
+  // settings), so a bill due today isn't a day off for the AI.
+  const userToday = async () => {
+    const settings = await prisma.notificationSettings.findUnique({ where: { user_id: userId }, select: { timezone: true } });
+    return localNow(new Date(), settings?.timezone || NOTIFY_DEFAULTS.timezone).date;
+  };
+  // What update_todo can do with an item, in its words: the To-Do page's
+  // Mark paid, Looks right and Done (a reminder) are all "done". Buttons that
+  // open a window in the app (handled, hold, edit) have no tool here.
+  const TODO_ACTION = { mark_paid: 'done', confirm: 'done', complete: 'done', snooze: 'snooze', dismiss: 'dismiss', until_paid: 'until_paid' };
+  const todoActions = (entry) => [...new Set((entry.actions || []).map((a) => TODO_ACTION[a]).filter(Boolean))];
+
   server.registerTool('get_todos', {
     description: 'The To-Do list, the same one the To-Do page shows: what needs them now, worked out from their records '
       + '(unshipped sales, late payouts, cash-out commitments needing tracking, card bills due, unlisted stock, their own reminders...). '
       + 'Each item has a type, group, urgency (overdue, today, soon, info), title, detail, optional due_date and amount, and a link (the app page it opens). '
       + 'An item clears on its own once its record is fixed, so to act on one, change the record with the usual tools (confirm with the user first). '
+      + 'Each item\'s actions are what update_todo can do with it (done, snooze, dismiss, until_paid). '
       + 'Also returns waiting_payments (money owed by each payer, with overdue_sales owed 21+ days) and cleared_week (payouts in, sales moved on and card bills paid in the last 7 days). '
       + 'Items the user snoozed, dismissed or set to wait until paid are left out unless include_hidden is true. Read-only.',
     inputSchema: {
@@ -722,10 +754,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     },
   }, async ({ group, include_hidden: includeHidden }) => {
     try {
-      // "Today" in the user's own time zone (saved with their notification
-      // settings), so a bill due today isn't a day off for the AI.
-      const settings = await prisma.notificationSettings.findUnique({ where: { user_id: userId }, select: { timezone: true } });
-      const { date: today } = localNow(new Date(), settings?.timezone || NOTIFY_DEFAULTS.timezone);
+      const today = await userToday();
       const todos = await listTodos(prisma, userId, today);
       const shape = (entry) => ({
         key: entry.key,
@@ -737,6 +766,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         due_date: entry.due_date,
         amount: entry.amount,
         link: entry.link,
+        actions: todoActions(entry),
         ...(entry.state ? { hidden_as: entry.state, hidden_until: entry.until || null } : {}),
       });
       const pick = (list) => (group ? list.filter((entry) => entry.group === group) : list);
@@ -764,6 +794,11 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   // inside services/cashouts/logPurchase.js. What was sent to a cashout is a
   // log-only entry on top (commit_activity_id), since undo can't take it back.
   const track = (tx, meta, work) => activityLog.trackChange(tx, userId, { source: 'assistant', ...meta }, work);
+  // One save per request_id, the same guard the app's forms use: the save and
+  // its answer are stored in one transaction, and the same request_id sent
+  // again (an AI retrying after a timeout) gets that answer back instead of
+  // saving twice. Without a request_id every call saves.
+  const saveOnce = (requestId, tool, work) => runOnce(prisma, userId, requestId, `mcp_${tool}`, work);
   const saleRefs = async (t, saleId) => {
     const sale = await t.sales.findUnique({ where: { id: saleId }, select: { inventory_id: true } });
     return sale ? { inventory: [sale.inventory_id], sales: [saleId] } : { sales: [saleId] };
@@ -771,6 +806,141 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   const purchaseRefs = async (t, purchaseId) => ({
     inventory: [purchaseId],
     sales: (await t.sales.findMany({ where: { inventory_id: purchaseId }, select: { id: true } })).map((x) => x.id),
+  });
+
+  const writeError = (message) => Object.assign(new Error(message), { toolError: true });
+  const ordinal = (n) => `${n}${(n % 100 >= 11 && n % 100 <= 13) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')}`;
+
+  server.registerTool('update_todo', {
+    description: 'Act on one To-Do item the way its buttons on the To-Do page do. key comes from get_todos, and each item lists the actions it takes. '
+      + 'done: a card bill is marked paid, a reminder is finished (a repeating one moves to its next date), a cash-out move is confirmed as right. '
+      + 'snooze: hide it until a date (until, from tomorrow to a year out). dismiss: hide it for good. until_paid: a late payout hides until it is paid. '
+      + 'show_again: undo any of these, putting the item back on the list (a finished reminder stays finished). '
+      + 'None of these changes a purchase, sale or payment -- most items clear on their own once their record is fixed with the usual tools. Ask the user first.',
+    inputSchema: z.object({
+      key: z.string().min(1).max(200),
+      action: z.enum(['done', 'snooze', 'dismiss', 'until_paid', 'show_again']),
+      until: strictDate.optional().describe('For snooze: the day it comes back.'),
+    }).strict(),
+  }, async ({ key, action, until }) => {
+    try {
+      if (action === 'show_again') {
+        const { count } = await prisma.todoState.deleteMany({ where: { user_id: userId, key } });
+        await logWrite(userId, apiKeyId, 'update_todo', { key, action });
+        return jsonResult({ key, restored: count > 0 });
+      }
+      const today = await userToday();
+      const todos = await listTodos(prisma, userId, today);
+      const entry = [...todos.items, ...(todos.hidden_items || [])].find((e) => e.key === key);
+      if (!entry) throw writeError(`${key} is not on the To-Do list. Call get_todos for the current keys.`);
+      const allowed = todoActions(entry);
+      if (!allowed.includes(action)) {
+        throw writeError(`"${entry.title}" can't be ${action}. ${allowed.length ? `It takes: ${allowed.join(', ')}.` : 'It has no actions here.'} It clears on its own once its record is fixed.`);
+      }
+      if (action === 'done' && entry.type === 'reminder') {
+        // Same as Done on the To-Do page (POST /api/reminders/:id/complete),
+        // guarded on the date seen so a repeat can't skip a cycle.
+        const existing = await prisma.reminder.findFirst({ where: { id: entry.reminder.id, user_id: userId } });
+        if (!existing || existing.done_at) throw writeError('This reminder is already done.');
+        const next = reminderRules.nextDueDate(existing, today);
+        const { count } = await prisma.reminder.updateMany({
+          where: { id: existing.id, user_id: userId, due_date: existing.due_date, done_at: null },
+          data: next ? { due_date: next } : { done_at: new Date() },
+        });
+        if (!count) throw writeError('This reminder changed. Call get_todos and try again.');
+        queueCalendarFeed(userId);
+        await logWrite(userId, apiKeyId, 'update_todo', { key, action });
+        return jsonResult({ key, state: 'done', reminder: existing.title, next_due_date: next || null });
+      }
+      if (action === 'snooze') {
+        if (!until) throw writeError('Pass until, the day it should come back.');
+        const days = (Date.parse(`${until}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000;
+        if (!(days >= 1 && days <= 366)) throw writeError('Snooze until a day from tomorrow to a year out.');
+      }
+      const STATE = { snooze: 'snoozed', dismiss: 'dismissed', done: 'done', until_paid: 'waiting' };
+      const data = { state: STATE[action], until: action === 'snooze' ? until : null };
+      const saved = await prisma.todoState.upsert({
+        where: { user_id_key: { user_id: userId, key } },
+        create: { user_id: userId, key, ...data },
+        update: data,
+      });
+      await logWrite(userId, apiKeyId, 'update_todo', { key, action, until });
+      return jsonResult({ key: saved.key, state: saved.state, until: saved.until || null });
+    } catch (err) {
+      return errorResult(err.message || 'Failed to update the to-do');
+    }
+  });
+
+  server.registerTool('add_reminder', {
+    description: 'Add a reminder of the user\'s own, like Add reminder on the To-Do page. It shows on the To-Do list a few days before it is due, on the Calendar and in their phone calendar. '
+      + 'Optionally about one of their cards. repeat: none (default), weekly, biweekly, monthly or yearly.',
+    inputSchema: z.object({
+      title: z.string().min(1).max(200),
+      due_date: strictDate,
+      due_time: z.string().optional().describe('HH:MM, 24-hour, their own time.'),
+      repeat: z.enum(['none', 'weekly', 'biweekly', 'monthly', 'yearly']).optional(),
+      notes: z.string().max(1000).optional(),
+      card: z.string().optional().describe('Existing payment method name, when the reminder is about a card.'),
+    }).strict(),
+  }, async (args) => {
+    try {
+      const pm = args.card?.trim() ? await findPaymentMethod(userId, args.card) : null;
+      const parsed = reminderRules.createReminder.safeParse({
+        title: args.title, notes: args.notes, due_date: args.due_date, due_time: args.due_time, repeat: args.repeat, payment_method_id: pm ? pm.id : undefined,
+      });
+      if (!parsed.success) throw writeError(parsed.error.issues[0].message);
+      const { title, notes = null, due_date, due_time = null, repeat, payment_method_id = null } = parsed.data;
+      const reminder = await prisma.reminder.create({
+        data: { user_id: userId, title, notes, due_date, due_time, repeat, payment_method_id, repeat_from: repeat === 'none' ? null : due_date },
+      });
+      queueCalendarFeed(userId);
+      await logWrite(userId, apiKeyId, 'add_reminder', args);
+      return jsonResult({
+        id: reminder.id, title: reminder.title, due_date: reminder.due_date, due_time: reminder.due_time || null,
+        repeat: reminder.repeat, notes: reminder.notes || null, card: pm ? pm.name : null,
+      });
+    } catch (err) {
+      return errorResult(err.message || 'Failed to add the reminder');
+    }
+  });
+
+  server.registerTool('mark_card_bill_paid', {
+    description: 'Mark a credit card\'s bill paid, like Mark paid on the Credit Card page: the bill stops showing as due there and on the To-Do list. It records no payment and moves no money -- it only marks that bill. '
+      + 'Leave due_date out for the bill the Credit Card page shows (its next due date, as get_card_net_to_pay gives it); pass an earlier due date for a bill that was due before. '
+      + 'Marking a bill already marked paid changes nothing (already_paid: true). To unmark it, update_todo with the returned key and show_again.',
+    inputSchema: z.object({
+      card: z.string().min(1).describe('Existing card name.'),
+      due_date: strictDate.optional(),
+    }).strict(),
+  }, async ({ card, due_date }) => {
+    try {
+      const pm = await findPaymentMethod(userId, card);
+      if (pm.type !== 'Credit') throw writeError(`${pm.name} is not a credit card, so it has no bill.`);
+      if (!pm.due_day) throw writeError(`${pm.name} has no due day set. Add one first (update_payment_method, or Settings > Data Setup).`);
+      const nextDue = toDateOnly(nextDueDate(pm.due_day, new Date()));
+      let date = nextDue;
+      if (due_date) {
+        const [y, m, d] = due_date.split('-').map(Number);
+        const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        if (d !== Math.min(pm.due_day, lastDay)) {
+          throw writeError(`${pm.name} is due on the ${ordinal(pm.due_day)} of each month; ${due_date} is not one of its due dates.`);
+        }
+        if (due_date > nextDue) throw writeError(`That bill isn't due yet. The next one is due ${nextDue}.`);
+        date = due_date;
+      }
+      const key = `card-due:${pm.id}:${date}`;
+      const existing = await prisma.todoState.findUnique({ where: { user_id_key: { user_id: userId, key } } });
+      if (existing?.state === 'done') return jsonResult({ card: pm.name, due_date: date, key, already_paid: true });
+      await prisma.todoState.upsert({
+        where: { user_id_key: { user_id: userId, key } },
+        create: { user_id: userId, key, state: 'done', until: null },
+        update: { state: 'done', until: null },
+      });
+      await logWrite(userId, apiKeyId, 'mark_card_bill_paid', { card, due_date });
+      return jsonResult({ card: pm.name, due_date: date, key, already_paid: false });
+    } catch (err) {
+      return errorResult(err.message || 'Failed to mark the bill paid');
+    }
   });
 
   server.registerTool('mark_sale_paid', {
@@ -829,8 +999,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       order_number: z.string().optional().describe('Required for an Amazon purchase when the user has email automation reading Amazon (3-7-7 digits, e.g. 111-1234567-1234567, from Your Orders > order details); the call is refused without it. Optional for other stores.'),
       tracking_number: z.string().optional(),
       carrier: z.string().optional().describe('Set explicitly if known; otherwise auto-detected from the tracking number.'),
+      request_id: z.string().uuid('request_id must be a UUID').optional().describe('A new UUID for each thing you mean to save. If you retry (say after a timeout) send the same request_id: nothing is saved twice, and the first answer comes back with repeated: true.'),
     },
-  }, async ({ item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier }) => {
+  }, async ({ item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier, request_id }) => {
     try {
       // Checked first, by store name, so a refusal never leaves a new store behind.
       order_number = await checkAmazonOrderNumber(prisma, userId, { vendorName: String(store || '').trim(), orderNumber: order_number });
@@ -840,7 +1011,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       const vendor = wantsAccount ? await findExistingStore(userId, store) : await findOrCreateVendor(userId, store);
       const storeAccount = wantsAccount ? await findStoreAccount(userId, vendor, account) : null;
       const paymentMethod = await findPaymentMethod(userId, card_used);
-      const { result: created, activity } = await prisma.$transaction((tx) => track(tx, {
+      const { result: out, repeated } = await saveOnce(request_id, 'add_purchase', async (tx) => {
+      const { result: created, activity } = await track(tx, {
         action: 'create', recordType: 'purchase',
         refs: async (t, made) => (made ? { inventory: [made.id] } : {}),
         recordId: (made) => made.id,
@@ -860,11 +1032,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           tracking_number: tracking_number || null,
           carrier: carrier || null,
         },
-      })));
-      await require('../services/email/linkLogged').linkLoggedPurchases(prisma, userId, [created.id])
-        .catch((err) => console.error('[email] linking a logged purchase failed:', err?.code || err?.name));
-      await logWrite(userId, apiKeyId, 'add_purchase', { item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier });
-      return jsonResult({
+      }));
+      return {
         id: created.id,
         activity_id: activity?.id ?? null,
         item: created.product_name,
@@ -878,7 +1047,14 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         order_number: created.order_number,
         tracking_number: created.tracking_number,
         carrier: resolveCarrier(created.carrier, created.tracking_number, created.tracking_info),
+      };
       });
+      if (!repeated) {
+        await require('../services/email/linkLogged').linkLoggedPurchases(prisma, userId, [out.id])
+          .catch((err) => console.error('[email] linking a logged purchase failed:', err?.code || err?.name));
+        await logWrite(userId, apiKeyId, 'add_purchase', { item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier, request_id });
+      }
+      return jsonResult({ ...out, repeated });
     } catch (err) {
       return errorResult(err.message || 'Failed to add purchase');
     }
@@ -1273,10 +1449,12 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       tracking_number: z.string().optional().describe('Outbound tracking number, if already known.'),
       carrier: z.string().optional().describe('Auto-detected from the tracking number when not set.'),
       notes: z.string().max(2000).optional().describe('Legacy single note field. Prefer add_note, which keeps a dated history of notes.'),
+      request_id: z.string().uuid('request_id must be a UUID').optional().describe('A new UUID for each thing you mean to save. If you retry (say after a timeout) send the same request_id: nothing is saved twice, and the first answer comes back with repeated: true.'),
     }).strict(),
-  }, async ({ inventory_id, qty, sale_price, fees, shipping, label_paid_with, sale_date, platform, tracking_number, carrier, notes }) => {
+  }, async ({ inventory_id, qty, sale_price, fees, shipping, label_paid_with, sale_date, platform, tracking_number, carrier, notes, request_id }) => {
     try {
-      const { result, activity } = await prisma.$transaction(async (tx) => track(tx, {
+      const { result: out, repeated } = await saveOnce(request_id, 'add_sale', async (tx) => {
+      const { result, activity } = await track(tx, {
         action: 'create', recordType: 'sale',
         refs: async (t, created) => ({ inventory: [inventory_id], sales: created ? [created.id] : [] }),
         recordId: (created) => created.id,
@@ -1314,9 +1492,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
             notes: notes || null,
           },
         });
-      }));
-      await logWrite(userId, apiKeyId, 'add_sale', { inventory_id, qty, sale_price, fees, shipping, label_paid_with, sale_date, platform, tracking_number, carrier, notes });
-      return jsonResult({
+      });
+      return {
         id: result.id,
         activity_id: activity?.id ?? null,
         inventory_id: result.inventory_id,
@@ -1330,7 +1507,10 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         tracking_number: result.tracking_number,
         carrier: resolveCarrier(result.carrier, result.tracking_number, result.tracking_info),
         notes: result.notes,
+      };
       });
+      if (!repeated) await logWrite(userId, apiKeyId, 'add_sale', { inventory_id, qty, sale_price, fees, shipping, label_paid_with, sale_date, platform, tracking_number, carrier, notes, request_id });
+      return jsonResult({ ...out, repeated });
     } catch (err) {
       return errorResult(err.message || 'Failed to add sale');
     }
@@ -1458,10 +1638,11 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       label_paid_with: z.string().optional().describe('Existing card or account the label was bought with. Leave out when it came out of the payout.'),
       tracking_number: z.string().optional(),
       extra_tracking_numbers: z.array(z.string().min(1)).max(20).optional().describe('More boxes in the same shipment.'),
+      request_id: z.string().uuid('request_id must be a UUID').optional().describe('A new UUID for each thing you mean to save. If you retry (say after a timeout) send the same request_id: nothing is saved twice, and the first answer comes back with repeated: true.'),
     }).strict(),
   }, async (args) => {
     try {
-      const { items, platform, sale_date, fees, shipping, label_paid_with, tracking_number, extra_tracking_numbers } = args;
+      const { items, platform, sale_date, fees, shipping, label_paid_with, tracking_number, extra_tracking_numbers, request_id } = args;
       const ids = items.map((it) => it.inventory_id);
       if (new Set(ids).size !== ids.length) throw catchupError('An item is in this sale twice. Use its quantity instead.');
       const owned = await prisma.inventory.findMany({ where: { id: { in: ids }, user_id: userId }, select: { id: true, product_name: true } });
@@ -1479,7 +1660,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       }, platformRecord));
       const groupId = require('crypto').randomUUID();
       const names = ids.map((id) => owned.find((o) => o.id === id).product_name);
-      const { result: created, activity } = await prisma.$transaction((tx) => track(tx, {
+      const { result: out, repeated } = await saveOnce(request_id, 'add_multi_item_sale', async (tx) => {
+      const { result: created, activity } = await track(tx, {
         action: 'create', recordType: 'sale',
         refs: async (_t, made) => ({ inventory: ids, sales: made ? made.map((m) => m.id) : [] }),
         recordId: (made) => made[0].id,
@@ -1491,9 +1673,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           made.push(await tx.sales.create({ data: { ...data, sale_group_id: groupId } }));
         }
         return made;
-      }));
-      await logWrite(userId, apiKeyId, 'add_multi_item_sale', args);
-      return jsonResult({
+      });
+      return {
         sale_group_id: groupId,
         activity_id: activity?.id ?? null,
         items: created.map((s, i) => ({
@@ -1501,7 +1682,10 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           fees: toNum(s.commission_fee), shipping: toNum(s.sale_shipping), status: s.workflow_status || s.status,
           tracking_number: s.tracking_number,
         })),
+      };
       });
+      if (!repeated) await logWrite(userId, apiKeyId, 'add_multi_item_sale', args);
+      return jsonResult({ ...out, repeated });
     } catch (err) {
       return errorResult(err.message || 'Failed to add the sale');
     }
@@ -1528,10 +1712,11 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       tax_exempt: z.boolean().optional().describe('Leave out to use the store\'s setting.'),
       order_number: z.string().optional(),
       tracking_number: z.string().optional().describe('When every item shipped in one box.'),
+      request_id: z.string().uuid('request_id must be a UUID').optional().describe('A new UUID for each thing you mean to save. If you retry (say after a timeout) send the same request_id: nothing is saved twice, and the first answer comes back with repeated: true.'),
     }).strict(),
   }, async (args) => {
     try {
-      const { items, store, account, card_used, purchase_date, sales_tax, shipping, fees, tax_exempt, tracking_number } = args;
+      const { items, store, account, card_used, purchase_date, sales_tax, shipping, fees, tax_exempt, tracking_number, request_id } = args;
       // Checked before any store is made, so a refusal never leaves a new store behind.
       const orderNumber = await checkAmazonOrderNumber(prisma, userId, { vendorName: String(store || '').trim(), orderNumber: args.order_number });
       const paymentMethod = await findPaymentMethod(userId, card_used);
@@ -1551,7 +1736,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         order_number: orderNumber || null, tracking_number: tracking_number || null, tax_exempt: exempt,
       }).data);
       const names = [...new Set(rows.map((r) => r.product_name))];
-      const { result: created, activity } = await prisma.$transaction((tx) => track(tx, {
+      const { result: out, repeated } = await saveOnce(request_id, 'add_multi_item_purchase', async (tx) => {
+      const { result: created, activity } = await track(tx, {
         action: 'create', recordType: 'purchase',
         refs: async (_t, made) => (made ? { inventory: made.map((m) => m.id) } : {}),
         recordId: (made) => made[0].id,
@@ -1560,13 +1746,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         const made = [];
         for (const data of rows) made.push(await tx.inventory.create({ data }));
         return made;
-      }));
-      if (orderNumber) {
-        await require('../services/email/linkLogged').linkLoggedPurchases(prisma, userId, created.map((c) => c.id))
-          .catch((err) => console.error('[email] linking logged purchases failed:', err?.code || err?.name));
-      }
-      await logWrite(userId, apiKeyId, 'add_multi_item_purchase', args);
-      return jsonResult({
+      });
+      return {
         activity_id: activity?.id ?? null,
         store: vendor.name,
         account: storeAccount ? storeAccount.name : null,
@@ -1577,7 +1758,16 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           sales_tax: toNum(decimal(c.sales_tax)), shipping: toNum(decimal(c.shipping_cost_inbound)), fees: toNum(decimal(c.fees)),
           tax_exempt: c.tax_exempt, status: c.receiving_status || c.status,
         })),
+      };
       });
+      if (!repeated) {
+        if (orderNumber) {
+          await require('../services/email/linkLogged').linkLoggedPurchases(prisma, userId, out.items.map((c) => c.id))
+            .catch((err) => console.error('[email] linking logged purchases failed:', err?.code || err?.name));
+        }
+        await logWrite(userId, apiKeyId, 'add_multi_item_purchase', args);
+      }
+      return jsonResult({ ...out, repeated });
     } catch (err) {
       return errorResult(err.message || 'Failed to add the purchases');
     }

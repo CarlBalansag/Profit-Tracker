@@ -55,7 +55,8 @@ describe('get_todos', () => {
     expect(data.today).toBe(TODAY);
     const late = data.items.find((entry) => entry.key === `payout:${sale.id}`);
     expect(late).toMatchObject({ type: 'payout_late', group: 'sales', amount: 150 });
-    expect(Object.keys(late).sort()).toEqual(['amount', 'detail', 'due_date', 'group', 'key', 'link', 'title', 'type', 'urgency']);
+    expect(Object.keys(late).sort()).toEqual(['actions', 'amount', 'detail', 'due_date', 'group', 'key', 'link', 'title', 'type', 'urgency']);
+    expect(late.actions).toEqual(['until_paid', 'snooze', 'dismiss']);
     expect(data.waiting_payments).toEqual([expect.objectContaining({ total: 150, sales: 1 })]);
     expect(data.cleared_week).toMatchObject({ payouts: 0, sales_moved: 0 });
     expect(data.hidden_items).toBeUndefined();
