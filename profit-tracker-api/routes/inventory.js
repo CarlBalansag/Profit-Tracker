@@ -784,3 +784,6 @@ async function activeCommitmentWarning(saleIds) {
 }
 
 module.exports = router;
+
+// Shared with the MCP tool for a receipt of several items (routes/mcp.js).
+module.exports.purchaseCreateData = purchaseCreateData;
