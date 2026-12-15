@@ -804,3 +804,87 @@ describe('received items', () => {
     expect(received((await list()).body.items)).toEqual([]);
   });
 });
+
+describe('sales a cash-out check moved', () => {
+  const at = (offsetDays, minutes = 0) => new Date(day(offsetDays).getTime() + minutes * 60000);
+  // A cash-out sale the received-items check moved to Waiting for Payment.
+  const movedSale = (fields = {}) => addSale({
+    platform_id: CASHOUT, workflow_type: 'CASHOUT', workflow_status: 'WAITING_FOR_PAYMENT', sale_group_id: null, ...fields,
+  });
+  const addMove = (sale, fields = {}) => {
+    const log = {
+      id: uuid(), user_id: ids.user, kind: 'status', record_type: 'sale', record_id: sale.id, source: 'cashout',
+      detail: { action: 'receipt_received', product_name: 'QA Multi-unit Sneaker', provider: 'p4d' },
+      reverts_id: null, undone_at: null, undone_by: null, review_state: null, created_at: at(-1), ...fields,
+    };
+    harness.db.activityLog.push(log);
+    return log;
+  };
+  const moved = (items) => byType(items, 'cashout_moved');
+
+  it('asks, low priority, to confirm a move', async () => {
+    const log = addMove(movedSale());
+    expect(moved((await list()).body.items)).toEqual([expect.objectContaining({
+      key: `cashout-moved:${log.id}`, group: 'cashout', urgency: 'info',
+      title: 'Points4Days moved 1 sale to Waiting for Payment',
+      detail: 'QA Multi-unit Sneaker · Check it looks right, or undo it in Activity.',
+      link: { kind: 'page', to: '/activity' },
+      actions: ['confirm', 'dismiss'],
+    })]);
+  });
+
+  it('lists the sales one check moved as one To-Do', async () => {
+    const first = addMove(movedSale());
+    addMove(movedSale(), { created_at: at(-1, 1), detail: { product_name: 'Echo Dot', provider: 'p4d' } });
+    const items = moved((await list()).body.items);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      key: `cashout-moved:${first.id}`,
+      title: 'Points4Days moved 2 sales to Waiting for Payment',
+      detail: 'QA Multi-unit Sneaker + 1 more · Check they look right, or undo any in Activity.',
+    });
+  });
+
+  it('counts the items of one sale once', async () => {
+    addMove(movedSale({ sale_group_id: 'G1' }));
+    addMove(movedSale({ sale_group_id: 'G1' }));
+    expect(moved((await list()).body.items)[0].title).toBe('Points4Days moved 1 sale to Waiting for Payment');
+  });
+
+  it('keeps separate checks and cash-outs apart', async () => {
+    addMove(movedSale());
+    addMove(movedSale(), { created_at: at(-1, 180) });
+    addMove(movedSale(), { detail: { product_name: 'Echo Dot', provider: 'la' } });
+    expect(moved((await list()).body.items).map((entry) => entry.title).sort()).toEqual([
+      'LA moved 1 sale to Waiting for Payment',
+      'Points4Days moved 1 sale to Waiting for Payment',
+      'Points4Days moved 1 sale to Waiting for Payment',
+    ].sort());
+  });
+
+  it('clears once every sale in it is paid', async () => {
+    const paid = movedSale({ paid_at: day(0), workflow_status: 'PAID' });
+    const waiting = movedSale();
+    addMove(paid);
+    addMove(waiting, { created_at: at(-1, 1) });
+    expect(moved((await list()).body.items)[0].title).toBe('Points4Days moved 1 sale to Waiting for Payment');
+    waiting.paid_at = day(0);
+    expect(moved((await list()).body.items)).toEqual([]);
+  });
+
+  it('leaves out undone moves, old moves and other users\' moves', async () => {
+    addMove(movedSale(), { undone_at: day(0) });
+    addMove(movedSale(), { created_at: at(-40) });
+    addMove(movedSale(), { user_id: ids.other });
+    expect(moved((await list()).body.items)).toEqual([]);
+  });
+
+  it('Looks right hides it until another check moves more', async () => {
+    const log = addMove(movedSale());
+    const saved = await request('POST', '/api/todos/state', { key: `cashout-moved:${log.id}`, action: 'done', today: TODAY });
+    expect(saved.status).toBe(200);
+    expect(moved((await list()).body.items)).toEqual([]);
+    addMove(movedSale(), { created_at: at(0) });
+    expect(moved((await list()).body.items)).toHaveLength(1);
+  });
+});
