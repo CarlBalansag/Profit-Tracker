@@ -46,16 +46,17 @@ async function once(tx, userId, requestId, kind, work) {
 
 /**
  * once() in its own transaction. Two copies sent at the same moment both pass
- * the lookup; the second one's insert waits on the first and then fails the
- * unique key, which rolls back everything it saved -- it then answers with
- * the first one's stored result.
+ * the lookup, and the second one fails once the first is saved: on the unique
+ * key, or earlier when the first took what it needed (a sale of the last
+ * units in stock). Its transaction rolls back everything it saved, and it
+ * answers with the first one's stored result.
  */
 async function runOnce(prisma, userId, requestId, kind, work) {
   try {
     return await prisma.$transaction((tx) => once(tx, userId, requestId, kind, () => work(tx)));
   } catch (err) {
-    if (!requestId || !isUniqueViolation(err)) throw err;
-    const row = await prisma.clientRequest.findUnique({ where: keyOf(userId, requestId) });
+    if (!requestId) throw err;
+    const row = await prisma.clientRequest.findUnique({ where: keyOf(userId, requestId) }).catch(() => null);
     if (!row) throw err;
     return stored(row, kind);
   }

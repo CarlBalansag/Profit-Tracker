@@ -21,6 +21,7 @@ import {
 import { inputCls, useFirstInvalidFocus } from '../utils/formHelpers';
 import { splitSaleAmounts, takeFromBatches } from '../utils/saleSplit';
 import { taxBoxesFor } from '../utils/saleTax';
+import { newRequestId } from '../utils/requestId';
 
 const SALE_TABS = [{ id: 'cashout', label: 'Cashout' }, { id: 'marketplace', label: 'Marketplace' }];
 const DATA_SETUP_STATE = { tab: 'datasetup' };
@@ -82,6 +83,14 @@ const AddSale = () => {
   const [lines, setLines] = useState([]);
   // One tracking number per box; the first is the sale's tracking number.
   const [boxes, setBoxes] = useState(['']);
+  // One save per tap: Confirm Sale is off while the sale saves (a second tap
+  // does nothing), and each sale carries a request_id, so a retry the server
+  // already saved answers with that sale instead of saving again. Only the
+  // very same sale sent again is a retry: a sale changed after a failed save
+  // is a new request.
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const lastRequestRef = useRef(null);
 
   const single = lines.length === 1 ? lines[0] : null;
   const { data: noteData } = useProductNote(single?.name);
@@ -180,7 +189,7 @@ const AddSale = () => {
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!rows.length) return;
+    if (submittingRef.current || !rows.length) return;
     if (rows.length > MAX_ROWS) {
       toast.error(`One sale can hold up to ${MAX_ROWS} batches. Record the rest as another sale.`);
       return;
@@ -199,15 +208,20 @@ const AddSale = () => {
       extra_tracking_numbers: extra,
     }));
     const name = single ? single.name : `${lines.length} items`;
+    const [path, payload] = items.length === 1 ? ['/api/sales', items[0]] : ['/api/sales/batch', { items }];
+    const sent = JSON.stringify([path, payload]);
+    const request_id = lastRequestRef.current?.sent === sent ? lastRequestRef.current.id : newRequestId();
+    lastRequestRef.current = { sent, id: request_id };
+    submittingRef.current = true;
+    setSubmitting(true);
     const toastId = toast.loading('Recording sale...');
-    const request = items.length === 1
-      ? apiFetch('/api/sales', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(items[0]) })
-      : apiFetch('/api/sales/batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ items }) });
-    request.then(async (res) => {
+    apiFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ ...payload, request_id }) }).then(async (res) => {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
       return body;
     }).then((savedSale) => {
+      // The next sale is a new request.
+      lastRequestRef.current = null;
       // One product: its note is saved or cleared alongside (fire-and-forget).
       if (single) {
         const noteText = formData.note?.trim();
@@ -218,7 +232,11 @@ const AddSale = () => {
       toastWithUndo(single ? `Sale recorded for ${single.name}` : `Sale of ${lines.length} items recorded`, savedSale?.activity_id, invalidate.all, { id: toastId });
       setSaved({ name, single: !!single, platformName, ...result });
       toTop();
-    }, (err) => toast.error(`Couldn't record the sale: ${err.message}`, { id: toastId }));
+    }, (err) => toast.error(`Couldn't record the sale: ${err.message}`, { id: toastId }))
+      .finally(() => {
+        submittingRef.current = false;
+        setSubmitting(false);
+      });
   };
 
   const recordAnother = () => {
@@ -503,7 +521,7 @@ const AddSale = () => {
           <p className="text-xs text-gray-400">Est. profit</p>
           <p className={`text-sm font-semibold tabular-nums ${profitTone}`}>{priced ? <CountUp value={profitText} /> : '—'}</p>
         </div>
-        <button type="submit" className="page-btn page-btn-primary pt-press ml-auto">
+        <button type="submit" disabled={submitting} className="page-btn page-btn-primary pt-press ml-auto">
           <Check className="w-4 h-4" aria-hidden="true" />
           Confirm Sale
         </button>
