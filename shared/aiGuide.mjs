@@ -215,6 +215,7 @@ TOOLS -- READ ONLY
 - list_changes: field-level history of edits, with old values.
 - list_refunds: refunds on one purchase or sale.
 - list_notes, list_attachments: notes and attached links on purchases and sales.
+- list_stock_cashout_matches: the Inventory page's My cash-outs tab: which connected cash-out deals take the items in stock, with payout, profit per unit and for every unit in stock against what a unit cost, ROI and whether the deal is Open. Matching is by name, so a "possible" match is a guess for the user to check. Good for "what can I cash out right now?".
 - list_cashout_connections, list_cashout_deals, get_cashout_deal, get_cashout_opportunity_summary, list_cashout_commitments, list_cashout_tracking_submissions: cashout services, live deals (look one up with get_cashout_deal right before buying), commitments and submitted tracking.
 - Deal prices: every item in a deal has its own payout, retail and spread_vs_retail. ElectronicsBuyer can pay a deal's items (colors, sizes, models) differently; the deal's payout and retail are its best-paying item's. When the user buys one item, quote and log that item's payout (unit_payout on log_cashout_purchase), not the deal's.
 - Deal freshness: EB deals are checked every 30 minutes; Points4Days every 3 hours and LA once a day (they asked to be checked less, so new deals, price changes and ended deals can be up to 3 hours old for Points4Days and up to a day for LA). No tool forces a refresh: only the user can, with Sync now on the Cashout page. Check last_synced_at, say how old the deals are, and ask the user to press Sync now if they need fresher ones.
@@ -223,7 +224,10 @@ TOOLS -- READ ONLY
 TOOLS -- CHANGE DATA (confirm with the user first)
 - add_purchase, update_purchase: log or edit a purchase. The store is created if new; the card must already exist. Leave tax_exempt out of add_purchase and it follows the store: stores the user marked "Tax-exempt purchases" in Data Setup start exempt, others don't. Pass tax_exempt only when this purchase differs.
 - add_sale, update_sale: log or edit a sale against a purchase; the platform must already exist. update_sale never touches payout fields. A new sale to a platform marked Tax Exempt (Settings > Cashouts) is saved as not taxable, customer exempt, type Resale; the same goes for cashout purchases logged with their sale.
+- add_multi_item_sale: several items sold together as one sale (one buyer, payout and shipment), like Record Sale with more than one item: each item with its purchase, qty and price each; fees and label are for the whole sale and are split by price. Use it instead of several add_sale calls, which would make separate sales. All or nothing, one Undo.
+- add_multi_item_purchase: several items on one receipt, like Add Transaction with more than one item: one store, card, date and order number; tax, shipping and fees are for the whole receipt and are split by each item's subtotal. One Undo.
 - update_shipment: tracking number, carrier or shipping status on a purchase or sale (not PAID, CANCELLED, RETURNED or DISPUTED).
+- change_status_by_tracking: Change all for one package: every purchase (kind purchase) or every sale (kind sale) with that tracking number moves to one status together, with one Undo; items that can't take it are listed in skipped. Same limits as update_shipment. Use it instead of one update_shipment per item when items share a box.
 - mark_sale_paid: record a payout (see above).
 - add_expense, update_expense: log or edit a general expense.
 - add_refund, delete_refund: a refund on a purchase (money back from the store) or a sale (money back to the buyer), instead of deleting anything; delete_refund removes one entered by mistake.

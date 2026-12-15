@@ -36,6 +36,8 @@ const { presentDeal } = require('../services/cashouts/dealPresenter');
 const cashoutCommits = require('../services/cashouts/commits');
 const { logPurchase } = require('../services/cashouts/logPurchase');
 const { checkAmazonOrderNumber } = require('../services/amazonOrderRule');
+const { splitByWeight } = require('../services/splitByWeight');
+const { changeStatusByTracking, normalizeTracking, MAX_ITEMS: TRACKING_MAX_ITEMS } = require('../services/trackingStatusChange');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const { logCashout } = require('../services/cashouts/activityEvents');
 const { listTodos, GROUPS: TODO_GROUPS } = require('../services/todos');
@@ -1428,6 +1430,273 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       return jsonResult(result);
     } catch (err) {
       return errorResult(err.message || 'Failed to update shipment');
+    }
+  });
+
+  // ─── Catching up with the app: several items in one sale or receipt, one
+  // package's status, and cash-outs taking what is in stock. Each saves the
+  // same way the app's own screen does (same helpers, one Activity entry).
+  const catchupError = (message) => Object.assign(new Error(message), { toolError: true });
+  const cents = (value) => Math.round(Number(value) * 100) / 100;
+
+  server.registerTool('add_multi_item_sale', {
+    description: 'Log one sale of several items sold together, like Record Sale with more than one item: one buyer, one payout, one shipment. '
+      + 'Each item becomes its own sale row (its own purchase, qty and per-unit sale_price), tied by one sale_group_id and sharing the platform, sale date, label card and tracking. '
+      + 'fees and shipping are for the whole sale and are split between the items by each one\'s share of the price, in whole cents. '
+      + 'All or nothing: if any item lacks the stock, nothing is saved. One Activity entry, so one Undo removes the whole sale. '
+      + 'A tracking number moves the sales along the same way the app does. For a single item use add_sale.',
+    inputSchema: z.object({
+      items: z.array(z.object({
+        inventory_id: z.string().uuid().describe('The purchase the units come from (list_inventory).'),
+        qty: z.number().int().min(1),
+        sale_price: z.number().nonnegative().describe('Per-unit sale price of this item.'),
+      }).strict()).min(2, 'A sale of several items needs at least two; use add_sale for one').max(25),
+      platform: z.string().min(1).describe('Existing marketplace/cashout name -- the sale\'s buyer.'),
+      sale_date: strictDate,
+      fees: z.number().nonnegative().optional().describe('Commission for the whole sale. Defaults to 0.'),
+      shipping: z.number().nonnegative().optional().describe('Shipping label cost for the whole sale. Defaults to 0.'),
+      label_paid_with: z.string().optional().describe('Existing card or account the label was bought with. Leave out when it came out of the payout.'),
+      tracking_number: z.string().optional(),
+      extra_tracking_numbers: z.array(z.string().min(1)).max(20).optional().describe('More boxes in the same shipment.'),
+    }).strict(),
+  }, async (args) => {
+    try {
+      const { items, platform, sale_date, fees, shipping, label_paid_with, tracking_number, extra_tracking_numbers } = args;
+      const ids = items.map((it) => it.inventory_id);
+      if (new Set(ids).size !== ids.length) throw catchupError('An item is in this sale twice. Use its quantity instead.');
+      const owned = await prisma.inventory.findMany({ where: { id: { in: ids }, user_id: userId }, select: { id: true, product_name: true } });
+      if (owned.length !== ids.length) throw catchupError('Purchase not found or access denied');
+      const platformRecord = await findPlatformByName(userId, platform);
+      const labelCard = label_paid_with?.trim() ? await findPaymentMethod(userId, label_paid_with) : null;
+      const weights = items.map((it) => it.sale_price * it.qty);
+      const feeSplit = splitByWeight(fees || 0, weights);
+      const shipSplit = splitByWeight(shipping || 0, weights);
+      const { saleCreateFields, claimStock } = require('./sales');
+      const rows = items.map((it, i) => saleCreateFields({
+        inventory_id: it.inventory_id, platform_id: platformRecord.id, quantity: it.qty, unit_price: it.sale_price,
+        commission_fee: feeSplit[i], sale_shipping: shipSplit[i], sale_shipping_payment_method_id: labelCard ? labelCard.id : null,
+        sale_date, tracking_number: tracking_number || null, extra_tracking_numbers: extra_tracking_numbers || [],
+      }, platformRecord));
+      const groupId = require('crypto').randomUUID();
+      const names = ids.map((id) => owned.find((o) => o.id === id).product_name);
+      const { result: created, activity } = await prisma.$transaction((tx) => track(tx, {
+        action: 'create', recordType: 'sale',
+        refs: async (_t, made) => ({ inventory: ids, sales: made ? made.map((m) => m.id) : [] }),
+        recordId: (made) => made[0].id,
+        productName: `${names[0]} + ${names.length - 1} more`,
+      }, async () => {
+        const made = [];
+        for (const { saleQty, data } of rows) {
+          await claimStock(tx, userId, data.inventory_id, saleQty);
+          made.push(await tx.sales.create({ data: { ...data, sale_group_id: groupId } }));
+        }
+        return made;
+      }));
+      await logWrite(userId, apiKeyId, 'add_multi_item_sale', args);
+      return jsonResult({
+        sale_group_id: groupId,
+        activity_id: activity?.id ?? null,
+        items: created.map((s, i) => ({
+          id: s.id, inventory_id: s.inventory_id, item: names[i], qty: s.quantity, sale_price: toNum(s.unit_price),
+          fees: toNum(s.commission_fee), shipping: toNum(s.sale_shipping), status: s.workflow_status || s.status,
+          tracking_number: s.tracking_number,
+        })),
+      });
+    } catch (err) {
+      return errorResult(err.message || 'Failed to add the sale');
+    }
+  });
+
+  server.registerTool('add_multi_item_purchase', {
+    description: 'Log several items bought on one receipt, like Add Transaction with more than one item: one store, account, card, date and order number. '
+      + 'Each item becomes its own purchase. sales_tax, shipping and fees are for the whole receipt and are split between the items by each one\'s share of the subtotal (qty x unit_cost), in whole cents. '
+      + 'Saved together with one Activity entry, so one Undo removes the whole receipt. The store is created if new; the card must already exist. '
+      + 'Amazon purchases need order_number when the user has Amazon email automation on, the same as add_purchase. For a single item use add_purchase.',
+    inputSchema: z.object({
+      items: z.array(z.object({
+        item: z.string().min(1),
+        qty: z.number().int().min(1),
+        unit_cost: z.number().nonnegative(),
+      }).strict()).min(2, 'A receipt of several items needs at least two; use add_purchase for one').max(25),
+      store: z.string().min(1),
+      account: z.string().optional().describe('Optional: which of your saved accounts at this store (list_store_accounts). The store must already exist and have it.'),
+      card_used: z.string().min(1).describe('Existing payment method name.'),
+      purchase_date: strictDate,
+      sales_tax: z.number().nonnegative().optional().describe('Tax on the whole receipt. Defaults to 0.'),
+      shipping: z.number().nonnegative().optional().describe('Shipping on the whole receipt. Defaults to 0.'),
+      fees: z.number().nonnegative().optional().describe('Other fees on the whole receipt. Defaults to 0.'),
+      tax_exempt: z.boolean().optional().describe('Leave out to use the store\'s setting.'),
+      order_number: z.string().optional(),
+      tracking_number: z.string().optional().describe('When every item shipped in one box.'),
+    }).strict(),
+  }, async (args) => {
+    try {
+      const { items, store, account, card_used, purchase_date, sales_tax, shipping, fees, tax_exempt, tracking_number } = args;
+      // Checked before any store is made, so a refusal never leaves a new store behind.
+      const orderNumber = await checkAmazonOrderNumber(prisma, userId, { vendorName: String(store || '').trim(), orderNumber: args.order_number });
+      const paymentMethod = await findPaymentMethod(userId, card_used);
+      const wantsAccount = Boolean(account && account.trim());
+      const vendor = wantsAccount ? await findExistingStore(userId, store) : await findOrCreateVendor(userId, store);
+      const storeAccount = wantsAccount ? await findStoreAccount(userId, vendor, account) : null;
+      const weights = items.map((it) => it.unit_cost * it.qty);
+      const taxSplit = splitByWeight(sales_tax || 0, weights);
+      const shipSplit = splitByWeight(shipping || 0, weights);
+      const feeSplit = splitByWeight(fees || 0, weights);
+      const exempt = tax_exempt ?? Boolean(vendor.type === 'Vendor' && vendor.tax_exempt_place);
+      const { purchaseCreateData } = require('./inventory');
+      const rows = items.map((it, i) => purchaseCreateData(userId, {
+        product_name: it.item.trim(), vendor_id: vendor.id, account_id: storeAccount ? storeAccount.id : null,
+        payment_method_id: paymentMethod.id, purchase_date, unit_purchase_cost: it.unit_cost, qty_purchased: it.qty,
+        sales_tax: taxSplit[i], shipping_cost_inbound: shipSplit[i], fees: feeSplit[i],
+        order_number: orderNumber || null, tracking_number: tracking_number || null, tax_exempt: exempt,
+      }).data);
+      const names = [...new Set(rows.map((r) => r.product_name))];
+      const { result: created, activity } = await prisma.$transaction((tx) => track(tx, {
+        action: 'create', recordType: 'purchase',
+        refs: async (_t, made) => (made ? { inventory: made.map((m) => m.id) } : {}),
+        recordId: (made) => made[0].id,
+        productName: names.length === 1 ? names[0] : `${names[0]} + ${rows.length - 1} more`,
+      }, async () => {
+        const made = [];
+        for (const data of rows) made.push(await tx.inventory.create({ data }));
+        return made;
+      }));
+      if (orderNumber) {
+        await require('../services/email/linkLogged').linkLoggedPurchases(prisma, userId, created.map((c) => c.id))
+          .catch((err) => console.error('[email] linking logged purchases failed:', err?.code || err?.name));
+      }
+      await logWrite(userId, apiKeyId, 'add_multi_item_purchase', args);
+      return jsonResult({
+        activity_id: activity?.id ?? null,
+        store: vendor.name,
+        account: storeAccount ? storeAccount.name : null,
+        card_used: paymentMethod.name,
+        purchase_date: toDateOnly(created[0].purchase_date),
+        items: created.map((c) => ({
+          id: c.id, item: c.product_name, qty: c.qty_purchased, unit_cost: toNum(decimal(c.unit_purchase_cost)),
+          sales_tax: toNum(decimal(c.sales_tax)), shipping: toNum(decimal(c.shipping_cost_inbound)), fees: toNum(decimal(c.fees)),
+          tax_exempt: c.tax_exempt, status: c.receiving_status || c.status,
+        })),
+      });
+    } catch (err) {
+      return errorResult(err.message || 'Failed to add the purchases');
+    }
+  });
+
+  server.registerTool('change_status_by_tracking', {
+    description: 'Change the status of every item in one package at once -- all the purchases (or all the sales) that share a tracking number -- like Change all on the Statuses and Shipping pages. '
+      + 'Matches the number as the main tracking number or one of a sale\'s extra boxes, ignoring spaces and case. Items that can\'t take the status (already in it, no status yet, cancelled, a kind of sale with no such step) are listed in skipped and left alone. '
+      + 'The rest change together with one Activity entry, so one Undo puts them all back. Only the status changes: no money, stock or tracking. '
+      + 'kind is needed because a drop-shipped item can have the same number on its purchase and its sale. '
+      + 'CANCELLED, RETURNED and DISPUTED are refused (the user does those in the app), and so is PAID for a sale -- use mark_sale_paid. To change one item use update_shipment.',
+    inputSchema: z.object({
+      tracking_number: z.string().min(1),
+      kind: z.enum(['purchase', 'sale']),
+      status: z.string().min(1).describe('Purchases: PRE_ORDER, PURCHASED, INBOUND or ON_HAND. Sales: a step of their workflow (list_shipments shows each sale\'s), e.g. AWAITING_SHIPMENT, OUTBOUND, DELIVERED_TO_PROVIDER, SCANNED_IN, WAITING_FOR_PAYMENT.'),
+    }).strict(),
+  }, async ({ tracking_number, kind, status }) => {
+    try {
+      const wanted = status.trim().toUpperCase().replace(/[\s-]+/g, '_');
+      if (kind === 'sale' && wanted === 'PAID') throw catchupError('A status change records no payment -- use mark_sale_paid.');
+      const key = normalizeTracking(tracking_number);
+      const rows = kind === 'purchase'
+        ? await prisma.inventory.findMany({ where: { user_id: userId }, select: { id: true, tracking_number: true } })
+        : await prisma.sales.findMany({ where: { inventory: { user_id: userId } }, select: { id: true, tracking_number: true, extra_tracking_numbers: true } });
+      const ids = rows.filter((r) => normalizeTracking(r.tracking_number) === key
+        || (r.extra_tracking_numbers || []).some((n) => normalizeTracking(n) === key)).map((r) => r.id);
+      if (!ids.length) throw catchupError(`No ${kind} has tracking number ${tracking_number.trim()}.`);
+      const result = await changeStatusByTracking(prisma, {
+        kind: kind === 'purchase' ? 'inventory' : 'sale', userId, source: 'assistant',
+        body: { tracking_number, ids: ids.slice(0, TRACKING_MAX_ITEMS), status: wanted },
+      });
+      await logWrite(userId, apiKeyId, 'change_status_by_tracking', { tracking_number, kind, status: wanted });
+      return jsonResult({
+        status: wanted,
+        changed: result.changed,
+        skipped: result.skipped.map((s) => ({ id: s.id, item: s.product_name, reason: s.reason })),
+        activity_id: result.activity?.id ?? null,
+      });
+    } catch (err) {
+      return errorResult(err.message || 'Failed to change the status');
+    }
+  });
+
+  server.registerTool('list_stock_cashout_matches', {
+    description: 'Which connected cash-outs are taking the items the user has in stock, and for how much -- the Inventory page\'s My cash-outs tab. '
+      + 'Each in-stock item (grouped by name, like the Inventory page) lists the matching deals with payout, profit_per_unit and total_profit against what a unit cost, roi_pct, and state (Open, or Closed when expired, full or not taking units). '
+      + 'Purchases have no UPC, so matching is by name: match is "strong" or "possible" (a best guess for the user to check). best_total_profit is the best Open deal\'s, or null. '
+      + 'Deals are as last checked (see connections.synced_at); this never forces a new check. Read-only.',
+    inputSchema: {
+      cashout: z.string().optional().describe('Only this connected cash-out (display name, partial, case-insensitive).'),
+      open_only: z.boolean().optional().describe('Leave out Closed deals. Default false.'),
+      limit: z.number().int().min(1).max(200).optional().describe('Items returned, best first. Default all.'),
+    },
+  }, async ({ cashout, open_only: openOnly, limit }) => {
+    try {
+      const { matchName, prepareCandidate } = await import('../../shared/stockMatch.mjs');
+      const { deals, connections } = await loadLiveCashoutDeals(userId);
+      const query = (cashout || '').toLowerCase();
+      const candidates = [];
+      for (const { deal } of deals) {
+        if (query && !deal.cashout.toLowerCase().includes(query)) continue;
+        const open = (deal.status || 'active') === 'active' && deal.available !== false && !deal.is_expired && !deal.capacity?.full;
+        if (openOnly && !open) continue;
+        const items = deal.items.length ? deal.items : [{ item_id: null, name: deal.name, payout: deal.payout, upc: null }];
+        for (const item of items) {
+          candidates.push({
+            id: `${deal.cashout}:${deal.id}`,
+            deal, item, open,
+            payout: Number(item.payout) > 0 ? Number(item.payout) : Number(deal.payout),
+            prepared: prepareCandidate({ names: [item.name, deal.name], ids: [item.upc].filter(Boolean) }),
+          });
+        }
+      }
+      const stock = (await prisma.inventory.findMany({ where: { user_id: userId, qty_on_hand: { gt: 0 } } })).filter(countsAsPurchase);
+      const groups = new Map();
+      for (const inv of stock) {
+        const g = groups.get(inv.product_name) || { qty: 0, cost: decimal(0) };
+        g.qty += inv.qty_on_hand;
+        g.cost = g.cost.plus(allocatedCost(inv, inv.qty_on_hand));
+        groups.set(inv.product_name, g);
+      }
+      const out = [];
+      for (const [name, g] of groups) {
+        const unitCost = g.qty > 0 ? Number(g.cost) / g.qty : null;
+        const seen = new Set();
+        const offers = [];
+        for (const m of candidates.length ? matchName(name, candidates) : []) {
+          const c = m.candidate;
+          if (seen.has(c.id)) continue;
+          seen.add(c.id);
+          const profit = unitCost === null || !Number.isFinite(c.payout) ? null : c.payout - unitCost;
+          offers.push({
+            cashout: c.deal.cashout, deal_id: c.deal.id, deal_name: c.deal.name, item_name: c.item.name || c.deal.name,
+            payout: Number.isFinite(c.payout) ? c.payout : null,
+            state: c.open ? 'Open' : 'Closed', expires_at: c.deal.expires_at, match: m.level,
+            profit_per_unit: profit === null ? null : cents(profit),
+            total_profit: profit === null ? null : cents(profit * g.qty),
+            roi_pct: profit === null || !(unitCost > 0) ? null : Math.round((profit / unitCost) * 1000) / 10,
+          });
+        }
+        if (!offers.length) continue;
+        offers.sort((a, b) => (b.state === 'Open') - (a.state === 'Open') || (b.payout ?? 0) - (a.payout ?? 0));
+        const open = offers.filter((o) => o.state === 'Open' && o.total_profit !== null);
+        out.push({
+          item: name, qty_in_stock: g.qty, unit_cost: unitCost === null ? null : cents(unitCost), total_cost: cents(Number(g.cost)),
+          best_total_profit: open.length ? Math.max(...open.map((o) => o.total_profit)) : null,
+          offers,
+        });
+      }
+      out.sort((a, b) => (b.best_total_profit ?? -Infinity) - (a.best_total_profit ?? -Infinity) || a.item.localeCompare(b.item));
+      const items = limit ? out.slice(0, limit) : out;
+      return jsonResult({
+        items,
+        total: out.length,
+        truncated: items.length < out.length,
+        connections: connections.map(({ conn, result }) => ({ cashout: conn.displayName || conn.provider, synced_at: result.lastUpdated || conn.lastSyncedAt || null })),
+      });
+    } catch (err) {
+      return errorResult(err.message || 'Failed to match stock to cash-out deals');
     }
   });
 
