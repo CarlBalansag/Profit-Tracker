@@ -142,6 +142,7 @@ GROUND RULES
 - Never invent ids. Get them from list_*, search or find_records.
 - Dates are YYYY-MM-DD. Money is in dollars.
 - Before adding a purchase or sale, run find_records (order number, tracking number, or product name) so you don't create a duplicate.
+- add_purchase, add_sale, add_multi_item_purchase and add_multi_item_sale take request_id: make a new UUID for each thing you mean to save. If a call times out or you are not sure it went through, send it again with the same request_id: it is never saved twice, and the first answer comes back with repeated: true.
 - Calls are limited per API key (about 1,200 in any 15 minutes). A call refused with "Too many requests from this API key" saved nothing: wait a few minutes, then repeat it. Don't retry in a tight loop, and prefer one find_records or list call over many single lookups.
 
 HOW THE DATA FITS TOGETHER
@@ -198,7 +199,7 @@ TOOLS -- READ ONLY
 - list_inventory: purchases, paged; filter by receiving status, availability, or return window closing soon.
 - list_expenses: manual expenses, with notes and external_id.
 - list_all_costs: every cost in a date range -- manual expenses plus purchase and sale costs -- with totals by month, category and source. Purchase/sale lines are already in profit; never re-add them as expenses.
-- get_cashflow_summary: owed to the user, spend, stock value, market value, by platform.
+- get_cashflow_summary: owed to the user, spend, stock value, market value, by platform. With period (7 Days, 30 Days, YTD, All Time) or from and to it adds period: the Cash Flow page's tiles for that range (sold, paid, spent, purchases, expenses, and how many sales) and the same for the period before. Use it for "how much did I sell / get paid / spend this month".
 - get_unpaid_by_buyer: money still owed, grouped by platform.
 - get_item_profit: profit for one purchase, one sale, or every purchase of a product.
 - list_shipments: inbound purchases and outbound sales still in transit.
@@ -237,6 +238,9 @@ TOOLS -- CHANGE DATA (confirm with the user first)
 - add_platform: a new marketplace, cashout or vendor.
 - add_payment_method, update_payment_method: a card, best taken from search_card_list so its rewards stay current.
 - undo_activity: reverse one Activity entry (needs confirm: true).
+- update_todo: act on a To-Do item the way its buttons do -- done (a card bill paid, a reminder finished, a cash-out move confirmed as right), snooze until a date, dismiss, until_paid (a late payout), or show_again to undo. Each item from get_todos lists the actions it takes. Most items clear on their own once their record is fixed; use update_todo when the user says it is handled.
+- add_reminder: a reminder of the user's own (title, date, optional time, repeat, card). It shows on the To-Do list, the Calendar and their phone calendar.
+- mark_card_bill_paid: mark a card's bill paid, like Mark paid on the Credit Card page (the bill due today or next, unless you pass an earlier due date). It records no payment; it only stops the bill showing as due.
 - log_cashout_purchase without tracking_codes: record a cashout purchase and sale as pending (see LOGGING A CASHOUT PURCHASE). Nothing goes to the cashout.
 - Binding with a cashout -- only when the user clearly asks, and only if their key allows cashout writes: commit_cashout_deal, update_cashout_commitment, delete_cashout_commitment, submit_cashout_tracking, log_cashout_purchase with tracking_codes (commit + tracking + record the purchase and sale), commit_cashout_purchase (commit a pending purchase once it ships).`;
 
