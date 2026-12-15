@@ -255,9 +255,16 @@ const createSale = z.object({
   extra_tracking_numbers: extraTracking,
 }).passthrough();
 
+// Record Sale's saves carry a request_id: one save per tap
+// (services/clientRequest.js). Kept off createSale, whose fields the edit
+// window copies onto a new sale.
+const saleRequestId = z.string().uuid('request_id must be a UUID').optional();
+const createSaleRequest = createSale.extend({ request_id: saleRequestId });
+
 // Several items sold together (Record Sale with more than one item).
 const createSaleBatch = z.object({
   items: z.array(createSale.strip()).min(2, 'A sale with several items needs at least two').max(25, 'One sale can have at most 25 items'),
+  request_id: saleRequestId,
 }).strict();
 
 const updateSale = z.object({
@@ -764,6 +771,7 @@ module.exports = {
   createInventoryBatch,
   updateInventory,
   createSale,
+  createSaleRequest,
   createSaleBatch,
   updateSale,
   createExpense,

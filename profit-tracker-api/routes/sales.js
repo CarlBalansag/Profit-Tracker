@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
-const { createSale, createSaleBatch, updateSale, statusActionBody } = require('../validation/schemas');
+const { createSaleRequest, createSaleBatch, updateSale, statusActionBody } = require('../validation/schemas');
 const crypto = require('crypto');
 const { queueCalendarFeed } = require('../services/calendarFeed');
 const { requireOwned, checkInOrder } = require('../services/ownership');
@@ -21,6 +21,7 @@ const { z } = require('zod');
 const pendingCommit = require('../services/cashouts/pendingCommit');
 const cashoutCommits = require('../services/cashouts/commits');
 const { ACCOUNT_SELECT, ownAccount } = require('../services/storeAccounts');
+const clientRequest = require('../services/clientRequest');
 
 // Task 8 read cutover: substitute each Decimal column's exact value into its
 // paired Float field, for a sale and its nested inventory/platform (if included).
@@ -141,7 +142,7 @@ async function claimStock(tx, userId, inventoryId, qty) {
 }
 
 // POST /api/sales
-router.post('/', isAuthenticated, validateBody(createSale), async (req, res, next) => {
+router.post('/', isAuthenticated, validateBody(createSaleRequest), async (req, res, next) => {
   try {
     const { inventory_id, platform_id, buyer_id, sale_shipping_payment_method_id } = req.body;
     // Check ownership before opening the transaction. Stock itself is claimed
@@ -161,19 +162,24 @@ router.post('/', isAuthenticated, validateBody(createSale), async (req, res, nex
     const { saleQty, data } = saleCreateFields(req.body, platform);
 
     // Logged as one change (the new sale + the stock it took) so it can be
-    // undone from the toast or the Activity page.
-    const { result: sale, activity } = await prisma.$transaction(async (tx) => activityLog.trackChange(tx, req.user.id, {
-      action: 'create',
-      recordType: 'sale',
-      refs: async (t, created) => ({ inventory: [inventory_id], sales: created ? [created.id] : [] }),
-      recordId: (created) => created.id,
-    }, async () => {
-      await claimStock(tx, req.user.id, inventory_id, saleQty);
-      return tx.sales.create({ data });
-    }));
+    // undone from the toast or the Activity page. The same sale sent again
+    // with its request_id (a double tap, a retry after a lost reply) answers
+    // with the first save instead of saving another and taking more stock.
+    const { result: body, repeated } = await clientRequest.runOnce(prisma, req.user.id, req.body.request_id, 'sale', async (tx) => {
+      const { result: sale, activity } = await activityLog.trackChange(tx, req.user.id, {
+        action: 'create',
+        recordType: 'sale',
+        refs: async (t, created) => ({ inventory: [inventory_id], sales: created ? [created.id] : [] }),
+        recordId: (created) => created.id,
+      }, async () => {
+        await claimStock(tx, req.user.id, inventory_id, saleQty);
+        return tx.sales.create({ data });
+      });
+      return { ...exactSale(sale), activity_id: activity?.id ?? null };
+    });
 
-    queueCalendarFeed(req.user.id);
-    res.json({ ...exactSale(sale), activity_id: activity?.id ?? null });
+    if (!repeated) queueCalendarFeed(req.user.id);
+    res.json(body);
   } catch (err) {
     next(err);
   }
@@ -214,24 +220,28 @@ router.post('/batch', isAuthenticated, validateBody(createSaleBatch), async (req
     const groupId = crypto.randomUUID();
     const rows = items.map((it) => saleCreateFields(it, platform));
     const names = ids.map((id) => owned.find((o) => o.id === id).product_name);
-    const { result: created, activity } = await prisma.$transaction(async (tx) => activityLog.trackChange(tx, req.user.id, {
-      action: 'create',
-      recordType: 'sale',
-      refs: async (_t, made) => ({ inventory: ids, sales: made ? made.map((m) => m.id) : [] }),
-      recordId: (made) => made[0].id,
-      productName: `${names[0]} + ${names.length - 1} more`,
-    }, async () => {
-      const made = [];
-      // One at a time, in the order entered.
-      for (const { saleQty, data } of rows) {
-        await claimStock(tx, req.user.id, data.inventory_id, saleQty);
-        made.push(await tx.sales.create({ data: { ...data, sale_group_id: groupId } }));
-      }
-      return made;
-    }));
+    // The same sale sent again with its request_id answers with the first save.
+    const { result: body, repeated } = await clientRequest.runOnce(prisma, req.user.id, req.body.request_id, 'sale_batch', async (tx) => {
+      const { result: created, activity } = await activityLog.trackChange(tx, req.user.id, {
+        action: 'create',
+        recordType: 'sale',
+        refs: async (_t, made) => ({ inventory: ids, sales: made ? made.map((m) => m.id) : [] }),
+        recordId: (made) => made[0].id,
+        productName: `${names[0]} + ${names.length - 1} more`,
+      }, async () => {
+        const made = [];
+        // One at a time, in the order entered.
+        for (const { saleQty, data } of rows) {
+          await claimStock(tx, req.user.id, data.inventory_id, saleQty);
+          made.push(await tx.sales.create({ data: { ...data, sale_group_id: groupId } }));
+        }
+        return made;
+      });
+      return { sale_group_id: groupId, items: created.map((c) => exactSale(c)), activity_id: activity?.id ?? null };
+    });
 
-    queueCalendarFeed(req.user.id);
-    res.json({ sale_group_id: groupId, items: created.map((c) => exactSale(c)), activity_id: activity?.id ?? null });
+    if (!repeated) queueCalendarFeed(req.user.id);
+    res.json(body);
   } catch (err) {
     next(err);
   }
