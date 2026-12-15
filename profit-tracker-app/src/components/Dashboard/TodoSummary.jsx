@@ -56,9 +56,10 @@ const AMOUNT_LABELS = {
 };
 
 // How a to-do is marked complete from the row, when it can be: the reminder is
-// done, the card bill is paid, the store's email is dealt with. Everything else
+// done, the card bill is paid, the store's email is dealt with, a cash-out
+// check's move looks right. Everything else
 // clears once its record is fixed.
-const COMPLETE = [['complete', 'complete', 'Done'], ['handled', 'handled', 'Done'], ['mark_paid', 'done', 'Mark paid']];
+const COMPLETE = [['complete', 'complete', 'Done'], ['handled', 'handled', 'Done'], ['mark_paid', 'done', 'Mark paid'], ['confirm', 'confirm', 'Looks right']];
 
 // Done and Dismiss on a row: words on phones and wide screens, icons in between.
 function RowActions({ row, busy, onAct, muted }) {

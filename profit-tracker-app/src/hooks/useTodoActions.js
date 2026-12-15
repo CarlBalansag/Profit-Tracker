@@ -3,7 +3,7 @@ import { useEmailRuleMutations, useReminderMutations, useTodoState } from './use
 import { whenText } from '../components/Todos/todoMeta';
 import { addDays, localToday } from '../utils/returnWindow';
 
-const DONE_TEXT = { snooze: 'Snoozed.', dismiss: 'Dismissed.', done: 'Marked paid.', until_paid: "Hidden until it's paid." };
+const DONE_TEXT = { snooze: 'Snoozed.', dismiss: 'Dismissed.', done: 'Marked paid.', confirm: 'Marked as right.', until_paid: "Hidden until it's paid." };
 // A month or more is "Holding" (todoMeta HOLDS), and says so.
 const doneText = (action, days) => (action === 'snooze' && days >= 30 ? 'On hold.' : DONE_TEXT[action]);
 
@@ -60,7 +60,8 @@ export default function useTodoActions() {
     if (action === 'complete') { completeReminder(entry); return; }
     if (action === 'handled') { markHandled(entry); return; }
     const until = action === 'snooze' ? addDays(localToday(), days) : undefined;
-    mutation.mutate({ key: entry.key, action, until }, {
+    // Looks right (a cash-out check's move) is saved as done.
+    mutation.mutate({ key: entry.key, action: action === 'confirm' ? 'done' : action, until }, {
       onSuccess: () => toast.success(doneText(action, days), {
         action: { label: 'Undo', onClick: () => mutation.mutate({ key: entry.key, action: 'restore' }) },
       }),

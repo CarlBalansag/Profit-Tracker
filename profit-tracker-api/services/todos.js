@@ -354,6 +354,68 @@ function receivedItems(received) {
   return items;
 }
 
+// Sales a cash-out check moved to Waiting for Payment on its own: a quiet
+// To-Do per check (moves from one cash-out within MOVED_GAP_MS of each other)
+// so the user can glance over what moved. "Looks right" marks it done (keyed
+// by the check's first move, so a later check asks again); it also clears on
+// its own once every sale in it is paid, and an undone move drops out.
+const MOVED_GAP_MS = 30 * 60 * 1000;
+const MOVED_DAYS = 30;
+
+function cashoutMovedItems(moves) {
+  if (!moves || !moves.logs.length) return [];
+  const { logs, sales } = moves;
+  const { ADAPTERS } = require('./cashouts/registry');
+  const checks = [];
+  const lastByProvider = new Map();
+  for (const log of logs) {
+    const provider = log.detail?.provider || 'cashout';
+    const open = lastByProvider.get(provider);
+    if (open && new Date(log.created_at) - new Date(open.last) <= MOVED_GAP_MS) {
+      open.logs.push(log);
+      open.last = log.created_at;
+    } else {
+      const check = { provider, logs: [log], last: log.created_at };
+      checks.push(check);
+      lastByProvider.set(provider, check);
+    }
+  }
+  const items = [];
+  for (const check of checks) {
+    const unpaid = check.logs.filter((log) => sales.has(log.record_id) && !sales.get(log.record_id).paid_at);
+    if (!unpaid.length) continue;
+    const saleKeys = [...new Set(unpaid.map((log) => sales.get(log.record_id).sale_group_id || log.record_id))];
+    const count = saleKeys.length;
+    const where = ADAPTERS?.[check.provider]?.name || String(check.provider).toUpperCase();
+    const first = shortItemName(unpaid[0].detail?.product_name || 'an item');
+    const label = `${first}${count > 1 ? ` + ${count - 1} more` : ''}`;
+    items.push(item({
+      key: `cashout-moved:${check.logs[0].id}`, type: 'cashout_moved', group: 'cashout', urgency: 'info',
+      title: `${where} moved ${count} ${count === 1 ? 'sale' : 'sales'} to Waiting for Payment`,
+      detail: `${label} · ${count === 1 ? 'Check it looks right, or undo it in Activity.' : 'Check they look right, or undo any in Activity.'}`,
+      link: { kind: 'page', to: '/activity' },
+      actions: ['confirm', 'dismiss'],
+    }));
+  }
+  return items;
+}
+
+async function loadCashoutMoves(prisma, userId, today) {
+  if (!prisma.activityLog) return null;
+  const since = new Date(toUtc(addDays(today, -MOVED_DAYS)));
+  const logs = await prisma.activityLog.findMany({
+    where: { user_id: userId, source: 'cashout', record_type: 'sale', undone_at: null, created_at: { gte: since } },
+    orderBy: { created_at: 'asc' },
+    select: { id: true, record_id: true, detail: true, created_at: true },
+  });
+  if (!logs.length) return null;
+  const saleRows = await prisma.sales.findMany({
+    where: { id: { in: [...new Set(logs.map((log) => log.record_id))] }, inventory: { user_id: userId } },
+    select: { id: true, paid_at: true, sale_group_id: true },
+  });
+  return { logs, sales: new Map(saleRows.map((s) => [s.id, s])) };
+}
+
 // Received rows that may need a To-Do (not baseline, not matched when last
 // read, or voided after their sale moved), the rest of their boxes and their
 // candidate sales, for receivedItems().
@@ -1045,6 +1107,7 @@ function buildTodos(data, today) {
     ...cashoutCommitmentItems(data.commitments || [], today),
     ...connectionItems(data.connections || []),
     ...receivedItems(data.received),
+    ...cashoutMovedItems(data.cashoutMoves),
     ...saleItems(data.sales || [], today),
     ...purchaseItems(data.inventories || [], today, data.skipTracking),
     ...cardSetupItem(data.cards || [], data.inventories || [], today),
@@ -1324,8 +1387,9 @@ async function loadTodoData(prisma, userId, today) {
   // Records the old status dropdown marked without doing the real work.
   const statusReview = await listReviewItems(prisma, userId);
   const received = await loadReceived(prisma, userId);
+  const cashoutMoves = await loadCashoutMoves(prisma, userId, today);
 
-  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview, received,
+  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview, received, cashoutMoves,
     emailReview: { count: emailReviewCount || 0, newestId: emailReviewOrders?.[0]?.id || null, orders: await reviewOrders(prisma, userId, emailReviewOrders || []) }, emailAccounts: emailAccounts || [],
     emailExtra: { attention, taxForms: emailTaxForms || [], toAdd, toTrack: emailToTrack || [], toAddExpense: emailToAddExpense } };
 }

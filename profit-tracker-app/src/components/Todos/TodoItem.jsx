@@ -56,6 +56,11 @@ function TodoActions({ entry, busy, onAct, onEdit }) {
           <CircleCheck className="h-3.5 w-3.5" aria-hidden="true" /> Mark paid
         </button>
       )}
+      {has('confirm') && (
+        <button type="button" disabled={busy} onClick={() => onAct(entry, 'confirm')} className="page-btn page-btn-primary !h-9 !px-3 !text-xs">
+          <CircleCheck className="h-3.5 w-3.5" aria-hidden="true" /><span aria-hidden="true">Looks right</span><span className="sr-only">Looks right: {entry.title}</span>
+        </button>
+      )}
       {has('complete') && (
         <button type="button" disabled={busy} onClick={() => onAct(entry, 'complete')} className="page-btn page-btn-primary !h-9 !px-3 !text-xs">
           <CircleCheck className="h-3.5 w-3.5" aria-hidden="true" /> Done
