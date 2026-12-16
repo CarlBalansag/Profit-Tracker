@@ -321,6 +321,8 @@ function TrackingNumberRow({ record, inPackage = false }) {
       invalidate.inventory();
       invalidate.sales();
       invalidate.dashboard();
+      // Not a react-query mutation, so the To-Do badges are refreshed here.
+      invalidate.todos();
       toast.success('Tracking number updated.');
       setEditing(false);
     } catch (err) {
@@ -633,6 +635,7 @@ function GroupMarkPaid({ records }) {
       invalidate.inventory();
       invalidate.sales();
       invalidate.dashboard();
+      invalidate.todos();
       toast.success(`${payable.length} items marked paid. Undo it from Activity.`);
       setOpen(false);
     } catch (err) {

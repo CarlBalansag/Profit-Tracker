@@ -71,6 +71,8 @@ const GroupStatusChange = ({ records, kind, trackingNumber, className = '' }) =>
       invalidate.inventory();
       invalidate.sales();
       invalidate.dashboard();
+      // Not a react-query mutation, so the To-Do badges are refreshed here.
+      invalidate.todos();
       const changed = body.changed?.length || 0;
       const skipped = body.skipped?.length || 0;
       const message = changed

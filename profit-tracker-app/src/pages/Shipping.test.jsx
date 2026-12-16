@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   sales: { data: [], isLoading: false },
   apiFetch: vi.fn(),
   invalidate: vi.fn(),
+  todos: vi.fn(),
 }));
 
 vi.mock('../hooks/useApi', () => ({
@@ -17,7 +18,7 @@ vi.mock('../hooks/useApi', () => ({
   // Amazon has two accounts; Best Buy has one.
   usePlatforms: () => ({ data: [{ id: 'v1', name: 'Store', accounts: [{ id: 'acc1' }, { id: 'acc2' }] }, { id: 'amz', name: 'Amazon', accounts: [{ id: 'a1' }, { id: 'a2' }] }, { id: 'bb', name: 'Best Buy', accounts: [{ id: 'b1' }] }] }),
   apiFetch: mocks.apiFetch,
-  useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate }),
+  useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate, todos: mocks.todos }),
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -347,6 +348,28 @@ describe('correcting a tracking number on a Tracked row', () => {
     expect(toast.success).toHaveBeenCalledWith('Tracking number saved');
     await waitFor(() => expect(inSection(INBOUND).queryByLabelText('Tracking number')).toBeNull());
     expect(editButton(INBOUND)).toBeTruthy();
+  });
+
+  // A purchase with no tracking has a To-Do asking for it, so the list and its
+  // badges ask again once a number is saved.
+  it('refreshes the To-Do list after the save lands', async () => {
+    setData({ inventory: [trackedPurchase({ id: 'inv7' })] });
+    render(<Shipping />);
+    fireEvent.click(editButton(INBOUND));
+    fireEvent.change(input(INBOUND), { target: { value: FEDEX } });
+    fireEvent.click(saveButton(INBOUND));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Tracking number saved'));
+    expect(mocks.todos).toHaveBeenCalled();
+  });
+
+  // A carrier check can move the record to Delivered, which finishes To-Dos.
+  it('refreshes the To-Do list after a Check Status', async () => {
+    setData({ inventory: [trackedPurchase({ id: 'inv7' })] });
+    mocks.apiFetch.mockResolvedValue(new Response(JSON.stringify({ id: 'inv7' })));
+    render(<Shipping />);
+    fireEvent.click(inSection(INBOUND).getByRole('button', { name: 'Check Status' }));
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/inventory/inv7/track', expect.objectContaining({ method: 'POST' })));
+    await waitFor(() => expect(mocks.todos).toHaveBeenCalled());
   });
 
   it('edits an outbound sale through the sales endpoint', async () => {

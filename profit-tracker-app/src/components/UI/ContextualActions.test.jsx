@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), invalidate: vi.fn(), succes
 
 vi.mock('../../hooks/useApi', () => ({
   apiFetch: mocks.apiFetch,
-  useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate }),
+  useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate, todos: mocks.invalidate }),
 }));
 vi.mock('sonner', () => ({ toast: { success: mocks.success, error: mocks.error } }));
 

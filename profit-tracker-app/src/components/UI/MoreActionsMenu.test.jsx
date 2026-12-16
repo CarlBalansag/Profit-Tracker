@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../hooks/useApi', () => ({
   apiFetch: mocks.apiFetch,
-  useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate }),
+  useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate, todos: mocks.invalidate }),
   useRefunds: mocks.useRefunds,
   useRefundMutations: (kind, id) => ({
     add: { mutateAsync: (body) => mocks.addRefund(kind, id, body), isPending: false },

@@ -63,10 +63,13 @@ export function useRecordActions({ kind, record, onSuccess } = {}) {
   // A status change can move money and inventory quantity at once (a void
   // restores units and drops the sale out of realized revenue), so every action
   // refreshes both record caches and the dashboard rather than guessing.
+  // It can also finish a To-Do, and this save isn't a react-query mutation,
+  // so the To-Do list (and the nav badges) is asked for again here.
   const refresh = useCallback(() => {
     invalidate.inventory();
     invalidate.sales();
     invalidate.dashboard();
+    invalidate.todos();
   }, [invalidate]);
 
   const runAction = useCallback(async (action, payload, descriptor = {}) => {

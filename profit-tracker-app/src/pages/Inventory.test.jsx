@@ -19,7 +19,7 @@ vi.mock('../hooks/useApi', () => ({
   useInventory: () => ({ data: mocks.inventory, isLoading: false, refetch: vi.fn() }),
   apiFetch: mocks.apiFetch,
   useInvalidate: () => ({
-    inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate, all: mocks.invalidate,
+    inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate, all: mocks.invalidate, todos: mocks.invalidate,
   }),
 }));
 vi.mock('../hooks/useMatchMedia', () => ({ useMatchMedia: () => mocks.phone }));

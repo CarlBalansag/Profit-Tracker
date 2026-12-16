@@ -3,11 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import GroupStatusChange from './GroupStatusChange';
 import { groupStatusPlan, normalizeTracking } from '../../data/groupStatusChange';
 
-const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), invalidate: vi.fn(), success: vi.fn(), error: vi.fn() }));
+const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), invalidate: vi.fn(), todos: vi.fn(), success: vi.fn(), error: vi.fn() }));
 
 vi.mock('../../hooks/useApi', () => ({
   apiFetch: mocks.apiFetch,
-  useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate, all: mocks.invalidate }),
+  useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate, todos: mocks.todos, all: mocks.invalidate }),
 }));
 vi.mock('sonner', () => ({ toast: Object.assign(mocks.success, { success: mocks.success, error: mocks.error }) }));
 
@@ -85,6 +85,15 @@ describe('GroupStatusChange', () => {
     expect(JSON.parse(options.body)).toEqual({ tracking_number: 'TRACK1', ids: ['a', 'b', 'c'], status: 'SCANNED_IN' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(mocks.success).toHaveBeenCalledWith('2 items changed to Scanned In, 1 left as they were.', expect.objectContaining({ action: expect.any(Object) }));
+  });
+
+  // A new status can finish a To-Do, so the list and its badges ask again.
+  it('refreshes the To-Do list after the change', async () => {
+    render(<GroupStatusChange records={[sale('a'), sale('b')]} kind="sale" trackingNumber="TRACK1" />);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'SCANNED_IN' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Change all to Scanned In' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Change 2/ }));
+    await waitFor(() => expect(mocks.todos).toHaveBeenCalled());
   });
 
   it('"Go back" sends nothing', () => {
