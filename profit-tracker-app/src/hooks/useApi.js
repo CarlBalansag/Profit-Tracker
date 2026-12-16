@@ -949,13 +949,10 @@ export const useCashoutMutations = () => {
         }
         return body;
       }),
-    onSuccess: () => {
-      invalidate();
-      qc.invalidateQueries({ queryKey: ['inventory'] });
-      qc.invalidateQueries({ queryKey: ['sales'] });
-      // A purchase logged from a New Amazon Purchase To-Do takes it off the list.
-      qc.invalidateQueries({ queryKey: ['todos'] });
-    },
+    // A new purchase (and its sale) changes totals on every page: the
+    // Dashboard, Cash Flow, Credit Card and Goals too. A purchase logged from
+    // a New Amazon Purchase To-Do also takes it off the list.
+    onSuccess: () => qc.invalidateQueries(),
   });
 
   // { id, all, deletePurchase }: all withdraws the whole commitment, every
@@ -1044,13 +1041,16 @@ export const useEmailOrderMutations = () => {
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   }).then((r) => emailJson(r, 'Could not save.'));
+  // Linking fills in the purchase and can mark sales paid, and Mark paid
+  // pays sales, so the money totals on every page change.
+  const refreshAll = () => qc.invalidateQueries();
   return {
-    accept: useMutation({ mutationFn: (id) => post(`/api/email/matches/${id}/accept`), onSuccess: invalidate }),
+    accept: useMutation({ mutationFn: (id) => post(`/api/email/matches/${id}/accept`), onSuccess: refreshAll }),
     reject: useMutation({ mutationFn: (id) => post(`/api/email/matches/${id}/reject`), onSuccess: invalidate }),
-    acceptAll: useMutation({ mutationFn: () => post('/api/email/matches/accept-all'), onSuccess: invalidate }),
+    acceptAll: useMutation({ mutationFn: () => post('/api/email/matches/accept-all'), onSuccess: refreshAll }),
     dismiss: useMutation({ mutationFn: ({ id, restore = false }) => post(`/api/email/orders/${id}/dismiss`, { restore }), onSuccess: invalidate }),
     // A cash-out check's To-Do: mark the sales it pays as paid, or not.
-    payCheck: useMutation({ mutationFn: (id) => post(`/api/email/orders/${id}/pay-check`), onSuccess: () => { invalidate(); qc.invalidateQueries({ queryKey: ['sales'] }); qc.invalidateQueries({ queryKey: ['activity'] }); } }),
+    payCheck: useMutation({ mutationFn: (id) => post(`/api/email/orders/${id}/pay-check`), onSuccess: refreshAll }),
     declineCheck: useMutation({ mutationFn: (id) => post(`/api/email/orders/${id}/decline-check`), onSuccess: invalidate }),
     // An Amazon shipped To-Do: the tracking number goes on every purchase linked to the order.
     tracking: useMutation({ mutationFn: ({ id, tracking_number }) => post(`/api/email/orders/${id}/tracking`, { tracking_number }), onSuccess: () => { invalidate(); qc.invalidateQueries({ queryKey: ['activity'] }); } }),
@@ -1117,8 +1117,9 @@ export const useEmailRuleMutations = () => {
   return {
     save: useMutation({ mutationFn: (rule) => send('POST', '/api/email/rules', rule), onSuccess: invalidate }),
     remove: useMutation({ mutationFn: (id) => send('DELETE', `/api/email/rules/${id}`), onSuccess: invalidate }),
-    addExpense: useMutation({ mutationFn: (orderId) => send('POST', `/api/email/orders/${orderId}/expense`), onSuccess: invalidate }),
-    addPurchase: useMutation({ mutationFn: (orderId) => send('POST', `/api/email/orders/${orderId}/purchase`), onSuccess: () => { invalidate(); qc.invalidateQueries({ queryKey: ['inventory'] }); qc.invalidateQueries({ queryKey: ['todos'] }); } }),
+    // A new expense or purchase changes the money totals on every page.
+    addExpense: useMutation({ mutationFn: (orderId) => send('POST', `/api/email/orders/${orderId}/expense`), onSuccess: () => qc.invalidateQueries() }),
+    addPurchase: useMutation({ mutationFn: (orderId) => send('POST', `/api/email/orders/${orderId}/purchase`), onSuccess: () => qc.invalidateQueries() }),
     saveInvoice: useMutation({ mutationFn: (orderId) => send('POST', `/api/email/orders/${orderId}/save-invoice`), onSuccess: () => { invalidate(); qc.invalidateQueries({ queryKey: ['inventory'] }); } }),
     // An order id, or { id, undo: true } to bring its note back.
     handled: useMutation({ mutationFn: (order) => (order?.undo ? send('POST', `/api/email/orders/${order.id}/handled`, { undo: true }) : send('POST', `/api/email/orders/${order}/handled`)), onSuccess: () => { invalidate(); qc.invalidateQueries({ queryKey: ['todos'] }); } }),
