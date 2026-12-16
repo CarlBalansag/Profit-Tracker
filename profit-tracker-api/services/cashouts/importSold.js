@@ -18,6 +18,7 @@
 // types in the preview; left blank it is saved as $0 and the purchase is
 // noted "Cost needed" so it's easy to find and fix.
 const prisma = require('../../prisma');
+const { paidToName } = require('../payoutDefaults');
 const { saleTaxFields } = require('../saleTax');
 const statusTransitions = require('../statusTransitions');
 const { requireOwned } = require('../ownership');
@@ -523,6 +524,8 @@ async function commit(userId, { source, platformId, vendorId, paymentMethodId, g
   return prisma.$transaction(async (tx) => {
     // One import per user at a time, so two at once can't both see a row as new.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`cashout-import:${userId}`}))`;
+    // Paid rows get the debit card this cash-out's payouts land on, if set.
+    const paidTo = await paidToName(tx, userId, platform.id);
     // Rows imported since the preview (another tab, a double click) are left out.
     const already = await tx.sales.findMany({
       where: { inventory: { user_id: userId }, import_refs: { hasSome: allRefs } },
@@ -587,6 +590,7 @@ async function commit(userId, { source, platformId, vendorId, paymentMethodId, g
           delivered_at: dateAtNoon(g.date),
           paid_at: g.paid ? dateAtNoon(g.date) : null,
           paid_amount: g.paid ? Math.round((g.unitPrice * g.qty - g.fee) * 100) / 100 : null,
+          payout_account: g.paid ? paidTo : null,
           ...saleTaxFields(platform),
           tracking_number: g.tracking[0] || null,
           notes,

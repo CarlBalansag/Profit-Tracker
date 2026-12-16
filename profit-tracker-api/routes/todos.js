@@ -6,7 +6,8 @@ const express = require('express');
 const { z } = require('zod');
 const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
-const { listTodos } = require('../services/todos');
+const { listTodos, blankPaidSales, PAID_TO_SKIP } = require('../services/todos');
+const { trackChange } = require('../services/activityLog');
 const { resolveReviewItem } = require('../services/statusReview');
 
 const router = express.Router();
@@ -83,6 +84,99 @@ router.post('/status-review/:key', isAuthenticated, validateBody(reviewBody), as
     const { key } = req.params;
     if (!KEY_RE.test(key) || !key.startsWith('review-')) return res.status(400).json({ error: 'Not a review item.' });
     res.json({ key, ...(await resolveReviewItem(prisma, req.user.id, key, req.body.choice)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// "Paid to" for past paid sales (services/todos.js paidToItems): the sales a
+// marketplace or cash-out's item covers, with the user's debit cards to pick
+// from, and the answer -- fill all with the place's card, or a card or a skip
+// per sale. Filling is one Activity entry (Undo); a sale filled in the
+// meantime is left as it is.
+const MAX_PAID_TO = 500;
+async function ownPlace(userId, platformId) {
+  const platform = await prisma.platform.findFirst({ where: { id: platformId, user_id: userId, type: { in: ['Marketplace', 'Cashout'] } } });
+  if (!platform) throw Object.assign(new Error('Marketplace or cash-out not found'), { status: 404 });
+  return platform;
+}
+const debitCards = (userId) => prisma.paymentMethod.findMany({ where: { user_id: userId, type: 'Debit' }, select: { id: true, name: true }, orderBy: { name: 'asc' } });
+
+router.get('/paid-to/:platformId', isAuthenticated, async (req, res, next) => {
+  try {
+    const platform = await ownPlace(req.user.id, req.params.platformId);
+    const cards = await debitCards(req.user.id);
+    const sales = await blankPaidSales(prisma, req.user.id, platform.id, {
+      id: true, sale_date: true, paid_at: true, paid_amount: true, quantity: true, inventory: { select: { product_name: true } },
+    });
+    sales.sort((a, b) => new Date(b.paid_at) - new Date(a.paid_at));
+    res.json({
+      platform: { id: platform.id, name: platform.name },
+      card: cards.find((c) => c.id === platform.payout_payment_method_id) || null,
+      cards,
+      total: sales.length,
+      sales: sales.slice(0, MAX_PAID_TO).map((s) => ({
+        id: s.id, item: s.inventory?.product_name || 'Item', qty: s.quantity,
+        sale_date: s.sale_date, paid_at: s.paid_at, paid_amount: s.paid_amount === null ? null : Number(s.paid_amount),
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const paidToBody = z.object({
+  all: z.literal(true).optional(),
+  fills: z.array(z.object({ sale_id: z.string().uuid(), payment_method_id: z.string().uuid() }).strict()).max(MAX_PAID_TO).optional(),
+  skip: z.array(z.string().uuid()).max(MAX_PAID_TO).optional(),
+}).strict();
+
+router.post('/paid-to/:platformId', isAuthenticated, validateBody(paidToBody), async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const platform = await ownPlace(userId, req.params.platformId);
+    const cards = new Map((await debitCards(userId)).map((c) => [c.id, c.name]));
+    const blank = new Set((await blankPaidSales(prisma, userId, platform.id)).map((s) => s.id));
+    let fills;
+    if (req.body.all) {
+      const name = cards.get(platform.payout_payment_method_id);
+      if (!name) return res.status(400).json({ error: 'Pick a Paid to card for this place first.' });
+      fills = [...blank].map((id) => ({ id, name }));
+    } else {
+      for (const f of req.body.fills || []) {
+        if (!cards.has(f.payment_method_id)) return res.status(400).json({ error: 'Paid to must be one of your debit cards.' });
+      }
+      // Only this place's sales that are still blank (and the user's own).
+      fills = (req.body.fills || []).filter((f) => blank.has(f.sale_id)).map((f) => ({ id: f.sale_id, name: cards.get(f.payment_method_id) }));
+    }
+    let filled = 0;
+    let activity = null;
+    if (fills.length) {
+      ({ result: filled, activity } = await prisma.$transaction((tx) => trackChange(tx, userId, {
+        action: 'edit', recordType: 'sale', source: 'web', recordId: fills[0].id,
+        refs: async () => ({ sales: fills.map((f) => f.id) }),
+      }, async () => {
+        let count = 0;
+        for (const f of fills) {
+          const done = await tx.sales.updateMany({
+            where: { id: f.id, platform_id: platform.id, inventory: { user_id: userId }, paid_at: { not: null }, payout_account: null },
+            data: { payout_account: f.name },
+          });
+          count += done.count;
+        }
+        return count;
+      })));
+    }
+    const skips = req.body.all ? [] : [...new Set(req.body.skip || [])].filter((id) => blank.has(id));
+    for (const id of skips) {
+      const key = `${PAID_TO_SKIP}${id}`;
+      await prisma.todoState.upsert({
+        where: { user_id_key: { user_id: userId, key } },
+        create: { user_id: userId, key, state: 'dismissed', until: null },
+        update: { state: 'dismissed', until: null },
+      });
+    }
+    res.json({ filled, skipped: skips.length, activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
   }

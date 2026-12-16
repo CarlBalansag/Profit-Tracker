@@ -3,6 +3,7 @@
 // there is exactly one place that owns: ownership checks, eligibility checks,
 // and how a deposit smaller than the sales it covers gets split across them.
 const prisma = require('../prisma');
+const { paidToNames } = require('./payoutDefaults');
 const { Decimal, decimal } = require('./money');
 const { expectedPayout } = require('./decimalFinance');
 const statusTransitions = require('./statusTransitions');
@@ -94,6 +95,9 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
     // last sale, so paid amounts always add up to the deposit.
     const overpay = Decimal.max(0, deposit.minus(expectedTotal));
 
+    // Paid to: what was given, else what the sale has, else the debit card the
+    // buyer's payouts land on (services/payoutDefaults.js).
+    const paidTo = payoutAccount ? new Map() : await paidToNames(tx, userId, orderedSales.map((sale) => sale.platform_id));
     const now = new Date();
     const inventoryIds = [...new Set(orderedSales.map((sale) => sale.inventory_id))];
     const { result: updated, activity } = await activityLog.trackChange(tx, userId, {
@@ -109,7 +113,7 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
           paid_at: payoutDate || now,
           paid_amount: paidAmount.toNumber(),
           paid_reference: payoutReference || null,
-          payout_account: payoutAccount || null,
+          payout_account: payoutAccount || sale.payout_account || paidTo.get(sale.platform_id) || null,
           payout_short_amount: shortfall.gt(0) ? shortfall.toNumber() : null,
         };
         // Mirrors statusTransitions.SALE_TRANSITIONS.mark_paid: payment before

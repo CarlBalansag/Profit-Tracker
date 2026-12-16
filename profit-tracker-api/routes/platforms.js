@@ -5,6 +5,7 @@ const { validateBody } = require('../middleware/validate');
 const { platform, updatePlatform, mergePlatform, platformBatch } = require('../validation/schemas');
 const { requireOwned } = require('../services/ownership');
 const activityLog = require('../services/activityLog');
+const { checkPayoutCard } = require('../services/payoutDefaults');
 const { mergePreview, mergePlatforms } = require('../services/platformMerge');
 const { withExactFields, withExactList, MAPPINGS } = require('../services/decimalRead');
 const { presetForType } = require('../services/statusTransitions');
@@ -103,7 +104,10 @@ router.put('/:id', isAuthenticated, validateBody(updatePlatform), async (req, re
       return res.status(404).json({ error: 'Platform not found' });
     }
 
-    const { name, type, fee_pct, address, notes, tax_exempt_place, default_return_days } = req.body;
+    const { name, type, fee_pct, address, notes, tax_exempt_place, default_return_days, payout_payment_method_id } = req.body;
+
+    // Paid to: one of the user's debit cards, or null to clear it.
+    if (payout_payment_method_id) await checkPayoutCard(prisma, req.user.id, payout_payment_method_id, type ?? existing.type);
 
     const newTaxExempt = tax_exempt_place !== undefined
       ? (tax_exempt_place === true || tax_exempt_place === 'true')
@@ -137,6 +141,9 @@ router.put('/:id', isAuthenticated, validateBody(updatePlatform), async (req, re
           notes: notes !== undefined ? notes : existing.notes,
           tax_exempt_place: newTaxExempt,
           default_return_days: default_return_days !== undefined ? default_return_days : existing.default_return_days,
+          // Leaving the places you sell to drops the card.
+          payout_payment_method_id: (type ?? existing.type) === 'Vendor' ? null
+            : payout_payment_method_id !== undefined ? (payout_payment_method_id || null) : (existing.payout_payment_method_id ?? null),
         }
       });
 
