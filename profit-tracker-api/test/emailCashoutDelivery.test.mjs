@@ -14,7 +14,7 @@ import EmbeddedPostgres from 'embedded-postgres';
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma, automations, review, tracking, user, p4d;
+let pg, prisma, automations, review, automation, tracking, user, p4d;
 const SETTINGS = { updateShipping: true, returnReminders: false, homeState: 'CA' };
 const TRACKING = '1ZCASH0UT0000001';
 
@@ -65,6 +65,7 @@ describe('cash-out deliveries from email', () => {
     require.cache[require.resolve('../prisma.js')] = { id: 'prisma', filename: require.resolve('../prisma.js'), loaded: true, exports: prisma };
     automations = require('../services/email/automations.js');
     review = require('../services/email/review.js');
+    automation = require('../services/automation.js');
     tracking = require('../services/tracking.js');
   }, 120000);
 
@@ -137,7 +138,7 @@ describe('cash-out deliveries from email', () => {
     expect((await reload(home)).inv.receiving_status).toBe('ON_HAND');
     // The user had already said it looked right.
     const wrong = await prisma.activityLog.findFirst({ where: { record_id: away.inv.id, detail: { path: ['action'], equals: 'mark_delivered' } } });
-    await review.confirmEntries(user.id, [wrong.id]);
+    await automation.confirmEntries(user.id, [wrong.id]);
 
     expect(await automations.repairCashoutDeliveries(prisma, user.id, SETTINGS)).toBe(1);
     const fixed = await reload(away);
@@ -175,8 +176,8 @@ describe('cash-out deliveries from email', () => {
     await automations.applyOrderUpdates(prisma, user.id, SETTINGS);
     const ids = (await prisma.activityLog.findMany({ where: { user_id: user.id }, orderBy: { created_at: 'asc' } })).map((e) => e.id);
     expect(ids).toHaveLength(3);
-    await review.confirmEntries(user.id, [ids[0]]);
-    await review.confirmEntries(user.id, ids.slice(1));
+    await automation.confirmEntries(user.id, [ids[0]]);
+    await automation.confirmEntries(user.id, ids.slice(1));
     const via = await prisma.activityLog.findMany({ where: { id: { in: ids } } });
     expect(Object.fromEntries(via.map((e) => [e.id, e.review_via]))).toEqual({ [ids[0]]: 'one', [ids[1]]: 'all', [ids[2]]: 'all' });
     // A confirmed one can still be taken back.

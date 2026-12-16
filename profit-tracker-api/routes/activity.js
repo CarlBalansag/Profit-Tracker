@@ -1,7 +1,8 @@
 // Activity log + Undo API; the rules live in services/activityLog.js.
 const express = require('express');
 const router = express.Router();
-const { listActivity, undoActivity } = require('../services/activityLog');
+const { listActivity } = require('../services/activityLog');
+const { undoOrRevert } = require('../services/automation');
 const { attachSources } = require('../services/email/review');
 
 const isAuthenticated = (req, res, next) => {
@@ -9,12 +10,17 @@ const isAuthenticated = (req, res, next) => {
   res.status(401).json({ message: 'Unauthorized' });
 };
 
-// GET /api/activity?before=<iso>&limit=50[&group=records|setup][&source=email] -- newest first.
+// GET /api/activity?before=<iso>&limit=50[&group=records|setup][&source=email|auto|carrier|...] -- newest first.
 router.get('/', isAuthenticated, async (req, res, next) => {
   try {
     const page = await listActivity(req.user.id, req.query);
-    // The Automation page: each change with the email it came from.
-    if (req.query.source === 'email') page.entries = await attachSources(req.user.id, page.entries);
+    // The Automation page: each email change with the email it came from.
+    // Only the email entries get one; the page's order stays.
+    if (req.query.source === 'email' || req.query.source === 'auto') {
+      const emailEntries = page.entries.filter((e) => e.source === 'email');
+      const withSources = new Map((await attachSources(req.user.id, emailEntries)).map((e) => [e.id, e]));
+      page.entries = page.entries.map((e) => withSources.get(e.id) || e);
+    }
     res.json(page);
   } catch (err) {
     next(err);
@@ -24,7 +30,7 @@ router.get('/', isAuthenticated, async (req, res, next) => {
 // POST /api/activity/:id/undo
 router.post('/:id/undo', isAuthenticated, async (req, res, next) => {
   try {
-    res.json(await undoActivity(req.user.id, req.params.id));
+    res.json(await undoOrRevert(req.user.id, req.params.id));
   } catch (err) {
     next(err);
   }

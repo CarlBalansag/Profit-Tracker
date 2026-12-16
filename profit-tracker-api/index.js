@@ -260,6 +260,7 @@ app.use('/api/cashouts', cashoutsRouter);
 app.use('/api/data-reset', dataResetRouter);
 app.use('/api/invites', invitesRouter);
 app.use('/api/activity', require('./routes/activity'));
+app.use('/api/automation', require('./routes/automation'));
 app.use('/api/todos', require('./routes/todos'));
 app.use('/api/reminders', require('./routes/reminders'));
 app.use('/api/push', require('./routes/push'));
