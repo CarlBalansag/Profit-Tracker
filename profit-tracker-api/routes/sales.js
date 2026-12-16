@@ -8,6 +8,7 @@ const { queueCalendarFeed } = require('../services/calendarFeed');
 const { requireOwned, checkInOrder } = require('../services/ownership');
 const { saleTaxFields } = require('../services/saleTax');
 const { checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes, refreshOneExtraBox } = require('../services/tracking');
+const { clearDeliveryRevert } = require('../services/deliveryRevert');
 const statusTransitions = require('../services/statusTransitions');
 const { changeStatusByTracking } = require('../services/trackingStatusChange');
 const activityLog = require('../services/activityLog');
@@ -655,6 +656,11 @@ router.post('/:id/track', isAuthenticated, async (req, res, next) => {
       res.set('Retry-After', String(rate.retryAfterSeconds));
       return res.status(429).json({ error: 'Too many tracking checks. Please try again later.', retryAfterSeconds: rate.retryAfterSeconds });
     }
+
+    // Pressing Check Status is the user asking for the delivery to count again:
+    // drop any "you reverted this" mark on the package (and the box) first.
+    await clearDeliveryRevert(prisma, req.user.id, existing.tracking_number);
+    if (box !== undefined) await clearDeliveryRevert(prisma, req.user.id, box.trim());
 
     if (box !== undefined) {
       const checked = await refreshOneExtraBox({

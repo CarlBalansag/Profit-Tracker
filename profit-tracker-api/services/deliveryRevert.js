@@ -44,13 +44,16 @@ async function markDeliveryReverted(tx, userId, entry) {
 }
 
 // `client` is prisma or a transaction. Clears both columns on every row of the
-// user that carries this tracking number.
+// user that carries this tracking number. Rows store the number as typed and a
+// carrier lookup matches it exactly, so both the raw value and its normalized
+// form are matched: exactly the rows a lookup would move.
 async function clearDeliveryRevert(client, userId, trackingNumber) {
   const tracking = normalize(trackingNumber);
   if (!tracking) return;
+  const numbers = [...new Set([String(trackingNumber), tracking])];
   const data = { delivery_reverted_at: null, delivery_reverted_tracking: null };
-  await client.inventory.updateMany({ where: { user_id: userId, tracking_number: tracking }, data });
-  await client.sales.updateMany({ where: { inventory: { user_id: userId }, tracking_number: tracking }, data });
+  await client.inventory.updateMany({ where: { user_id: userId, tracking_number: { in: numbers } }, data });
+  await client.sales.updateMany({ where: { inventory: { user_id: userId }, tracking_number: { in: numbers } }, data });
 }
 
 module.exports = { isDeliveryReverted, markDeliveryReverted, clearDeliveryRevert };

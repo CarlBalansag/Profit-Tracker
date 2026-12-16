@@ -104,6 +104,32 @@ describe('refreshTracking', () => {
   });
 });
 
+describe('refreshTracking rate limits and trackingInfo', () => {
+  it('rate limited answer gives reason rate_limited', async () => {
+    const result = await refreshTracking('1Z999AA10123456784', {
+      UPS: { isConfigured: () => true, trackByNumber: vi.fn().mockRejectedValue(Object.assign(new Error('slow down'), { status: 429, retryAfter: 120 })) },
+    });
+    expect(result).toMatchObject({ carrier: 'UPS', trackable: false, reason: 'rate_limited', retryAfterSeconds: 120 });
+  });
+
+  it('a 429 without a retry time gives null', async () => {
+    const result = await refreshTracking('1Z999AA10123456784', {
+      UPS: { isConfigured: () => true, trackByNumber: vi.fn().mockRejectedValue(Object.assign(new Error('slow down'), { status: 429 })) },
+    });
+    expect(result).toMatchObject({ reason: 'rate_limited', retryAfterSeconds: null });
+  });
+
+  it('trackingInfo given: no carrier call', async () => {
+    const { refreshSharedTracking } = require('../services/tracking');
+    const trackByNumber = vi.fn();
+    const prisma = { inventory: { findMany: async () => [] }, sales: { findMany: async () => [] }, $transaction: async (fn) => fn({}) };
+    const info = { carrier: 'UPS', trackable: true, status: 'In Transit', checkedAt: 'x' };
+    const result = await refreshSharedTracking({ prisma, userId: 'u', trackingNumber: '1Z999AA10123456784', clients: { UPS: { isConfigured: () => true, trackByNumber } }, trackingInfo: info });
+    expect(trackByNumber).not.toHaveBeenCalled();
+    expect(result.tracking_info).toBe(info);
+  });
+});
+
 describe('checkTrackingRateLimit', () => {
   it('allows up to 10 checks per user within the hour and blocks the 11th', async () => {
     const prisma = fakePrisma();
