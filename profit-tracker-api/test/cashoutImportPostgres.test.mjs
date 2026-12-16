@@ -169,6 +169,17 @@ describe('preview and commit (real Postgres)', () => {
     expect(sale.paid_at.toISOString()).toBe('2026-11-02T12:00:00.000Z');
   });
 
+  it('a paid line gets the cash-out\'s Paid to card', async () => {
+    const debit = await db.paymentMethod.create({ data: { user_id: ME, name: 'QA Import Debit', type: 'Debit' } });
+    await db.platform.update({ where: { id: ids.eb }, data: { payout_payment_method_id: debit.id } });
+    const preview = await importSold.preview(ME, { source: 'p4d', csv: PARSEFILE_CSV });
+    await importSold.commit(ME, { source: 'p4d', platformId: ids.eb, groups: kept(preview.groups) });
+    const paid = await db.sales.findFirst({ where: { import_refs: { has: 'p4d:9001' } } });
+    const unpaid = await db.sales.findFirst({ where: { import_refs: { has: 'p4d:9003' } } });
+    expect(paid.payout_account).toBe('QA Import Debit');
+    expect(unpaid?.payout_account ?? null).toBe(null);
+  });
+
   it('treats a sale already logged with the same tracking number as already recorded, by quantity', async () => {
     // One 4K stick logged through Log Purchase before the import.
     const inv = await db.inventory.create({ data: { user_id: ME, product_name: 'Fire TV Stick 4K', purchase_date: new Date('2026-11-15'), unit_purchase_cost: 15, qty_purchased: 1, qty_on_hand: 0 } });

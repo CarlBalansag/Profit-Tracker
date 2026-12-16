@@ -1102,12 +1102,70 @@ function notePayoutsOnCardBills(items) {
 }
 
 // ─── Putting it together ─────────────────────────────────────────────────────
+// Past paid sales with no "Paid to" on a marketplace or cash-out that now has
+// a debit card set for its payouts: one quiet item per place, answered with
+// Fill all or Look at each (routes/todos.js /paid-to). Sales the user
+// skipped there (TodoState "paid-to-skip:<sale id>") aren't asked again.
+const PAID_TO_SKIP = 'paid-to-skip:';
+function paidToItems(paidTo) {
+  return (paidTo || []).map(({ platform, card, count }) => item({
+    key: `paid-to:${platform.id}`, type: 'paid_to', group: 'bookkeeping', urgency: 'info', count,
+    title: `Fill "Paid to" on ${count} past ${platform.name} ${count === 1 ? 'sale' : 'sales'}`,
+    detail: `→ ${card.name} · paid with no Paid to. Fill all, or look at each if some went elsewhere.`,
+    link: { kind: 'page', to: '/settings', state: { tab: 'datasetup', view: platform.type === 'Cashout' ? 'Cashouts' : 'Marketplaces' } },
+    paid_to: { platform_id: platform.id, card_id: card.id },
+    actions: ['fill_all', 'review', 'dismiss'],
+  }));
+}
+
+// The blank paid sales of one place, less the skipped ones.
+async function blankPaidSales(prisma, userId, platformId, select = { id: true, sale_group_id: true }) {
+  const [sales, skips] = await Promise.all([
+    prisma.sales.findMany({ where: { platform_id: platformId, inventory: { user_id: userId }, paid_at: { not: null }, payout_account: null }, select }),
+    prisma.todoState.findMany({ where: { user_id: userId, key: { startsWith: PAID_TO_SKIP } }, select: { key: true } }),
+  ]);
+  const skipped = new Set(skips.map((k) => k.key.slice(PAID_TO_SKIP.length)));
+  return sales.filter((sale) => !skipped.has(sale.id));
+}
+
+// A few queries in all, however many places have a card.
+async function loadPaidTo(prisma, userId) {
+  const platforms = await prisma.platform.findMany({
+    where: { user_id: userId, payout_payment_method_id: { not: null }, type: { in: ['Marketplace', 'Cashout'] } },
+    select: { id: true, name: true, type: true, payout_payment_method_id: true },
+  });
+  if (!platforms.length) return [];
+  const cards = await prisma.paymentMethod.findMany({
+    where: { id: { in: platforms.map((p) => p.payout_payment_method_id) }, user_id: userId, type: 'Debit' },
+    select: { id: true, name: true },
+  });
+  const cardOf = new Map(cards.map((c) => [c.id, c]));
+  const withCard = platforms.filter((p) => cardOf.has(p.payout_payment_method_id));
+  if (!withCard.length) return [];
+  const [sales, skips] = await Promise.all([
+    prisma.sales.findMany({
+      where: { platform_id: { in: withCard.map((p) => p.id) }, inventory: { user_id: userId }, paid_at: { not: null }, payout_account: null },
+      select: { id: true, platform_id: true, sale_group_id: true },
+    }),
+    prisma.todoState.findMany({ where: { user_id: userId, key: { startsWith: PAID_TO_SKIP } }, select: { key: true } }),
+  ]);
+  const skipped = new Set(skips.map((k) => k.key.slice(PAID_TO_SKIP.length)));
+  const out = [];
+  for (const platform of withCard) {
+    // Items sold together are one sale.
+    const keys = new Set(sales.filter((s) => s.platform_id === platform.id && !skipped.has(s.id)).map((s) => s.sale_group_id || s.id));
+    if (keys.size) out.push({ platform, card: cardOf.get(platform.payout_payment_method_id), count: keys.size });
+  }
+  return out;
+}
+
 function buildTodos(data, today) {
   const items = notePayoutsOnCardBills([
     ...cashoutCommitmentItems(data.commitments || [], today),
     ...connectionItems(data.connections || []),
     ...receivedItems(data.received),
     ...cashoutMovedItems(data.cashoutMoves),
+    ...paidToItems(data.paidTo),
     ...saleItems(data.sales || [], today),
     ...purchaseItems(data.inventories || [], today, data.skipTracking),
     ...cardSetupItem(data.cards || [], data.inventories || [], today),
@@ -1388,8 +1446,9 @@ async function loadTodoData(prisma, userId, today) {
   const statusReview = await listReviewItems(prisma, userId);
   const received = await loadReceived(prisma, userId);
   const cashoutMoves = await loadCashoutMoves(prisma, userId, today);
+  const paidTo = await loadPaidTo(prisma, userId);
 
-  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview, received, cashoutMoves,
+  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview, received, cashoutMoves, paidTo,
     emailReview: { count: emailReviewCount || 0, newestId: emailReviewOrders?.[0]?.id || null, orders: await reviewOrders(prisma, userId, emailReviewOrders || []) }, emailAccounts: emailAccounts || [],
     emailExtra: { attention, taxForms: emailTaxForms || [], toAdd, toTrack: emailToTrack || [], toAddExpense: emailToAddExpense } };
 }
@@ -1424,6 +1483,8 @@ async function listTodos(prisma, userId, today) {
 }
 
 module.exports = {
+  blankPaidSales,
+  PAID_TO_SKIP,
   THRESHOLDS,
   GROUPS,
   buildTodos,

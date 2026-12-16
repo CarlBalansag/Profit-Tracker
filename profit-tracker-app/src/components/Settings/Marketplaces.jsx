@@ -7,6 +7,8 @@ import { useInvalidate, apiFetch} from '../../hooks/useApi';
 import { requireSuccessfulResponse } from '../../hooks/apiResponse';
 import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { toast } from 'sonner';
+import { useQueryClient } from '@tanstack/react-query';
+import PaidToSelect from './PaidToSelect';
 
 // ─── Quick Add Store Directory ────────────────────────────────────────────────
 const QUICK_ADD_STORES = [
@@ -184,8 +186,10 @@ function EditModal({ platform, onClose, onSave }) {
     name: platform.name,
     address: platform.address || '',
     notes: platform.notes || '',
+    payout_payment_method_id: platform.payout_payment_method_id || null,
   });
   const [saving, setSaving] = useState(false);
+  const queryClient = useQueryClient();
   const modalRef = useModalKeyboard(true, () => { if (!saving) onClose(); });
 
   const handleSubmit = async () => {
@@ -200,11 +204,16 @@ function EditModal({ platform, onClose, onSave }) {
           name: form.name,
           address: form.address,
           notes: form.notes,
+          payout_payment_method_id: form.payout_payment_method_id,
         })
       });
       const successRes = await requireSuccessfulResponse(res, 'Could not update marketplace');
       onSave(await successRes.json());
-      toast.success('Marketplace updated.');
+      if (form.payout_payment_method_id && form.payout_payment_method_id !== (platform.payout_payment_method_id || null)) {
+        queryClient.invalidateQueries({ queryKey: ['todos'] });
+        toast.success('Marketplace updated. Past paid sales with no Paid to are on your To-Do.');
+      }
+      else toast.success('Marketplace updated.');
       onClose();
     } catch (err) {
       console.error(err);
@@ -255,6 +264,8 @@ function EditModal({ platform, onClose, onSave }) {
               className="w-full bg-[#0d0d18] border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-amber-500/50 transition-colors resize-none"
             />
           </div>
+
+          <PaidToSelect accent="amber" value={form.payout_payment_method_id} onChange={(id) => setForm(f => ({ ...f, payout_payment_method_id: id }))} />
         </div>
 
         <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-white/10">

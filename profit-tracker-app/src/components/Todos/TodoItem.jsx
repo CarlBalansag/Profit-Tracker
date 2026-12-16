@@ -12,6 +12,7 @@ import EmailTrackingActions from './EmailTrackingActions';
 import EmailAttentionModal from './EmailAttentionModal';
 import EmailTrackingModal from './EmailTrackingModal';
 import StatusReviewActions from './StatusReviewActions';
+import PaidToActions from './PaidToActions';
 
 
 // "10 Electronics · Amz One · Order #111-0000001-0000001": the order number
@@ -51,6 +52,7 @@ function TodoActions({ entry, busy, onAct, onEdit }) {
       {entry.email_check && <EmailCheckActions entry={entry} />}
       {entry.email_tracking && <EmailTrackingActions entry={entry} />}
       {entry.type === 'status_review' && entry.choices?.length > 0 && <StatusReviewActions entry={entry} />}
+      {entry.type === 'paid_to' && entry.paid_to && <PaidToActions entry={entry} />}
       {has('mark_paid') && (
         <button type="button" disabled={busy} onClick={() => onAct(entry, 'done')} className="page-btn page-btn-primary !h-9 !px-3 !text-xs">
           <CircleCheck className="h-3.5 w-3.5" aria-hidden="true" /> Mark paid

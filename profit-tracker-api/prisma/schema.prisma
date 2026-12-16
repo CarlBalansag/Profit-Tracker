@@ -534,6 +534,10 @@ model Platform {
   // rework, additive). Separate from `type` above, whose live values
   // ('Vendor' | 'Marketplace' | 'Cashout') other screens already depend on.
   workflow_preset     String?
+  // The debit card payouts from this marketplace or cash-out land on. A sale
+  // paid with no "Paid to" gets its name (services/payoutDefaults.js).
+  payout_payment_method_id String?
+  payout_payment_method    PaymentMethod?      @relation("PlatformPayoutCard", fields: [payout_payment_method_id], references: [id], onDelete: SetNull)
   inventories         Inventory[] // Platforms as vendors
   sales               Sales[] // Platforms as marketplaces
   accounts            Account[]
@@ -617,6 +621,7 @@ model PaymentMethod {
   expenses                      Expense[]
   recurring_expenses            RecurringExpense[]
   sale_shipping_sales           Sales[]            @relation("SaleShippingCard")
+  payout_platforms              Platform[]         @relation("PlatformPayoutCard")
   reminders                     Reminder[]
   goals                         Goal[]
 }

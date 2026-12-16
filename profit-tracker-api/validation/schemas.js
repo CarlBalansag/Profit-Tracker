@@ -398,6 +398,7 @@ const updatePlatform = z.object({
   notes: optionalString,
   tax_exempt_place: optionalBoolish,
   default_return_days: defaultReturnDays,
+  payout_payment_method_id: z.string().uuid().nullable().optional(),
 }).passthrough();
 
 const mergePlatform = z.object({

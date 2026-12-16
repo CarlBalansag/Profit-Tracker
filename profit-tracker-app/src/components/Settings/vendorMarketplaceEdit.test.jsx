@@ -2,11 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Vendors from './Vendors';
 import Marketplaces from './Marketplaces';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), invalidatePlatforms: vi.fn() }));
 vi.mock('../../hooks/useApi', () => ({
   apiFetch: mocks.apiFetch,
   useInvalidate: () => ({ platforms: mocks.invalidatePlatforms }),
+  usePaymentMethods: () => ({ data: [{ id: 'd1', name: 'Payout Debit', type: 'Debit' }], isLoading: false }),
 }));
 
 afterEach(cleanup);
@@ -42,7 +44,7 @@ describe('QA-21 regression: Vendor and Marketplace edit buttons', () => {
   it('opens a prefilled edit modal and saves changes for a Marketplace', async () => {
     const platform = { id: 'm1', name: 'Old Market', type: 'Marketplace', address: '', notes: '' };
     mocks.apiFetch.mockResolvedValueOnce(new Response(JSON.stringify([platform]), { status: 200 }));
-    render(<Marketplaces />);
+    render(<QueryClientProvider client={new QueryClient()}><Marketplaces /></QueryClientProvider>);
     await waitFor(() => expect(screen.getByText('Old Market')).toBeTruthy());
 
     clickEditButton();
@@ -50,12 +52,14 @@ describe('QA-21 regression: Vendor and Marketplace edit buttons', () => {
     expect(await screen.findByText('Edit Marketplace')).toBeTruthy();
     const nameInput = screen.getByDisplayValue('Old Market');
     fireEvent.change(nameInput, { target: { value: 'New Market' } });
+    fireEvent.change(screen.getByLabelText('Paid to'), { target: { value: 'd1' } });
 
     const updated = { ...platform, name: 'New Market' };
     mocks.apiFetch.mockResolvedValueOnce(new Response(JSON.stringify(updated), { status: 200 }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/platforms/m1', expect.objectContaining({ method: 'PUT' })));
+    expect(JSON.parse(mocks.apiFetch.mock.calls.at(-1)[1].body).payout_payment_method_id).toBe('d1');
     await waitFor(() => expect(screen.queryByText('Edit Marketplace')).toBeNull());
     expect(await screen.findByText('New Market')).toBeTruthy();
   });

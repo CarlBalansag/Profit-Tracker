@@ -613,6 +613,13 @@ async function applyTransition(tx, kind, record, action, payload = {}) {
   if (!user_id) throw transitionError(400, 'Record owner is required');
 
   const { data: change, restores, guardQuantity, guard } = build(record, payload, now);
+  // A payment recorded with no Paid to given (an empty one clears it on
+  // purpose): the debit card the buyer's payouts
+  // land on, unless the sale already has one (services/payoutDefaults.js).
+  if (kind === 'sale' && change.paid_at && change.payout_account === undefined && !record.payout_account && record.platform_id) {
+    const paidTo = await require('./payoutDefaults').paidToName(tx, user_id, record.platform_id);
+    if (paidTo) change.payout_account = paidTo;
+  }
   // Dual-write (checkpoint 3): the legacy `status` column is still what every
   // financial screen reads (services/decimalFinance.js, shared/finance.mjs), so
   // a sale transition landing on an exception status that has a legacy
