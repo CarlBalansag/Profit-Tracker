@@ -531,6 +531,8 @@ const Transactions = () => {
       cost: row.rawCost,
       sale: row.rawSale,
       status: row.editStatus ?? row.status,
+      // As loaded: a save sends the status only when it was changed here.
+      loadedStatus: row.editStatus ?? row.status,
       editStatus: row.editStatus,
       isSale: row.isSale,
       rawId: row.rawId,
@@ -602,13 +604,16 @@ const Transactions = () => {
         });
       }
       const body = { inventory, sales: [] };
+      // Only a status picked in the row. Sending the loaded one would undo a
+      // status changed elsewhere while the row was open (Mark Paid, a sync).
+      const statusChanged = (status) => status !== editData.loadedStatus;
       if (editData.isSale) {
         const parsedSale = parseFloat(editData.sale);
         body.sales.push({
           id: editData.saleId,
           quantity,
           // A sale with a Statuses step edits that step; an older one its old status.
-          ...(editData.editStatus ? { workflow_status: editData.status } : { status: editData.status }),
+          ...(statusChanged(editData.status) ? (editData.editStatus ? { workflow_status: editData.status } : { status: editData.status }) : {}),
           platform_id: editData.platformId || null,
           unit_price: !isNaN(parsedSale) ? parsedSale : undefined,
           commission_fee: parseFloat(editData.commission_fee) || 0,
@@ -638,7 +643,7 @@ const Transactions = () => {
           product_name: editData.product,
           unit_purchase_cost: parseFloat(editData.cost) || 0,
           qty_purchased: quantity,
-          status: resolvedStatus,
+          ...(statusChanged(resolvedStatus) ? { status: resolvedStatus } : {}),
         });
         if (hasSalePrice) {
           // A sale price on the BUY row sells what's left on hand.

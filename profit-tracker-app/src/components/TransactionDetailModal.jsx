@@ -232,6 +232,8 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
             _savedProductName:       d.product_name ?? '',
             // The arrival status Statuses shows, in this list's vocabulary.
             status:                  purchaseEditStatus(d),
+            // As loaded: a save sends the status only when it was changed here.
+            _savedStatus:            purchaseEditStatus(d),
             vendor_id:               d.vendor_id ?? '',
             account_id:              d.account_id ?? '',
             purchase_date:           d.purchase_date ? d.purchase_date.split('T')[0] : '',
@@ -275,6 +277,9 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
               // agrees with the Transactions row).
               workflow_status: s.workflow_status ?? null,
               workflow_type:   s.workflow_type ?? null,
+              // As loaded: a save sends a status only when it was changed here.
+              _savedStatus:    s.status ?? 'SOLD',
+              _savedWorkflowStatus: s.workflow_status ?? null,
               sale_date:       toDateInput(s.sale_date),
               payout_date:     toDateInput(s.payout_date),
               taxable:         s.taxable ?? true,
@@ -425,7 +430,9 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
         body: JSON.stringify({
           inventory: {
             product_name:          form.product_name,
-            status:                form.status,
+            // Only a status picked here. Sending the loaded one would undo a
+            // status changed elsewhere while this window was open.
+            ...(form.status !== form._savedStatus ? { status: form.status } : {}),
             purchase_date:         form.purchase_date,
             return_by_date:        form.return_by_date || null,
             order_number:          form.order_number || null,
@@ -459,18 +466,13 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
             sale_shipping_payment_method_id: s.sale_shipping_payment_method_id || null,
             platform_id:        s.platform_id || null,
             buyer_id:           s.buyer_id || null,
-            // A handful of sale rows predate the sale-status validation
-            // (ideas.md ISSUES #3) and still carry an inventory-only legacy
-            // value like PURCHASED, which the backend's SALE_STATUSES enum
-            // rejects. Loading one into this editor and saving ANY other
-            // field -- platform, cost, quantity -- round-tripped that
-            // invalid value and failed the whole save. Omitting it here
-            // (JSON.stringify drops undefined keys) leaves the backend's
-            // existing writable() semantics to keep the stored status
-            // untouched when it isn't actually being changed.
-            status:             SALE_STATUSES.includes(s.status) ? s.status : undefined,
-            // Unchanged it's a no-op on the server; changed, it moves the step.
-            workflow_status:    s.workflow_status || undefined,
+            // A status only when it was picked here (JSON.stringify drops
+            // undefined keys). Sending the loaded one would undo a status
+            // changed elsewhere while this window was open (Mark Paid, a
+            // cash-out sync, a dispute). Some old sale rows also carry an
+            // inventory-only value like PURCHASED, which the server rejects.
+            status:             s.status !== s._savedStatus && SALE_STATUSES.includes(s.status) ? s.status : undefined,
+            workflow_status:    s.workflow_status && s.workflow_status !== s._savedWorkflowStatus ? s.workflow_status : undefined,
             sale_date:          s.sale_date || undefined,
             payout_date:        s.payout_date || null,
             taxable:            s.taxable,
