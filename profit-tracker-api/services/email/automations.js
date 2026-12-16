@@ -30,7 +30,15 @@ async function runAction(prisma, userId, row, action, payload, orderId = null) {
   await prisma.$transaction(async (tx) => {
     const fresh = await tx.inventory.findFirst({ where: { id: row.id, user_id: userId } });
     if (!fresh) return;
+    const wasReverted = isDeliveryReverted('inventory', fresh);
     const result = await statusTransitions.applyTransition(tx, 'inventory', fresh, action, { ...payload, user_id: userId });
+    // Only the user's own move lifts the reverted-delivery mark. This move stamps a
+    // newer status time, which would lift it, so the mark is stamped again after it.
+    if (wasReverted) {
+      const changed = result.record?.receiving_status_changed_at;
+      const stamp = new Date(Math.max(Date.now(), changed ? new Date(changed).getTime() : 0));
+      await tx.inventory.update({ where: { id: fresh.id }, data: { delivery_reverted_at: stamp } });
+    }
     await activityLog.logStatus(tx, userId, 'inventory', fresh, result, { source: 'email', extra: orderId ? { email_order_id: orderId } : {} });
   });
   return true;

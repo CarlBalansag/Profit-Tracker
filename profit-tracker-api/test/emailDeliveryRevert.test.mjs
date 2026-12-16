@@ -97,6 +97,21 @@ describe('delivered emails leave a reverted delivery alone', () => {
     expect(await prisma.activityLog.count({ where: { user_id: user.id } })).toBe(0);
   });
 
+  it('an automatic Inbound move keeps the mark, so the delivered email does not put it On Hand', async () => {
+    const rec = await setup({ shipTo: 'SACRAMENTO, CA', sale: null });
+    // Reverted back to Purchased by the user's undo, with its tracking number.
+    const reverted = new Date(Date.now() - 60000);
+    await prisma.inventory.update({ where: { id: rec.inv.id }, data: {
+      receiving_status: 'PURCHASED', receiving_status_changed_at: new Date(Date.now() - 120000),
+      delivery_reverted_at: reverted, delivery_reverted_tracking: TRACKING,
+    } });
+    const summary = await automations.applyOrderUpdates(prisma, user.id, SETTINGS);
+    expect(summary).toMatchObject({ tracking: 1, delivered: 0 });
+    const { inv } = await reload(rec);
+    expect(inv.receiving_status).toBe('INBOUND');
+    expect(require('../services/deliveryRevert').isDeliveryReverted('inventory', inv)).toBe(true);
+  });
+
   it('without the mark it still moves', async () => {
     const rec = await setup({ shipTo: 'SACRAMENTO, CA', sale: null });
     expect(await automations.applyOrderUpdates(prisma, user.id, SETTINGS)).toMatchObject({ delivered: 1 });
