@@ -4,11 +4,12 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Automation from './Automation';
 
-const mocks = vi.hoisted(() => ({ query: {}, calls: [], confirm: vi.fn(), reject: vi.fn(), name: vi.fn(), success: vi.fn(), error: vi.fn(), toConfirm: 0 }));
+const mocks = vi.hoisted(() => ({ query: {}, calls: [], confirm: vi.fn(), revert: vi.fn(), name: vi.fn(), success: vi.fn(), error: vi.fn(), toConfirm: 0, lastRuns: { email: null, cashout: null, carrier: null } }));
 vi.mock('../hooks/useApi', () => ({
   useActivity: (group, source, review) => { mocks.calls.push([group, source, review]); return mocks.query; },
-  useAutomationReview: () => ({ data: { to_confirm: mocks.toConfirm } }),
-  useAutomationReviewMutations: () => ({ confirm: { mutateAsync: mocks.confirm }, reject: { mutateAsync: mocks.reject }, name: { mutateAsync: mocks.name } }),
+  useAutomationReview: () => ({ data: { to_confirm: mocks.toConfirm, last_runs: mocks.lastRuns } }),
+  useCashoutProviders: () => ({ data: [{ id: 'p4d', name: 'Points4Days' }] }),
+  useAutomationReviewMutations: () => ({ confirm: { mutateAsync: mocks.confirm }, revert: { mutateAsync: mocks.revert }, name: { mutateAsync: mocks.name } }),
   useEmailAutomation: () => ({ data: { linkMatches: true, updateShipping: true, cashoutPayouts: true, returnReminders: true, createPurchases: false, cancellations: false } }),
   useEmailAccounts: () => ({ data: [{ id: 'a1', status: 'active', last_synced_at: new Date(Date.now() - 5 * 60000).toISOString() }] }),
 }));
@@ -45,15 +46,27 @@ const tracking = { id: 't1', kind: 'status', record_type: 'purchase', source: 'e
 const sorted = { id: 'x1', kind: 'event', record_type: 'email_sort', record_id: 'o9', source: 'email', undo_state: 'not_undoable', review_state: null, created_at: now,
   detail: { action: 'personal', product_name: 'Amazon order 113-1', reason: 'Ships to SACRAMENTO, CA', total: '24.99', items: ['Pet Supplies'] } };
 
-beforeEach(() => { mocks.calls = []; mocks.toConfirm = 0; setQuery({ data: page([]) }); });
+const carrierReason = { kind: 'carrier', carrier: 'UPS', tracking_number: '1Z999', carrier_status: 'Delivered', delivered_at: '2026-12-16T14:14:00' };
+const carrierMove = { id: 'c1', kind: 'status', record_type: 'purchase', source: 'carrier', undo_state: 'available', review_state: null, created_at: now,
+  detail: { action: 'mark_delivered', from: 'INBOUND', to: 'ON_HAND', product_name: 'Macbook Neo', fields: {}, reason: carrierReason } };
+const carrierProblem = { id: 'c2', kind: 'event', record_type: 'purchase', source: 'carrier', undo_state: 'not_undoable', review_state: null, created_at: now,
+  detail: { action: 'carrier_problem', product_name: 'Broken Box', reason: { kind: 'carrier', carrier: 'FedEx', tracking_number: '7777', carrier_status: 'Exception' } } };
+const cashoutMove = { id: 'k1', kind: 'status', record_type: 'sale', source: 'cashout', undo_state: 'available', review_state: null, created_at: now,
+  detail: { action: 'receipt_received', from: 'SCANNED_IN', to: 'WAITING_FOR_PAYMENT', product_name: 'Quest 3S', fields: {}, provider: 'p4d', received_line_ids: ['a', 'b', 'c', 'd', 'e'] } };
+const recurring = { id: 'e1', kind: 'change', record_type: 'expense', source: 'recurring', undo_state: 'available', review_state: null, created_at: now,
+  detail: { action: 'create', product_name: 'Netflix', rows: [], reason: { kind: 'recurring', recurring_id: 'r', name: 'Netflix', frequency: 'monthly', dates: ['2026-12-15'] } } };
+const catalog = { id: 'g1', kind: 'change', record_type: 'card', source: 'catalog', undo_state: 'available', review_state: null, created_at: now,
+  detail: { action: 'edit', product_name: 'Chase Freedom', rows: [], reason: { kind: 'catalog', card_name: 'Chase Freedom', catalog_card_id: 'x' } } };
+
+beforeEach(() => { mocks.calls = []; mocks.toConfirm = 0; mocks.lastRuns = { email: null, cashout: null, carrier: null }; setQuery({ data: page([]) }); });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe('Automation page', () => {
   it('opens on To check, says in one line whether email is read, and explains itself when empty', () => {
     show();
-    expect(mocks.calls.at(-1)).toEqual([undefined, 'email', 'open']);
-    expect(screen.getByRole('heading', { name: 'Email automation' })).toBeInTheDocument();
-    expect(screen.getByText('Checked 5 min ago · 4 of 4 automations on')).toBeInTheDocument();
+    expect(mocks.calls.at(-1)).toEqual([undefined, 'auto', 'open']);
+    expect(screen.getByRole('heading', { name: 'Automation' })).toBeInTheDocument();
+    expect(screen.getByText('Email checked 5 min ago')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Email automation settings' })).toHaveAttribute('href', '/settings');
     expect(screen.getByRole('tab', { name: 'To check' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByText('Nothing to check')).toBeInTheDocument();
@@ -61,7 +74,7 @@ describe('Automation page', () => {
     expect(screen.queryByRole('tablist', { name: 'Layout' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Done' }));
-    expect(mocks.calls.at(-1)).toEqual([undefined, 'email', 'done']);
+    expect(mocks.calls.at(-1)).toEqual([undefined, 'auto', 'done']);
     expect(screen.getByText('Nothing done yet')).toBeInTheDocument();
   });
 
@@ -89,20 +102,20 @@ describe('Automation page', () => {
     expect(mocks.success).toHaveBeenCalledWith("4 marked as looking right. They're in Done.");
   });
 
-  it('Undo asks first and takes the change back; a set-aside order says it is business', async () => {
-    mocks.reject.mockResolvedValue({ rejected: true });
+  it('Revert asks first and takes the change back; a set-aside order says it is business', async () => {
+    mocks.revert.mockResolvedValue({ rejected: true });
     setQuery({ data: page([link, sorted]) });
     show();
     const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
-    fireEvent.click(screen.getByRole('button', { name: /^Undo: Linked an Apple order/ }));
-    expect(mocks.reject).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^Revert: Linked an Apple order/ }));
+    expect(mocks.revert).not.toHaveBeenCalled();
     expect(ask.mock.calls[0][0]).toMatch(/Unlink this order/);
-    fireEvent.click(screen.getByRole('button', { name: /^Undo: Linked an Apple order/ }));
-    await waitFor(() => expect(mocks.reject).toHaveBeenCalledWith('l1'));
-    expect(mocks.success).toHaveBeenCalledWith('Undone.');
+    fireEvent.click(screen.getByRole('button', { name: /^Revert: Linked an Apple order/ }));
+    await waitFor(() => expect(mocks.revert).toHaveBeenCalledWith('l1'));
+    expect(mocks.success).toHaveBeenCalledWith('Reverted.');
 
     fireEvent.click(screen.getByRole('button', { name: /^It's business: Set aside as personal/ }));
-    await waitFor(() => expect(mocks.reject).toHaveBeenCalledWith('x1'));
+    await waitFor(() => expect(mocks.revert).toHaveBeenCalledWith('x1'));
     expect(mocks.success).toHaveBeenCalledWith('Brought back as business.');
     ask.mockRestore();
   });
@@ -174,8 +187,8 @@ describe('Automation page', () => {
     await waitFor(() => expect(mocks.name).toHaveBeenLastCalledWith({ id: 'c1', name: 'GameStop Pro membership' }));
   });
 
-  it('shows how done ones were confirmed, and still offers Undo on them until taken back or too old', async () => {
-    mocks.reject.mockResolvedValue({ rejected: true });
+  it('shows how done ones were confirmed, and still offers Revert on them until taken back or too old', async () => {
+    mocks.revert.mockResolvedValue({ rejected: true });
     setQuery({ data: page([
       { ...paid, review_state: 'confirmed', review_via: 'all' },
       { ...details, review_state: 'confirmed', review_via: 'one' },
@@ -191,15 +204,15 @@ describe('Automation page', () => {
     expect(screen.getByText('Looks right')).toBeInTheDocument();
     expect(screen.getByText('Undone')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Looks right:/ })).not.toBeInTheDocument();
-    // Undo on the three still in reach; not on the too-old or undone ones.
-    expect(screen.getAllByRole('button', { name: /^Undo:/ })).toHaveLength(3);
-    expect(screen.queryByRole('button', { name: /^Undo: Added tracking/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Undo: Receipt received/ })).not.toBeInTheDocument();
+    // Revert on the three still in reach; not on the too-old or undone ones.
+    expect(screen.getAllByRole('button', { name: /^Revert:/ })).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: /^Revert: Added tracking/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Revert: Receipt received/ })).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /^Details:/ })).toHaveLength(5);
 
     const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    fireEvent.click(screen.getByRole('button', { name: /^Undo: Marked paid/ }));
-    await waitFor(() => expect(mocks.reject).toHaveBeenCalledWith('p1'));
+    fireEvent.click(screen.getByRole('button', { name: /^Revert: Marked paid/ }));
+    await waitFor(() => expect(mocks.revert).toHaveBeenCalledWith('p1'));
     ask.mockRestore();
   });
 
@@ -211,5 +224,78 @@ describe('Automation page', () => {
     expect(screen.getByText('Delivered to the cash-out')).toBeInTheDocument();
     expect(screen.getByText('Not On Hand: it went to a cash-out')).toBeInTheDocument();
     expect(screen.getByText('Fixed by a later sync')).toBeInTheDocument();
+  });
+
+  it('page and sidebar say Automation', () => {
+    show();
+    expect(screen.getByRole('heading', { name: 'Automation' })).toBeInTheDocument();
+    expect(screen.getByText('Changes ProfitTracker made on its own. Check that they look right, or revert them.')).toBeInTheDocument();
+    expect(screen.getByText(/When ProfitTracker changes something on its own \(a delivery, an email, a cash-out, a recurring expense\)/)).toBeInTheDocument();
+  });
+
+  it('lists a carrier delivered entry with its reason', () => {
+    setQuery({ data: page([carrierMove]) });
+    show();
+    expect(screen.getByText(/UPS says delivered Dec 16, 2:14 PM/)).toBeInTheDocument();
+  });
+
+  it('shows the cash-out site name and a reason for each other source', () => {
+    setQuery({ data: page([cashoutMove, recurring, catalog]) });
+    show();
+    expect(screen.getByText(/Points4Days received items: all 5 checks passed/)).toBeInTheDocument();
+    expect(screen.getByText(/Monthly recurring expense: Netflix/)).toBeInTheDocument();
+    expect(screen.getByText(/The card list changed Chase Freedom/)).toBeInTheDocument();
+  });
+
+  it('Shipping chip asks for source=carrier, and each chip asks for its source', () => {
+    show();
+    const chips = screen.getByRole('group', { name: 'Source' });
+    expect(within(chips).getAllByRole('button').map((b) => b.textContent)).toEqual(['All', 'Shipping', 'Email', 'Cash-outs', 'Expenses', 'Cards']);
+    fireEvent.click(within(chips).getByRole('button', { name: 'Shipping' }));
+    expect(mocks.calls.at(-1)).toEqual([undefined, 'carrier', 'open']);
+    fireEvent.click(within(chips).getByRole('button', { name: 'Cards' }));
+    expect(mocks.calls.at(-1)).toEqual([undefined, 'catalog', 'open']);
+    fireEvent.click(within(chips).getByRole('button', { name: 'All' }));
+    expect(mocks.calls.at(-1)).toEqual([undefined, 'auto', 'open']);
+  });
+
+  it('Revert asks first, then posts the entry id; a failed revert shows the API text', async () => {
+    mocks.revert.mockResolvedValueOnce({ undone: true, entry: null }).mockRejectedValueOnce(new Error('This changed since, so it cannot be reverted.'));
+    setQuery({ data: page([carrierMove]) });
+    show();
+    const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    const button = () => screen.getByRole('button', { name: /^Revert: / });
+    fireEvent.click(button());
+    expect(mocks.revert).not.toHaveBeenCalled();
+    expect(ask.mock.calls[0][0]).toBe('Put this back the way it was?');
+    fireEvent.click(button());
+    await waitFor(() => expect(mocks.revert).toHaveBeenCalledWith('c1'));
+    expect(mocks.success).toHaveBeenCalledWith('Reverted.');
+    fireEvent.click(button());
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('This changed since, so it cannot be reverted.'));
+    ask.mockRestore();
+  });
+
+  it('a carrier problem entry can be marked done but has no Revert button', () => {
+    setQuery({ data: page([carrierProblem]) });
+    show();
+    expect(screen.getByText(/FedEx reports a problem/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Looks right:/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Revert:/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Details:/ }));
+    expect(screen.queryByRole('button', { name: /Revert/ })).not.toBeInTheDocument();
+  });
+
+  it('status line shows each source that has run: email, carriers, cash-outs', () => {
+    mocks.lastRuns = { email: null, cashout: new Date(Date.now() - 20 * 60000).toISOString(), carrier: new Date().toISOString() };
+    show();
+    expect(screen.getByText(/Email checked 5 min ago · Carriers checked today \d{1,2}:\d{2} [AP]M · Cash-outs checked 20 min ago/)).toBeInTheDocument();
+  });
+
+  it('Details gives the reason', () => {
+    setQuery({ data: page([carrierMove]) });
+    show();
+    fireEvent.click(screen.getByRole('button', { name: /^Details:/ }));
+    expect(within(screen.getByRole('dialog')).getByText('Why: UPS says delivered Dec 16, 2:14 PM')).toBeInTheDocument();
   });
 });

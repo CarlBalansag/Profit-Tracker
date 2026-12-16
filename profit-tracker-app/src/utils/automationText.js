@@ -21,6 +21,9 @@ export function describeAutomation(entry) {
   const d = entry.detail || {};
   const subject = base.product;
 
+  if (d.action === 'carrier_problem') {
+    return { kind: 'problem', title: `${d.reason?.carrier || 'The carrier'} reported a problem`, subject, facts: [d.reason?.carrier_status].filter(Boolean), details: [] };
+  }
   if (entry.record_type === 'email_sort') {
     const items = (d.items || []).filter(Boolean);
     return {

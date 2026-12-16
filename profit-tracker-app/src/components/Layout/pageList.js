@@ -8,7 +8,7 @@ export function pageList({ hasCashoutAccess = false, scheduleC = false } = {}) {
     { label: 'Record sale', to: '/add-sale', group: 'Action', words: 'record sell sold new' },
     { label: 'Transactions', to: '/transactions', group: 'Stock', words: 'history purchases sales' },
     { label: 'Inventory', to: '/inventory', group: 'Stock', words: 'stock on hand unsold' },
-    { label: 'Email Automation', to: '/automation', group: 'Stock', words: 'email import orders' },
+    { label: 'Automation', to: '/automation', group: 'Stock', words: 'email import orders carrier cash-out recurring automatic' },
     { label: 'Shipping', to: '/shipping', group: 'Stock', words: 'labels tracking ship' },
     { label: 'Statuses', to: '/statuses', group: 'Stock', words: 'status pipeline workflow' },
     { label: 'Cash Flow', to: '/cashflow', group: 'Money', words: 'cash owed payout money' },

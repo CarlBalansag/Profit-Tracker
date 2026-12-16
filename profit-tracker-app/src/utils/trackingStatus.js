@@ -4,6 +4,7 @@ export const NOT_TRACKABLE_MESSAGE = {
   not_configured: 'Carrier API not set up',
   restricted: 'Carrier restricts this number',
   unrecognized: 'Unrecognized carrier format',
+  rate_limited: 'Carrier is busy — try again later',
   error: 'Check failed — try again',
 };
 
