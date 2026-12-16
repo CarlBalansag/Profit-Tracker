@@ -1,0 +1,212 @@
+'use strict';
+
+// The noon carrier check. Once a day, from 12:00 in each user's time zone (and
+// before 21:00), every package still on its way is looked up with its carrier:
+// sales in OUTBOUND, and purchases with a tracking number in PRE_ORDER,
+// PURCHASED or INBOUND. Delivered ones move (logged in Activity with source
+// 'carrier'), and a carrier problem becomes a log-only entry.
+//
+// It piggybacks on the 5-minute notification run, which only starts it
+// (startDailyTracking) and does not wait. A run that runs out of time is
+// continued by the next call: packages already looked up since noon today are
+// skipped.
+const prisma = require('../prisma');
+const activityLog = require('./activityLog');
+const { detectCarrier, refreshTracking, refreshSharedTracking, refreshExtraBoxes, LIVE_CARRIERS } = require('./tracking');
+const { localNow, isValidTimeZone, DEFAULTS } = require('./notificationRun');
+
+const START = '12:00';
+const STOP = '21:00';
+const STALE_DAYS = 60;
+const PAUSE_MS = 60 * 60 * 1000;
+const RUN_BUDGET_MS = 3 * 60 * 1000;
+const ON_THE_WAY = ['PRE_ORDER', 'PURCHASED', 'INBOUND'];
+const SKIP_REASONS = ['restricted', 'unrecognized'];
+
+// carrier -> when its pause ends (ms). Memory only: a restart forgets it,
+// the carrier simply answers 429 again.
+const pausedUntil = new Map();
+let current = null;
+
+const timeOf = (value) => (value ? new Date(value).getTime() : NaN);
+
+// The record's time on its current status, else when it was bought/sold.
+const sinceOf = (row) => timeOf(row.kind === 'sale'
+  ? (row.workflow_status_changed_at || row.sale_date)
+  : (row.receiving_status_changed_at || row.purchase_date));
+
+function lookedUpToday(row, local, timezone) {
+  if (!row.tracking_info?.checkedAt) return false;
+  const checked = localNow(new Date(row.tracking_info.checkedAt), timezone);
+  return checked.date === local.date && checked.time >= START;
+}
+
+const carrierReady = (carrier, clients) => Boolean(carrier && clients[carrier] && clients[carrier].isConfigured());
+
+/**
+ * The packages to look up for one user, oldest check first. `stats.skipped`
+ * (when given) counts the tracking numbers left out and why they were not
+ * looked up (old, restricted/unrecognized, already done today, no keys).
+ */
+async function packagesFor(prismaClient, userId, { local, timezone, clients = LIVE_CARRIERS, now = new Date(), stats = {} } = {}) {
+  const [purchases, sales] = await Promise.all([
+    prismaClient.inventory.findMany({ where: { user_id: userId, cancelled_at: null, receiving_status: { in: ON_THE_WAY } } }),
+    prismaClient.sales.findMany({ where: { workflow_status: 'OUTBOUND', cancelled_at: null, inventory: { user_id: userId } }, include: { inventory: true } }),
+  ]);
+  const rows = [
+    ...purchases.map((row) => ({ ...row, kind: 'purchase' })),
+    ...sales.map((row) => ({ ...row, kind: 'sale', product_name: row.inventory?.product_name ?? null })),
+  ].filter((row) => String(row.tracking_number || '').trim());
+
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row.tracking_number;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+
+  const staleBefore = now.getTime() - STALE_DAYS * 86400000;
+  const packages = [];
+  for (const [trackingNumber, group] of groups) {
+    const live = group.filter((row) => !(sinceOf(row) < staleBefore));
+    const skip = !live.length
+      || live.every((row) => row.tracking_info?.trackable === false && SKIP_REASONS.includes(row.tracking_info.reason))
+      || live.every((row) => lookedUpToday(row, local, timezone))
+      || !carrierReady(detectCarrier(trackingNumber), clients);
+    if (skip) {
+      stats.skipped = (stats.skipped || 0) + 1;
+      continue;
+    }
+    const target = live.find((row) => row.kind === 'sale') || live[0];
+    packages.push({
+      trackingNumber,
+      extrasSale: live.find((row) => row.kind === 'sale' && (row.extra_tracking_numbers || []).length) || null,
+      target: { recordType: target.kind, recordId: target.id, name: target.product_name ?? null, previousStatus: target.tracking_info?.status ?? null },
+      checkedAt: Math.min(...live.map((row) => timeOf(row.tracking_info?.checkedAt) || 0)),
+    });
+  }
+  return packages.sort((a, b) => a.checkedAt - b.checkedAt);
+}
+
+const isPaused = (carrier, nowMs) => (pausedUntil.get(carrier) || 0) > nowMs;
+function pause(carrier, nowMs, retryAfterSeconds) {
+  pausedUntil.set(carrier, nowMs + Math.max(PAUSE_MS, (Number(retryAfterSeconds) || 0) * 1000));
+}
+
+async function claimStatusRow(prismaClient, userId, date) {
+  try {
+    await prismaClient.notificationSent.create({ data: { user_id: userId, key: `tracking-run:${date}` } });
+  } catch (err) {
+    if (err.code !== 'P2002') throw err;
+  }
+}
+
+async function checkUser({ prismaClient, userId, now, clients, outOfTime, totals }) {
+  const settings = await prismaClient.notificationSettings.findUnique({ where: { user_id: userId } });
+  const timezone = isValidTimeZone(settings?.timezone) ? settings.timezone : DEFAULTS.timezone;
+  const local = localNow(now, timezone);
+  if (local.time < START || local.time >= STOP) return;
+  const stats = {};
+  const packages = await packagesFor(prismaClient, userId, { local, timezone, clients, now, stats });
+  totals.skipped += stats.skipped || 0;
+  if (!packages.length) return;
+  await claimStatusRow(prismaClient, userId, local.date);
+  totals.users += 1;
+
+  for (const pkg of packages) {
+    if (outOfTime()) return;
+    try {
+      await checkPackage({ prismaClient, userId, pkg, now, clients, totals });
+    } catch (err) {
+      console.error(`[tracking-daily] package check failed for user ${userId}:`, err.message);
+    }
+  }
+}
+
+async function checkPackage({ prismaClient, userId, pkg, now, clients, totals }) {
+  const nowMs = now.getTime();
+  const { trackingNumber, extrasSale, target } = pkg;
+  const carrier = detectCarrier(trackingNumber);
+  const boxCarriers = (extrasSale?.extra_tracking_numbers || []).map(detectCarrier);
+  if ([carrier, ...boxCarriers].some((name) => name && isPaused(name, nowMs))) {
+    totals.paused += 1;
+    return;
+  }
+
+  // Boxes first, so the sale only moves when every box has arrived.
+  if (extrasSale) {
+    const boxes = await refreshExtraBoxes(prismaClient, userId, extrasSale, clients);
+    totals.looked_up += extrasSale.extra_tracking_numbers.length;
+    for (const info of Object.values(boxes)) {
+      if (info?.reason === 'rate_limited') pause(info.carrier, nowMs, info.retryAfterSeconds);
+    }
+    if (isPaused(carrier, nowMs)) {
+      totals.paused += 1;
+      return;
+    }
+  }
+
+  const result = await refreshTracking(trackingNumber, clients);
+  totals.looked_up += 1;
+  if (result.reason === 'rate_limited') {
+    pause(carrier, nowMs, result.retryAfterSeconds);
+    totals.paused += 1;
+    return;
+  }
+  if (result.reason === 'error' || result.reason === 'not_configured') return;
+
+  const trackingInfo = { ...result, checkedAt: now.toISOString() };
+  const done = await refreshSharedTracking({ prisma: prismaClient, userId, trackingNumber, clients, source: 'carrier', trackingInfo });
+  totals.delivered += done.advanced.length;
+
+  if (trackingInfo.trackable && trackingInfo.status === 'Exception' && target.previousStatus !== 'Exception') {
+    await activityLog.logEvent(prismaClient, userId, {
+      recordType: target.recordType,
+      recordId: target.recordId,
+      action: 'carrier_problem',
+      name: target.name,
+      source: 'carrier',
+      detail: { reason: { kind: 'carrier', carrier: trackingInfo.carrier, tracking_number: trackingNumber, carrier_status: 'Exception' } },
+    });
+    totals.problems += 1;
+  }
+}
+
+async function runDailyTracking({ prisma: prismaClient = prisma, now = new Date(), clients = LIVE_CARRIERS, budgetMs = RUN_BUDGET_MS } = {}) {
+  const startedAt = Date.now();
+  const outOfTime = () => Date.now() - startedAt >= budgetMs;
+  const totals = { users: 0, looked_up: 0, delivered: 0, problems: 0, skipped: 0, paused: 0 };
+  const users = await prismaClient.user.findMany({ select: { id: true } });
+  for (const { id: userId } of users) {
+    if (outOfTime()) break;
+    try {
+      await checkUser({ prismaClient, userId, now, clients, outOfTime, totals });
+    } catch (err) {
+      console.error(`[tracking-daily] check failed for user ${userId}:`, err.message);
+    }
+  }
+  return totals;
+}
+
+// One run at a time. The run carries on after the caller has its answer.
+function startDailyTracking(deps = {}) {
+  if (current) return { status: 'running' };
+  current = runDailyTracking(deps)
+    .catch((err) => console.error('[tracking-daily] run failed:', err.message))
+    .finally(() => { current = null; });
+  return { status: 'started' };
+}
+
+// Tests: wait for the run in flight, if any.
+const idle = () => current || Promise.resolve();
+
+// Tests: forget the running flag and the carrier pauses.
+function resetDailyTracking() {
+  current = null;
+  pausedUntil.clear();
+}
+
+module.exports = {
+  START, STOP, STALE_DAYS, PAUSE_MS, RUN_BUDGET_MS,
+  packagesFor, runDailyTracking, startDailyTracking, resetDailyTracking, idle,
+};

@@ -6,6 +6,7 @@ const harness = require('../../qa/harness.cjs');
 const webpush = require('web-push');
 const push = require('../services/push.js');
 const run = require('../services/notificationRun.js');
+const trackingDaily = require('../services/trackingDaily.js');
 
 let server;
 let baseUrl;
@@ -55,9 +56,15 @@ function enable() {
   process.env.NOTIFICATIONS_CRON_SECRET = SECRET;
 }
 
+let startTracking;
 beforeEach(() => {
   harness.reset();
   enable();
+  // The run starts the noon carrier check; keep it from running (and calling
+  // carriers) during these tests.
+  startTracking = vi.spyOn(trackingDaily, 'startDailyTracking');
+  startTracking.mockReset();
+  startTracking.mockReturnValue({ status: 'started' });
   sent = [];
   failNext = null;
   push.setSender(async (sub, body) => {
@@ -243,6 +250,24 @@ describe('scheduled run', () => {
   it('does nothing when push is not set up', async () => {
     delete process.env.VAPID_PUBLIC_KEY;
     expect((await runAt('09:00')).body).toMatchObject({ status: 'disabled' });
+  });
+
+  it('starts the tracking check even when push is off or the user has no device', async () => {
+    delete process.env.VAPID_PUBLIC_KEY;
+    const off = await runAt('13:00');
+    expect(off.body).toMatchObject({ status: 'disabled', tracking: { status: 'started' } });
+    expect(startTracking).toHaveBeenCalledTimes(1);
+    enable();
+    const noDevice = await runAt('13:00');
+    expect(noDevice.body).toMatchObject({ status: 'ok', users: 0, tracking: { status: 'started' } });
+    expect(startTracking).toHaveBeenCalledTimes(2);
+  });
+
+  it('still answers when the tracking check cannot start', async () => {
+    startTracking.mockImplementation(() => { throw new Error('boom'); });
+    const res = await runAt('13:00');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: 'ok', tracking: null });
   });
 
   it('sends the morning summary once, at or after its time, and not when nothing is due', async () => {

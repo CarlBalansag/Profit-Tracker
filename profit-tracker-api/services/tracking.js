@@ -151,9 +151,8 @@ function extraBoxesDelivered(sale) {
 // Checks each extra box of a sale with the carrier and stores the result on
 // every sale of this user shipped with the same first box (the items of one
 // sale share their boxes).
-// `source` is accepted for symmetry with refreshOneExtraBox (the noon check
-// passes 'carrier'); this only stores box results and moves nothing.
-async function refreshExtraBoxes(prisma, userId, sale, clients, source = 'web') { // eslint-disable-line no-unused-vars
+// Only stores box results; it moves nothing, so there is no source to log.
+async function refreshExtraBoxes(prisma, userId, sale, clients) {
   const info = { ...(sale.extra_tracking_info || {}) };
   for (const n of sale.extra_tracking_numbers || []) {
     info[n] = clients ? await refreshTracking(n, clients) : await refreshTracking(n);
