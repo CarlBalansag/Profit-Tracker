@@ -3,6 +3,7 @@
 // (routes/mcp.js) so both read and write cards the same way.
 const { fieldsFromCatalog, refreshFromCatalog } = require('./catalogCardFields');
 const { getCatalogIndex } = require('./cardCatalog');
+const activityLog = require('./activityLog');
 
 // Keeps cards added from the card catalog current: when the catalog's data
 // for a card changed since it was last copied, update the saved card (the
@@ -19,14 +20,20 @@ async function autoUpdateFromCatalog(prisma, methods, userId) {
     for (const method of linked) {
       const data = refreshFromCatalog(method, byId.get(method.catalog_card_id));
       if (!data) continue;
-      // Scoped to the user's own row; count 0 means it was deleted meanwhile.
-      const { count } = await prisma.paymentMethod.updateMany({ where: { id: method.id, user_id: userId }, data });
-      // Re-read rather than merging: the database trigger recomputes the
-      // exact Decimal columns that responses prefer over the Floats.
-      if (count) {
-        const fresh = await prisma.paymentMethod.findFirst({ where: { id: method.id, user_id: userId } });
-        if (fresh) updatedById.set(method.id, fresh);
-      }
+      // The update and its Activity entry are saved together, so the
+      // Automation page can revert it. When only the catalog bookkeeping
+      // fields change (first-time tracking) no entry is written.
+      const fresh = await prisma.$transaction(async (tx) => {
+        // Scoped to the user's own row; count 0 means it was deleted meanwhile.
+        const { result: count } = await activityLog.trackSetupChange(tx, userId, {
+          action: 'edit', recordType: 'card', id: method.id, source: 'catalog',
+          extra: { reason: { kind: 'catalog', card_name: method.name, catalog_card_id: method.catalog_card_id } },
+        }, async () => (await tx.paymentMethod.updateMany({ where: { id: method.id, user_id: userId }, data })).count);
+        // Re-read rather than merging: the database trigger recomputes the
+        // exact Decimal columns that responses prefer over the Floats.
+        return count ? tx.paymentMethod.findFirst({ where: { id: method.id, user_id: userId } }) : null;
+      });
+      if (fresh) updatedById.set(method.id, fresh);
     }
     return methods.map(m => updatedById.get(m.id) || m);
   } catch (err) {

@@ -61,3 +61,58 @@ describe('recurring expense dates', () => {
     expect(dates).toEqual(['2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30']);
   });
 });
+
+describe('recurring entries are logged as automatic', () => {
+  const post = (body) => fetch(`${baseUrl}/api/recurring-expenses`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const list = () => fetch(`${baseUrl}/api/recurring-expenses`);
+  const undo = (id) => fetch(`${baseUrl}/api/activity/${id}/undo`, { method: 'POST' });
+  const auto = () => harness.db.activityLog.filter((a) => a.source === 'recurring');
+  const generated = (id) => harness.db.expense.filter((e) => e.recurring_expense_id === id);
+  // A record that has charged up to a month ago, so the next load is due one more.
+  const makeDue = async () => {
+    const rec = await post({ name: 'Made-up Storage', amount: 40, frequency: 'monthly', start_date: '2026-01-15', end_date: '2026-03-15' });
+    const row = harness.db.recurringExpense.find((r) => r.id === rec.id);
+    row.end_date = null;
+    row.last_generated = new Date(generated(rec.id).map((e) => e.date).sort((a, b) => a - b)[1]);
+    return rec;
+  };
+
+  it('loading recurring expenses logs each new entry as source recurring', async () => {
+    const rec = await makeDue();
+    const before = generated(rec.id).length;
+    expect((await list()).status).toBe(200);
+    const added = generated(rec.id).length - before;
+    expect(added).toBeGreaterThan(0);
+    const entries = auto();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: 'change', record_type: 'expense', source: 'recurring' });
+    expect(entries[0].detail.action).toBe('create');
+    expect(entries[0].detail.reason).toMatchObject({ kind: 'recurring', recurring_id: rec.id, name: 'Made-up Storage', frequency: 'monthly' });
+    expect(entries[0].detail.reason.dates).toHaveLength(added);
+    expect(entries[0].detail.rows.length).toBe(added);
+  });
+
+  it('reverting a recurring entry deletes it and the next load does not add it again', async () => {
+    const rec = await makeDue();
+    const before = generated(rec.id).length;
+    await list();
+    expect(generated(rec.id).length).toBeGreaterThan(before);
+    const entry = auto()[0];
+    const res = await undo(entry.id);
+    expect(res.status).toBe(200);
+    expect(generated(rec.id)).toHaveLength(before);
+    await list();
+    expect(generated(rec.id)).toHaveLength(before);
+    expect(auto()).toHaveLength(1);
+  });
+
+  it('writes no entry when nothing is due', async () => {
+    await post({ name: 'Made-up Software', amount: 10, frequency: 'monthly', start_date: '2026-01-15', end_date: '2026-03-15' });
+    const logged = harness.db.activityLog.length;
+    await list();
+    await list();
+    expect(auto()).toHaveLength(0);
+    expect(harness.db.activityLog).toHaveLength(logged);
+  });
+});
+

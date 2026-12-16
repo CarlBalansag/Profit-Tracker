@@ -388,9 +388,10 @@ const SETUP_EVENT_TYPES = ['api_key', 'setting', 'data_reset'];
 //   id        the record (edit/delete); a create takes it from `work`'s result
 //   extraRefs (tx, result) => refs of other rows the work changes, e.g. the
 //             expenses a recurring expense generates
+//   extra     added to the entry's detail (e.g. { reason }), see trackChange
 // A delete also snapshots everything that points at the record, so undo can
 // put those links back.
-function trackSetupChange(tx, userId, { action, recordType, id, source, extraRefs }, work) {
+function trackSetupChange(tx, userId, { action, recordType, id, source, extraRefs, extra }, work) {
   const model = RECORD_MODEL[recordType];
   if (!model) throw new Error(`Unknown setup record type: ${recordType}`);
   const idOf = (result) => id ?? result?.id;
@@ -398,6 +399,7 @@ function trackSetupChange(tx, userId, { action, recordType, id, source, extraRef
     action,
     recordType,
     source,
+    extra,
     recordId: (result) => idOf(result),
     refs: async (t, result) => {
       const own = idOf(result);
