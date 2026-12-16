@@ -162,9 +162,9 @@ describe('To-Do page', () => {
     expect(mutate).toHaveBeenCalledWith({ key, action: 'done', until: undefined }, expect.any(Object));
   });
 
-  it('confirms sales a cash-out check moved, on the page and the Dashboard', () => {
-    const key = 'cashout-moved:log-1';
-    const moved = entry({ key, type: 'cashout_moved', group: 'cashout', urgency: 'info', title: 'Points4Days moved 2 sales to Waiting for Payment', link: { kind: 'page', to: '/activity' }, actions: ['confirm', 'dismiss'] });
+  it('confirms an item with Looks right, on the page and the Dashboard', () => {
+    const key = 'cashout-received-check:row-1';
+    const moved = entry({ key, type: 'cashout_received_check', group: 'cashout', urgency: 'info', title: 'Points4Days received 2 items', link: { kind: 'page', to: '/activity' }, actions: ['confirm', 'dismiss'] });
     todos = response([moved]);
     mount();
     fireEvent.click(screen.getByRole('button', { name: /Looks right/ }));
@@ -173,7 +173,7 @@ describe('To-Do page', () => {
     expect(toast.success).toHaveBeenLastCalledWith('Marked as right.', expect.any(Object));
     cleanup();
     mount(<TodoSummary />);
-    fireEvent.click(screen.getByRole('button', { name: 'Looks right: Points4Days moved 2 sales to Waiting for Payment' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Looks right: Points4Days received 2 items' }));
     expect(mutate).toHaveBeenLastCalledWith({ key, action: 'done', until: undefined }, expect.any(Object));
   });
 
