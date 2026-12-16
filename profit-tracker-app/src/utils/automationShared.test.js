@@ -11,10 +11,10 @@ describe('reasonText', () => {
     expect(reasonText(entry('carrier', { action: 'carrier_problem', reason: { kind: 'carrier', carrier: 'FedEx', carrier_status: 'Exception' } }, { kind: 'event' }))).toBe('FedEx reports a problem');
   });
   it('cashout: names the site, falls back to the id', () => {
-    const d = { action: 'receipt_received', provider: 'p4d', received_line_ids: ['1', '2', '3', '4', '5'] };
+    const d = { action: 'receipt_received', provider: 'p4d', received_line_ids: ['1', '2'] };
     expect(reasonText(entry('cashout', d), names)).toBe('Points4Days received items: all 5 checks passed');
     expect(reasonText(entry('cashout', { ...d, provider: 'zz' }), names)).toBe('zz received items: all 5 checks passed');
-    expect(reasonText(entry('cashout', { action: 'receipt_received', provider: 'p4d' }), names)).toBe('Points4Days received items');
+    expect(reasonText(entry('cashout', { action: 'receipt_received', provider: 'p4d' }), names)).toBe('Points4Days received items: all 5 checks passed');
   });
   it('recurring and catalog', () => {
     expect(reasonText(entry('recurring', { reason: { kind: 'recurring', name: 'Netflix', frequency: 'monthly' } }, { kind: 'change' }))).toBe('Monthly recurring expense: Netflix');

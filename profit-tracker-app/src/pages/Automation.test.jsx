@@ -52,7 +52,7 @@ const carrierMove = { id: 'c1', kind: 'status', record_type: 'purchase', source:
 const carrierProblem = { id: 'c2', kind: 'event', record_type: 'purchase', source: 'carrier', undo_state: 'not_undoable', review_state: null, created_at: now,
   detail: { action: 'carrier_problem', product_name: 'Broken Box', reason: { kind: 'carrier', carrier: 'FedEx', tracking_number: '7777', carrier_status: 'Exception' } } };
 const cashoutMove = { id: 'k1', kind: 'status', record_type: 'sale', source: 'cashout', undo_state: 'available', review_state: null, created_at: now,
-  detail: { action: 'receipt_received', from: 'SCANNED_IN', to: 'WAITING_FOR_PAYMENT', product_name: 'Quest 3S', fields: {}, provider: 'p4d', received_line_ids: ['a', 'b', 'c', 'd', 'e'] } };
+  detail: { action: 'receipt_received', from: 'SCANNED_IN', to: 'WAITING_FOR_PAYMENT', product_name: 'Quest 3S', fields: {}, provider: 'p4d', received_line_ids: ['a', 'b'] } };
 const recurring = { id: 'e1', kind: 'change', record_type: 'expense', source: 'recurring', undo_state: 'available', review_state: null, created_at: now,
   detail: { action: 'create', product_name: 'Netflix', rows: [], reason: { kind: 'recurring', recurring_id: 'r', name: 'Netflix', frequency: 'monthly', dates: ['2026-12-15'] } } };
 const catalog = { id: 'g1', kind: 'change', record_type: 'card', source: 'catalog', undo_state: 'available', review_state: null, created_at: now,
@@ -226,7 +226,7 @@ describe('Automation page', () => {
     expect(screen.getByText('Fixed by a later sync')).toBeInTheDocument();
   });
 
-  it('page and sidebar say Automation', () => {
+  it('page title, intro and empty state say Automation', () => {
     show();
     expect(screen.getByRole('heading', { name: 'Automation' })).toBeInTheDocument();
     expect(screen.getByText('Changes ProfitTracker made on its own. Check that they look right, or revert them.')).toBeInTheDocument();

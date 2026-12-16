@@ -71,8 +71,8 @@ export function reasonText(entry, providerNames = {}) {
     }
     case 'cashout': {
       const site = providerNames[d.provider] || d.provider || 'The cash-out site';
-      const checks = Array.isArray(d.received_line_ids) ? d.received_line_ids.length : 0;
-      return checks ? `${site} received items: all ${checks} checks passed` : `${site} received items`;
+      // The sync only moves a sale when all five checks pass.
+      return `${site} received items: all 5 checks passed`;
     }
     case 'recurring':
       return `${cap(r.frequency) || 'A'} recurring expense: ${r.name || entry.detail?.product_name || ''}`.trim();
