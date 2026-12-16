@@ -34,6 +34,9 @@ const failedToday = new Set();
 const finished = new Map();
 const claimed = new Map();
 const zones = new Map();
+// userId -> { date, until }: a user whose packages were held back by a carrier
+// pause is not read again before the earliest pause ends.
+const heldUntil = new Map();
 const ZONE_KEEP_MS = 60 * 60 * 1000;
 
 const timeOf = (value) => (value ? new Date(value).getTime() : NaN);
@@ -59,7 +62,7 @@ const carrierReady = (carrier, clients) => Boolean(carrier && clients[carrier] &
 async function packagesFor(prismaClient, userId, { local, timezone, clients = LIVE_CARRIERS, now = new Date(), stats = {} } = {}) {
   const [purchases, sales] = await Promise.all([
     prismaClient.inventory.findMany({
-      where: { user_id: userId, cancelled_at: null, receiving_status: { in: ON_THE_WAY } },
+      where: { user_id: userId, cancelled_at: null, receiving_status: { in: ON_THE_WAY }, tracking_number: { not: null } },
       select: { id: true, product_name: true, tracking_number: true, receiving_status_changed_at: true, purchase_date: true, tracking_info: true },
     }),
     prismaClient.sales.findMany({
@@ -107,8 +110,21 @@ async function packagesFor(prismaClient, userId, { local, timezone, clients = LI
 
 const isPaused = (carrier, nowMs) => (pausedUntil.get(carrier) || 0) > nowMs;
 function pause(carrier, nowMs, retryAfterSeconds) {
-  pausedUntil.set(carrier, nowMs + Math.max(PAUSE_MS, (Number(retryAfterSeconds) || 0) * 1000));
+  const until = nowMs + Math.max(PAUSE_MS, (Number(retryAfterSeconds) || 0) * 1000);
+  pausedUntil.set(carrier, until);
+  console.warn(`[tracking-daily] ${carrier} is rate limited, paused until ${new Date(until).toISOString()}`);
 }
+
+// One package held back by a pause: counted in the totals, and its carrier
+// remembered so the user is not read again before the pause ends.
+function hold(totals, held, carrier) {
+  totals.paused += 1;
+  totals.paused_by_carrier[carrier] = (totals.paused_by_carrier[carrier] || 0) + 1;
+  held.add(carrier);
+}
+
+// A status row says "the check ran", so it needs at least one carrier that can answer.
+const anyCarrierConfigured = (clients) => Object.values(clients).some((client) => client && client.isConfigured());
 
 async function claimStatusRow(prismaClient, userId, date) {
   try {
@@ -139,7 +155,9 @@ async function checkUser({ prismaClient, userId, now, clients, outOfTime, totals
   const local = localNow(now, timezone);
   if (local.time < START || local.time >= STOP) return;
   if (finished.get(userId) === local.date) return;
-  if (claimed.get(userId) !== local.date) {
+  const holding = heldUntil.get(userId);
+  if (holding && holding.date === local.date && holding.until > now.getTime()) return;
+  if (claimed.get(userId) !== local.date && anyCarrierConfigured(clients)) {
     await claimStatusRow(prismaClient, userId, local.date);
     claimed.set(userId, local.date);
   }
@@ -148,30 +166,35 @@ async function checkUser({ prismaClient, userId, now, clients, outOfTime, totals
   const packages = found.filter((pkg) => !failedToday.has(failKey(userId, local.date, pkg.trackingNumber)));
   totals.skipped += (stats.skipped || 0) + found.length - packages.length;
   if (packages.length) totals.users += 1;
-  const pausedBefore = totals.paused;
+  const held = new Set();
 
   for (const pkg of packages) {
     if (outOfTime()) return;
     try {
-      await checkPackage({ prismaClient, userId, pkg, now, clients, totals, local });
+      await checkPackage({ prismaClient, userId, pkg, now, clients, totals, local, held });
     } catch (err) {
       console.error(`[tracking-daily] package check failed for user ${userId}:`, err.message);
     }
   }
   // Nothing left for today unless a carrier pause held something back.
-  if (totals.paused === pausedBefore) {
+  if (!held.size) {
+    heldUntil.delete(userId);
     finished.set(userId, local.date);
     forgetOldFailures(local.date);
+  } else {
+    heldUntil.set(userId, { date: local.date, until: Math.min(...[...held].map((carrier) => pausedUntil.get(carrier) || 0)) });
   }
+  for (const [id, entry] of heldUntil) if (entry.date !== local.date) heldUntil.delete(id);
 }
 
-async function checkPackage({ prismaClient, userId, pkg, now, clients, totals, local }) {
+async function checkPackage({ prismaClient, userId, pkg, now, clients, totals, local, held }) {
   const nowMs = now.getTime();
   const { trackingNumber, extrasSale, target } = pkg;
   const carrier = detectCarrier(trackingNumber);
   const boxCarriers = (extrasSale?.extra_tracking_numbers || []).map(detectCarrier);
-  if ([carrier, ...boxCarriers].some((name) => name && isPaused(name, nowMs))) {
-    totals.paused += 1;
+  const pausedOne = [carrier, ...boxCarriers].find((name) => name && isPaused(name, nowMs));
+  if (pausedOne) {
+    hold(totals, held, pausedOne);
     return;
   }
 
@@ -182,8 +205,9 @@ async function checkPackage({ prismaClient, userId, pkg, now, clients, totals, l
     for (const info of Object.values(boxes)) {
       if (info?.reason === 'rate_limited') pause(info.carrier, nowMs, info.retryAfterSeconds);
     }
-    if (isPaused(carrier, nowMs)) {
-      totals.paused += 1;
+    const nowPaused = [carrier, ...boxCarriers].find((name) => name && isPaused(name, nowMs));
+    if (nowPaused) {
+      hold(totals, held, nowPaused);
       return;
     }
   }
@@ -192,7 +216,7 @@ async function checkPackage({ prismaClient, userId, pkg, now, clients, totals, l
   totals.looked_up += 1;
   if (result.reason === 'rate_limited') {
     pause(carrier, nowMs, result.retryAfterSeconds);
-    totals.paused += 1;
+    hold(totals, held, carrier);
     return;
   }
   if (result.reason === 'error') failedToday.add(failKey(userId, local.date, trackingNumber));
@@ -218,7 +242,7 @@ async function checkPackage({ prismaClient, userId, pkg, now, clients, totals, l
 async function runDailyTracking({ prisma: prismaClient = prisma, now = new Date(), clients = LIVE_CARRIERS, budgetMs = RUN_BUDGET_MS } = {}) {
   const startedAt = Date.now();
   const outOfTime = () => Date.now() - startedAt >= budgetMs;
-  const totals = { users: 0, looked_up: 0, delivered: 0, problems: 0, skipped: 0, paused: 0 };
+  const totals = { users: 0, looked_up: 0, delivered: 0, problems: 0, skipped: 0, paused: 0, paused_by_carrier: {} };
   const users = await prismaClient.user.findMany({ select: { id: true } });
   for (const { id: userId } of users) {
     if (outOfTime()) break;
@@ -235,6 +259,12 @@ async function runDailyTracking({ prisma: prismaClient = prisma, now = new Date(
 function startDailyTracking(deps = {}) {
   if (current) return { status: 'running' };
   current = runDailyTracking(deps)
+    .then((totals) => {
+      // One line a run, only when something happened; counts only (no numbers, names or emails).
+      if (totals.looked_up || totals.delivered || totals.problems || totals.paused) {
+        console.log(`[tracking-daily] ${JSON.stringify(totals)}`);
+      }
+    })
     .catch((err) => console.error('[tracking-daily] run failed:', err.message))
     .finally(() => { current = null; });
   return { status: 'started' };
@@ -251,6 +281,7 @@ function resetDailyTracking() {
   finished.clear();
   claimed.clear();
   zones.clear();
+  heldUntil.clear();
 }
 
 module.exports = {

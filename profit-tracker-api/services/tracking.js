@@ -78,6 +78,7 @@ async function refreshTracking(trackingNumber, clients = LIVE_CARRIERS) {
     if (err.restricted) return { carrier, trackable: false, reason: 'restricted', checkedAt };
     // The carrier asked us to slow down: say so, with how long if it told us.
     if (err.status === 429) {
+      console.warn(`[tracking] ${carrier} rate limited, retry after ${Number(err.retryAfter) || 'unknown'} seconds`);
       return { carrier, trackable: false, reason: 'rate_limited', retryAfterSeconds: Number(err.retryAfter) || null, checkedAt };
     }
     // Logged (not just swallowed into the generic "error" reason) so a real

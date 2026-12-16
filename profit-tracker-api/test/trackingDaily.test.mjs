@@ -343,8 +343,26 @@ describe('daily memory and reads', () => {
     const ups = client({}, Object.assign(new Error('slow'), { status: 429 }));
     await run({ UPS: ups });
     const before = packageReads();
+    // While the pause lasts the user's packages are not read again...
     await daily.runDailyTracking({ prisma: harness.prisma, now: new Date(NOW.getTime() + 300000), clients: { UPS: ups } });
+    await daily.runDailyTracking({ prisma: harness.prisma, now: new Date(NOW.getTime() + 30 * 60000), clients: { UPS: ups } });
+    expect(packageReads()).toBe(before);
+    // ...and once it ends they are.
+    await daily.runDailyTracking({ prisma: harness.prisma, now: new Date(NOW.getTime() + 65 * 60000), clients: { UPS: ups } });
     expect(packageReads()).toBeGreaterThan(before);
+  });
+
+  it('a purchase without a tracking number is not read from the database', async () => {
+    purchase({ tracking_number: null });
+    await run({ UPS: client() });
+    const read = harness.calls.find((c) => c.model === 'inventory' && c.op === 'findMany' && c.args.select);
+    expect(read.args.where.tracking_number).toEqual({ not: null });
+  });
+
+  it('writes no status row when no carrier is configured', async () => {
+    purchase();
+    await run({ UPS: { isConfigured: () => false, trackByNumber: vi.fn() } });
+    expect(harness.db.notificationSent.filter((row) => row.key.startsWith('tracking-run:'))).toHaveLength(0);
   });
 
   it('reads only the columns it needs', async () => {
@@ -405,6 +423,39 @@ describe('carrier problems', () => {
     const entries = activity();
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ record_type: 'sale', record_id: s.id });
+  });
+});
+
+describe('server log lines', () => {
+  const lines = (spy) => spy.mock.calls.map((call) => call.join(' '));
+
+  it('a pause names the carrier and when it ends, and the totals count it per carrier', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    purchase({ tracking_number: UPS });
+    purchase({ tracking_number: '1Z999AA10123456786' });
+    const result = await run({ UPS: client({}, Object.assign(new Error('slow'), { status: 429 })) });
+    expect(result.paused_by_carrier).toEqual({ UPS: 2 });
+    expect(lines(warn).some((line) => line.includes('[tracking] UPS rate limited'))).toBe(true);
+    expect(lines(warn).some((line) => line.includes(UPS))).toBe(false);
+    expect(lines(warn).some((line) => line.includes('[tracking-daily]') && line.includes('UPS') && line.includes('2026-12-16T18:30:00.000Z'))).toBe(true);
+  });
+
+  it('a run that did something logs one totals line without tracking numbers', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    purchase();
+    daily.startDailyTracking({ prisma: harness.prisma, now: NOW, clients: { UPS: client() } });
+    await daily.idle();
+    const out = lines(log).filter((line) => line.includes('[tracking-daily]'));
+    expect(out).toHaveLength(1);
+    expect(out[0]).toContain('"looked_up":1');
+    expect(out[0]).not.toContain(UPS);
+  });
+
+  it('a run that did nothing logs nothing', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    daily.startDailyTracking({ prisma: harness.prisma, now: NOW, clients: { UPS: client() } });
+    await daily.idle();
+    expect(lines(log).filter((line) => line.includes('[tracking-daily]'))).toHaveLength(0);
   });
 });
 
