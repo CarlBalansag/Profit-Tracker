@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   received: { data: undefined },
   apiFetch: vi.fn(),
   invalidate: vi.fn(),
+  todos: vi.fn(),
   cards: {},
   saveSettings: vi.fn(),
 }));
@@ -20,7 +21,7 @@ vi.mock('../hooks/useApi', () => ({
   // Store v1 and Amazon have two accounts each; Best Buy has one.
   usePlatforms: () => ({ data: [{ id: 'v1', name: 'Store', accounts: [{ id: 'acc1' }, { id: 'acc2' }] }, { id: 'amz', name: 'Amazon', accounts: [{ id: 'a1' }, { id: 'a2' }] }, { id: 'bb', name: 'Best Buy', accounts: [{ id: 'b1' }] }] }),
   apiFetch: mocks.apiFetch,
-  useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate }),
+  useInvalidate: () => ({ inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate, todos: mocks.todos }),
 }));
 vi.mock('../hooks/useStatusesSettings', async () => {
   const { mergeStatusesSettings } = await vi.importActual('../data/statusesSettings');
@@ -1177,6 +1178,23 @@ describe('Statuses board', () => {
       expect(body).toMatchObject({ sale_ids: ['sale1', 'sale2', 'sale3'], payout_amount: '210.00' });
     });
 
+    // Paying them can finish their To-Dos, so the list and its badges ask again.
+    it('refreshes the To-Do list after marking a package paid', async () => {
+      const PAY = act('mark_paid', 'Mark Paid', { requiresForm: true });
+      setData({
+        sales: [
+          saleRecord({ id: 'sale1', tracking_number: TN, quantity: 1, unit_price: 100, allowed_actions: [PAY] }),
+          saleRecord({ id: 'sale2', tracking_number: TN, quantity: 1, unit_price: 50, allowed_actions: [PAY] }),
+        ],
+      });
+      renderPage();
+      const card = group('Outbound', TN);
+      fireEvent.click(within(card).getByRole('button', { name: 'Mark all 2 paid…' }));
+      fireEvent.click(within(card).getByRole('button', { name: /Mark 2 paid/ }));
+      await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/sales/mark-paid-batch', expect.anything()));
+      await waitFor(() => expect(mocks.todos).toHaveBeenCalled());
+    });
+
     it('groups sales sharing a tracking number in Outbound', () => {
       setData({
         sales: [
@@ -1593,6 +1611,21 @@ describe('Statuses board', () => {
       await waitFor(() => expect(mocks.invalidate).toHaveBeenCalled());
       // The editor closes once the write lands.
       await waitFor(() => expect(editButton('Incoming', 'inventory-inv4')).toBeTruthy());
+    });
+
+    // A purchase with no tracking has a To-Do asking for it.
+    it('refreshes the To-Do list after the edit lands, and not after a failed one', async () => {
+      setData({ inventory: [purchase({ id: 'inv4', receiving_status: 'INBOUND', tracking_number: TN, allowed_actions: [CHECK] })] });
+      mocks.apiFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Nope' }), { status: 400 }));
+      renderPage();
+      fireEvent.click(editButton('Incoming', 'inventory-inv4'));
+      fireEvent.change(input('Incoming', 'inventory-inv4'), { target: { value: NEXT } });
+      fireEvent.click(applyEdit('Incoming', 'inventory-inv4'));
+      await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledOnce());
+      expect(mocks.todos).not.toHaveBeenCalled();
+
+      fireEvent.click(applyEdit('Incoming', 'inventory-inv4'));
+      await waitFor(() => expect(mocks.todos).toHaveBeenCalled());
     });
 
     it('edits a sale through the sales endpoint', async () => {

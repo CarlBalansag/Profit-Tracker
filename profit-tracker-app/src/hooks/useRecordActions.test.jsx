@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   inventory: vi.fn(),
   sales: vi.fn(),
   dashboard: vi.fn(),
+  todos: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
   all: vi.fn(),
@@ -14,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('./useApi', () => ({
   apiFetch: mocks.apiFetch,
-  useInvalidate: () => ({ inventory: mocks.inventory, sales: mocks.sales, dashboard: mocks.dashboard, all: mocks.all }),
+  useInvalidate: () => ({ inventory: mocks.inventory, sales: mocks.sales, dashboard: mocks.dashboard, todos: mocks.todos, all: mocks.all }),
 }));
 vi.mock('sonner', () => ({ toast: { success: mocks.success, error: mocks.error } }));
 
@@ -69,6 +70,15 @@ describe('useRecordActions', () => {
     expect(mocks.dashboard).toHaveBeenCalled();
   });
 
+  // A status change can finish a To-Do (tracking added, sale paid), so the
+  // list and the nav badges ask again at once instead of at the next poll.
+  it('refreshes the To-Do list after a success', async () => {
+    const { result } = renderHook(() => useRecordActions({ kind: 'sale', record: { id: 'sale1', workflow_status: 'WAITING_FOR_PAYMENT' } }));
+    await act(() => result.current.runAction('mark_paid', { paid_date: '2026-12-15', amount: '10.00' }, { label: 'Mark Paid' }));
+
+    expect(mocks.todos).toHaveBeenCalled();
+  });
+
   it('surfaces the API error message on error state and as a toast, and returns null', async () => {
     mocks.apiFetch.mockResolvedValue(new Response(JSON.stringify({ error: 'Sale changed while saving. Reload and retry.' }), { status: 409 }));
     const { result } = renderHook(() => useRecordActions({ kind: 'sale', record: { id: 'sale1', workflow_status: 'OUTBOUND' } }));
@@ -80,6 +90,7 @@ describe('useRecordActions', () => {
     await waitFor(() => expect(result.current.error).toBe('Sale changed while saving. Reload and retry.'));
     expect(mocks.error).toHaveBeenCalledWith('Cancel Sale failed: Sale changed while saving. Reload and retry.');
     expect(mocks.inventory).not.toHaveBeenCalled();
+    expect(mocks.todos).not.toHaveBeenCalled();
   });
 
   it('falls back to a status-code message when the API sends no error body', async () => {

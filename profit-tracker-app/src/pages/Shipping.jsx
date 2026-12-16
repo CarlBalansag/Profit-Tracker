@@ -607,6 +607,8 @@ export default function Shipping() {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       invalidateFn();
+      // Not a react-query mutation, so the To-Do badges are refreshed here.
+      invalidate.todos();
       toast.success('Tracking number saved');
       return true;
     } catch (err) {
@@ -657,6 +659,8 @@ export default function Shipping() {
       if (!shouldContinue) break;
     }
     invalidateFn();
+    // A check can move the record to Delivered, which can finish a To-Do.
+    invalidate.todos();
   };
 
   if (inventoryFailed || salesFailed) {

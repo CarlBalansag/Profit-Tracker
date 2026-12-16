@@ -14,7 +14,7 @@ import TodoItem from '../Todos/TodoItem';
 const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), invalidate: vi.fn(), success: vi.fn(), error: vi.fn() }));
 vi.mock('../../hooks/useApi', () => ({
   apiFetch: mocks.apiFetch,
-  useInvalidate: () => ({ all: mocks.invalidate, inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate }),
+  useInvalidate: () => ({ all: mocks.invalidate, inventory: mocks.invalidate, sales: mocks.invalidate, dashboard: mocks.invalidate, todos: mocks.invalidate }),
 }));
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: mocks.success, error: mocks.error }) }));
 vi.mock('../RefundsPanel', () => ({ default: () => <p>Refunds panel</p> }));
