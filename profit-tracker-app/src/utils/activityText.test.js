@@ -196,3 +196,10 @@ describe('describeActivity: log-only entries', () => {
     expect(describeActivity(event('cashout_connection', { action: 'key_replaced', product_name: 'My EB' })).title).toBe('Replaced a cashout key');
   });
 });
+
+describe('carrier problem', () => {
+  it('has its own title, not the generic Activity', () => {
+    const entry = { kind: 'event', record_type: 'purchase', detail: { action: 'carrier_problem', product_name: 'Drill', reason: { kind: 'carrier', carrier: 'UPS', carrier_status: 'Exception' } } };
+    expect(describeActivity(entry)).toEqual({ title: 'Carrier reported a problem', change: 'UPS · Exception', product: 'Drill' });
+  });
+});

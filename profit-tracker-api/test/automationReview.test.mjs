@@ -142,6 +142,20 @@ describe('Revert', () => {
     expect((await call('POST', '/api/automation/confirm', { ids: [problem.id] })).body).toEqual({ confirmed: 1 });
   });
 
+  it('a refused revert of a carrier delivery (the sale moved since) leaves it in To check', async () => {
+    const entry = await move('mark_delivered');
+    const before = (await call('GET', '/api/automation/review')).body.to_confirm;
+    expect(before).toBe(1);
+    const changed = Object.keys(entry.detail.fields)[0];
+    sale()[changed] = 'changed since';
+    const res = await call('POST', `/api/automation/${entry.id}/revert`);
+    expect(res.status).toBe(409);
+    const stored = log().find((e) => e.id === entry.id);
+    expect(stored.review_state ?? null).toBeNull();
+    expect(stored.undone_at ?? null).toBeNull();
+    expect((await call('GET', '/api/automation/review')).body.to_confirm).toBe(1);
+  });
+
   it('revert of someone else\'s or a web entry is a 404', async () => {
     const theirs = seed('carrier', { user_id: randomUUID() });
     const web = seed('web');

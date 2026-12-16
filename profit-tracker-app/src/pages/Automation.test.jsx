@@ -202,7 +202,7 @@ describe('Automation page', () => {
     expect(screen.getByText('You checked it')).toBeInTheDocument();
     expect(screen.getByText('You linked it')).toBeInTheDocument();
     expect(screen.getByText('Looks right')).toBeInTheDocument();
-    expect(screen.getByText('Undone')).toBeInTheDocument();
+    expect(screen.getByText('Reverted')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Looks right:/ })).not.toBeInTheDocument();
     // Revert on the three still in reach; not on the too-old or undone ones.
     expect(screen.getAllByRole('button', { name: /^Revert:/ })).toHaveLength(3);

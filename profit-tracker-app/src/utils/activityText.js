@@ -312,6 +312,10 @@ function eventText(entry) {
       product: d.product_name || 'Email',
     };
   }
+  if (d.action === 'carrier_problem') {
+    const r = d.reason || {};
+    return { title: 'Carrier reported a problem', change: [r.carrier, r.carrier_status].filter(Boolean).join(' · '), product: d.product_name || 'Package' };
+  }
   if (type === 'cashout_connection') return { title: 'Replaced a cashout key', change: '', product: d.product_name || 'Cashout connection' };
   if (type === 'cashout') {
     const titles = { commit: 'Committed to a cashout deal', change_quantity: 'Changed a cashout commitment', withdraw: 'Withdrew a cashout commitment', log_purchase: 'Logged a purchase with a cashout' };

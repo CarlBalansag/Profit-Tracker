@@ -2451,7 +2451,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     inputSchema: {
       limit: z.number().int().min(1).max(100).optional().describe('Default 20.'),
       before: z.string().optional().describe('Paging: the next_before value from the previous call.'),
-      source: z.enum(['web', 'assistant', 'email', 'cashout', 'carrier', 'recurring', 'catalog', 'auto']).optional().describe('Only entries from one source; "auto" = every automatic one (email, cashout, carrier, recurring, catalog). Default: all.'),
+      source: z.enum([...activityLog.SOURCES, 'auto']).optional().describe('Only entries from one source; "auto" = every automatic one (email, cashout, carrier, recurring, catalog). Default: all.'),
     },
   }, async ({ limit, before, source }) => {
     try {

@@ -81,16 +81,18 @@ describe('To-Do page', () => {
     expect(screen.queryByRole('group', { name: 'Show' })).not.toBeInTheDocument();
   });
 
-  it('shows an optional Email automation card with its own count, only when there is something to confirm', () => {
+  it('shows an optional Automation card with its own count, only when there is something to confirm', () => {
     todos = response([]);
     mount();
-    expect(screen.queryByRole('region', { name: /Email automation/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: /Automation/ })).not.toBeInTheDocument();
     cleanup();
     automationToConfirm.count = 3;
     mount();
-    const card = screen.getByRole('region', { name: /Email automation/ });
+    const card = screen.getByRole('region', { name: /Automation/ });
     expect(card).toHaveTextContent('3 changes to confirm');
     expect(card).toHaveTextContent('Optional');
+    expect(card).toHaveTextContent('ProfitTracker made these on its own.');
+    expect(card).not.toHaveTextContent(/email/i);
     expect(screen.getByRole('link', { name: /Review changes/ })).toHaveAttribute('href', '/automation');
     // Not a to-do item: the list (and so the nav badge's count) stays empty.
     expect(screen.getByText('All caught up')).toBeInTheDocument();
