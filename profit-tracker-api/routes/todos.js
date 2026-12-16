@@ -156,16 +156,19 @@ router.post('/paid-to/:platformId', isAuthenticated, validateBody(paidToBody), a
         action: 'edit', recordType: 'sale', source: 'web', recordId: fills[0].id,
         refs: async () => ({ sales: fills.map((f) => f.id) }),
       }, async () => {
+        // One update per card, so a long backlog is a handful of statements.
         let count = 0;
-        for (const f of fills) {
+        const byName = new Map();
+        for (const f of fills) byName.set(f.name, [...(byName.get(f.name) || []), f.id]);
+        for (const [name, saleIds] of byName) {
           const done = await tx.sales.updateMany({
-            where: { id: f.id, platform_id: platform.id, inventory: { user_id: userId }, paid_at: { not: null }, payout_account: null },
-            data: { payout_account: f.name },
+            where: { id: { in: saleIds }, platform_id: platform.id, inventory: { user_id: userId }, paid_at: { not: null }, payout_account: null },
+            data: { payout_account: name },
           });
           count += done.count;
         }
         return count;
-      })));
+      }), { timeout: 30000 }));
     }
     const skips = req.body.all ? [] : [...new Set(req.body.skip || [])].filter((id) => blank.has(id));
     for (const id of skips) {

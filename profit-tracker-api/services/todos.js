@@ -1128,19 +1128,33 @@ async function blankPaidSales(prisma, userId, platformId, select = { id: true, s
   return sales.filter((sale) => !skipped.has(sale.id));
 }
 
+// A few queries in all, however many places have a card.
 async function loadPaidTo(prisma, userId) {
   const platforms = await prisma.platform.findMany({
     where: { user_id: userId, payout_payment_method_id: { not: null }, type: { in: ['Marketplace', 'Cashout'] } },
     select: { id: true, name: true, type: true, payout_payment_method_id: true },
   });
+  if (!platforms.length) return [];
+  const cards = await prisma.paymentMethod.findMany({
+    where: { id: { in: platforms.map((p) => p.payout_payment_method_id) }, user_id: userId, type: 'Debit' },
+    select: { id: true, name: true },
+  });
+  const cardOf = new Map(cards.map((c) => [c.id, c]));
+  const withCard = platforms.filter((p) => cardOf.has(p.payout_payment_method_id));
+  if (!withCard.length) return [];
+  const [sales, skips] = await Promise.all([
+    prisma.sales.findMany({
+      where: { platform_id: { in: withCard.map((p) => p.id) }, inventory: { user_id: userId }, paid_at: { not: null }, payout_account: null },
+      select: { id: true, platform_id: true, sale_group_id: true },
+    }),
+    prisma.todoState.findMany({ where: { user_id: userId, key: { startsWith: PAID_TO_SKIP } }, select: { key: true } }),
+  ]);
+  const skipped = new Set(skips.map((k) => k.key.slice(PAID_TO_SKIP.length)));
   const out = [];
-  for (const platform of platforms) {
-    const card = await prisma.paymentMethod.findFirst({ where: { id: platform.payout_payment_method_id, user_id: userId }, select: { id: true, name: true } });
-    if (!card) continue;
-    const sales = await blankPaidSales(prisma, userId, platform.id);
+  for (const platform of withCard) {
     // Items sold together are one sale.
-    const count = new Set(sales.map((sale) => sale.sale_group_id || sale.id)).size;
-    if (count) out.push({ platform, card, count });
+    const keys = new Set(sales.filter((s) => s.platform_id === platform.id && !skipped.has(s.id)).map((s) => s.sale_group_id || s.id));
+    if (keys.size) out.push({ platform, card: cardOf.get(platform.payout_payment_method_id), count: keys.size });
   }
   return out;
 }

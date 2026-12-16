@@ -72,6 +72,20 @@ describe('the Paid to setting', () => {
   });
 });
 
+describe('when the card stops being a debit card', () => {
+  it('the place can still be edited, and the card is no longer used or offered', async () => {
+    setDefault();
+    paidSale();
+    harness.db.paymentMethod.find((m) => m.id === DEBIT).type = 'Credit';
+    const edit = await api('PUT', `/api/platforms/${ids.platform}`, { name: 'QA Marketplace 2', payout_payment_method_id: DEBIT });
+    expect(edit.status).toBe(200);
+    expect(await paidToItem()).toBeUndefined();
+    harness.db.sales[0].workflow_status = 'WAITING_FOR_PAYMENT';
+    await api('POST', '/api/sales/mark-paid-batch', { sale_ids: [ids.sale], payout_date: '2026-10-05', payout_amount: 273 });
+    expect(sale(ids.sale).payout_account).toBe(null);
+  });
+});
+
 describe('a payment fills Paid to', () => {
   it('Mark paid with no Paid to uses the card; one typed in wins', async () => {
     setDefault();
@@ -91,6 +105,13 @@ describe('a payment fills Paid to', () => {
     const result = await api('POST', `/api/sales/${ids.sale}/actions/mark_paid`, { paid_date: '2026-10-05', paid_amount: 273 });
     expect(result.status).toBe(200);
     expect(sale(ids.sale).payout_account).toBe('QA Debit');
+  });
+
+  it('a mark_paid that clears Paid to on purpose keeps it blank', async () => {
+    setDefault();
+    harness.db.sales[0].workflow_status = 'WAITING_FOR_PAYMENT';
+    await api('POST', `/api/sales/${ids.sale}/actions/mark_paid`, { paid_date: '2026-10-05', paid_amount: 273, payout_account: '' });
+    expect(sale(ids.sale).payout_account).toBe(null);
   });
 
   it('without a setting nothing is filled', async () => {

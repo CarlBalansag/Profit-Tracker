@@ -7,6 +7,7 @@
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // platform id -> card name, for the given platforms of this user that have one.
+// A card no longer a debit card isn't used.
 async function paidToNames(client, userId, platformIds) {
   const ids = [...new Set(platformIds.filter(Boolean))];
   if (!ids.length) return new Map();
@@ -16,7 +17,7 @@ async function paidToNames(client, userId, platformIds) {
   });
   const cardIds = [...new Set(platforms.map((p) => p.payout_payment_method_id).filter(Boolean))];
   if (!cardIds.length) return new Map();
-  const cards = await client.paymentMethod.findMany({ where: { id: { in: cardIds }, user_id: userId }, select: { id: true, name: true } });
+  const cards = await client.paymentMethod.findMany({ where: { id: { in: cardIds }, user_id: userId, type: 'Debit' }, select: { id: true, name: true } });
   const nameOf = new Map(cards.map((c) => [c.id, c.name]));
   return new Map(platforms.filter((p) => nameOf.has(p.payout_payment_method_id)).map((p) => [p.id, nameOf.get(p.payout_payment_method_id)]));
 }

@@ -162,6 +162,16 @@ describe('removing a card', () => {
     expect((await db.activityLog.findUnique({ where: { id: entry.id } })).undone_at).not.toBeNull();
   });
 
+  it('undo puts a removed debit card back as a marketplace\'s Paid to', async () => {
+    const debit = await db.paymentMethod.create({ data: { user_id: ME, name: 'Payout Debit', type: 'Debit' } });
+    await db.platform.update({ where: { id: ids.market }, data: { payout_payment_method_id: debit.id } });
+    const removed = await call('DELETE', `/api/payment-methods/${debit.id}`);
+    expect((await db.platform.findUnique({ where: { id: ids.market } })).payout_payment_method_id).toBeNull();
+    const undone = await undo(removed.body.activity_id);
+    expect(undone.status).toBe(200);
+    expect((await db.platform.findUnique({ where: { id: ids.market } })).payout_payment_method_id).toBe(debit.id);
+  });
+
   it('skips a purchase that was given another card or deleted since, and still restores the rest', async () => {
     const removed = await call('DELETE', `/api/payment-methods/${ids.card}`);
     await db.inventory.update({ where: { id: ids.purchases[1] }, data: { payment_method_id: ids.otherCard } });

@@ -106,8 +106,10 @@ router.put('/:id', isAuthenticated, validateBody(updatePlatform), async (req, re
 
     const { name, type, fee_pct, address, notes, tax_exempt_place, default_return_days, payout_payment_method_id } = req.body;
 
-    // Paid to: one of the user's debit cards, or null to clear it.
-    if (payout_payment_method_id) await checkPayoutCard(prisma, req.user.id, payout_payment_method_id, type ?? existing.type);
+    // Paid to: one of the user's debit cards, or null to clear it. Checked only
+    // when it changes, so a card that later became a credit card doesn't block
+    // editing the rest (it just stops being used).
+    if (payout_payment_method_id && payout_payment_method_id !== existing.payout_payment_method_id) await checkPayoutCard(prisma, req.user.id, payout_payment_method_id, type ?? existing.type);
 
     const newTaxExempt = tax_exempt_place !== undefined
       ? (tax_exempt_place === true || tax_exempt_place === 'true')
