@@ -79,6 +79,20 @@ describe('undo marks a reverted delivery', () => {
     expect(isDeliveryReverted('sale', sale())).toBe(true);
   });
 
+  it('a redo (undo of the undo) clears the mark and it stays clear after a later move', async () => {
+    const entry = await move('mark_delivered');
+    const undone = await undo(entry.id);
+    expect(isDeliveryReverted('sale', sale())).toBe(true);
+    const redone = await undo(undone.body.entry.id);
+    expect(redone.status).toBe(200);
+    expect(sale().workflow_status).not.toBe('OUTBOUND');
+    expect(isDeliveryReverted('sale', sale())).toBe(false);
+    expect(sale().delivery_reverted_at).toBeNull();
+    // The user later moves it off delivered with the same tracking number.
+    Object.assign(sale(), { workflow_status: 'OUTBOUND', workflow_status_changed_at: new Date(Date.now() + 60000) });
+    expect(isDeliveryReverted('sale', sale())).toBe(false);
+  });
+
   it('undo of mark_paid does not set the mark', async () => {
     Object.assign(sale(), { workflow_status: 'WAITING_FOR_PAYMENT', status: 'WAITING_FOR_PAYMENT' });
     const entry = await move('mark_paid');
