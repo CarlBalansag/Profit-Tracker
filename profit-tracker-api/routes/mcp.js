@@ -3535,11 +3535,11 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       cashoutCommits.cleanInsuredValue(insuredValue);
       let record;
       if (commitment_id) {
-        record = await prisma.cashoutCommitment.findFirst({ where: { id: commitment_id, user_id: userId }, include: { connection: true } });
+        record = await prisma.cashoutCommitment.findFirst({ where: { id: commitment_id, user_id: userId }, include: { connection: { select: { provider: true, display_name: true } } } });
       } else {
         const sales = await prisma.sales.findMany({ where: { inventory_id: purchase_id, inventory: { user_id: userId } }, select: { id: true } });
         const rows = sales.length
-          ? await prisma.cashoutCommitment.findMany({ where: { user_id: userId, sale_id: { in: sales.map((x) => x.id) } }, include: { connection: true } })
+          ? await prisma.cashoutCommitment.findMany({ where: { user_id: userId, sale_id: { in: sales.map((x) => x.id) } }, include: { connection: { select: { provider: true, display_name: true } } } })
           : [];
         record = rows.find((r) => r.status === 'pending' || r.status === 'committing') || rows[0];
       }

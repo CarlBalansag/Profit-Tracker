@@ -691,7 +691,7 @@ async function activeCommitmentWarning(saleIds) {
   if (!saleIds.length) return null;
   const active = await prisma.cashoutCommitment.findFirst({
     where: { sale_id: { in: saleIds }, status: 'active' },
-    include: { connection: true },
+    select: { connection: { select: { provider: true, display_name: true } } },
   });
   if (!active) return null;
   const name = active.connection?.display_name || active.connection?.provider || 'the cashout';

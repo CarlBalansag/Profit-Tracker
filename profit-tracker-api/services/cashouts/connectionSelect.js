@@ -10,4 +10,9 @@ const CONNECTION_FIELDS = {
 
 const CONNECTION_SELECT = { ...CONNECTION_FIELDS, platform: { select: { id: true, name: true } } };
 
-module.exports = { CONNECTION_FIELDS, CONNECTION_SELECT };
+// The connection on a commitment row: enough to name the cash-out. Never the
+// key or the saved deals, so the rows can go to the browser as they are.
+// Code that calls the cash-out reads the key with getConnection instead.
+const CONNECTION_NAME_SELECT = { id: true, provider: true, display_name: true };
+
+module.exports = { CONNECTION_FIELDS, CONNECTION_SELECT, CONNECTION_NAME_SELECT };
