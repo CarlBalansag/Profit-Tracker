@@ -10,6 +10,8 @@ import { toastWithUndo } from '../../utils/undoToast';
 import { CashoutIntegrations } from './CashoutIntegrations';
 import { MergeCashoutGroups } from './MergeCashoutGroups';
 import { toast } from 'sonner';
+import { useQueryClient } from '@tanstack/react-query';
+import PaidToSelect from './PaidToSelect';
 
 // ─── Quick Add Store Directory ────────────────────────────────────────────────
 const QUICK_ADD_STORES = [
@@ -187,8 +189,10 @@ function EditModal({ platform, onClose, onSave }) {
   const [form, setForm] = useState({
     name: platform.name,
     tax_exempt_place: platform.tax_exempt_place || false,
+    payout_payment_method_id: platform.payout_payment_method_id || null,
   });
   const [saving, setSaving] = useState(false);
+  const queryClient = useQueryClient();
   const modalRef = useModalKeyboard(true, () => { if (!saving) onClose(); });
 
   const taxExemptChanged = form.tax_exempt_place !== (platform.tax_exempt_place || false);
@@ -208,15 +212,19 @@ function EditModal({ platform, onClose, onSave }) {
           address: platform.address,
           notes: platform.notes,
           tax_exempt_place: form.tax_exempt_place,
+          payout_payment_method_id: form.payout_payment_method_id,
         })
       });
-      if (res.ok) {
-        const updated = await res.json();
-        onSave(updated);
-        onClose();
+      const successRes = await requireSuccessfulResponse(res, 'Could not update the cashout group');
+      onSave(await successRes.json());
+      if (form.payout_payment_method_id && form.payout_payment_method_id !== (platform.payout_payment_method_id || null)) {
+        queryClient.invalidateQueries({ queryKey: ['todos'] });
+        toast.success('Paid to saved. Past paid sales with no Paid to are on your To-Do.');
       }
+      onClose();
     } catch (err) {
       console.error(err);
+      toast.error(`Could not update the cashout group: ${err.message}`);
     } finally {
       setSaving(false);
     }
@@ -269,6 +277,8 @@ function EditModal({ platform, onClose, onSave }) {
               </div>
             </button>
           </div>
+          <PaidToSelect value={form.payout_payment_method_id} onChange={(id) => setForm(f => ({ ...f, payout_payment_method_id: id }))} />
+
           {taxExemptChanged && (
             <div className={`px-3 py-2.5 rounded-lg border text-xs ${
               form.tax_exempt_place

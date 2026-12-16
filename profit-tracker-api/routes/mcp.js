@@ -957,7 +957,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       sale_ids: z.array(z.string().uuid()).min(1).describe('Every sale the deposit covers.'),
       payout_date: z.string().describe('YYYY-MM-DD -- the day the money arrived.'),
       payout_amount: z.number().nonnegative().describe('The total of the deposit, not a per-sale amount.'),
-      payout_account: z.string().optional().describe('Where the money landed, e.g. "Chase College", "PayPal", "eBay"'),
+      payout_account: z.string().optional().describe('Where the money landed, e.g. "Chase College", "PayPal", "eBay". Left out, the buyer\'s Paid to card from Data Setup is used when it has one.'),
       payout_reference: z.string().optional().describe('A note that identifies the deposit (e.g. a transfer id). Use the same one for every sale it covers.'),
     },
   }, async ({ sale_ids, payout_date, payout_amount, payout_account, payout_reference }) => {
