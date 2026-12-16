@@ -17,6 +17,7 @@ const { trackChange } = activityLog;
 const { carrierFor, nameMatches, pairCashoutLines, CASHOUTS, lockOrder } = require('./match');
 const { markSalesPaid } = require('../markSalesPaid');
 const { labelFor } = require('./rules');
+const { isDeliveryReverted } = require('../deliveryRevert');
 const { stateOf } = require('./sorting');
 
 // Days a store usually allows for returns, when the user hasn't set one on
@@ -64,6 +65,8 @@ async function deliverToProvider(prisma, userId, sale, tracking, deliveredAt, or
   return prisma.$transaction(async (tx) => {
     let fresh = await tx.sales.findFirst({ where: { id: sale.id, inventory: { user_id: userId } } });
     if (!fresh || !CASHOUT_ON_THE_WAY.includes(fresh.workflow_status)) return false;
+    // The user reverted this delivery: no source puts it back.
+    if (isDeliveryReverted('sale', fresh)) return false;
     const log = (before, result) => activityLog.logStatus(tx, userId, 'sale', before, result, { source: 'email', extra: orderId ? { email_order_id: orderId } : {} });
     if (fresh.workflow_status === 'AWAITING_SHIPMENT') {
       const number = fresh.tracking_number || tracking;
@@ -151,7 +154,7 @@ async function applyOrderUpdates(prisma, userId, settings) {
             for (const sale of toCashout) {
               if (await deliverToProvider(prisma, userId, sale, tracking, order.last_seen, order.id)) summary.toProvider += 1;
             }
-          } else if (await runAction(prisma, userId, r, 'mark_delivered', { delivered_at: order.last_seen }, order.id)) summary.delivered += 1;
+          } else if (!isDeliveryReverted('inventory', r) && await runAction(prisma, userId, r, 'mark_delivered', { delivered_at: order.last_seen }, order.id)) summary.delivered += 1;
         }
       }
       if (settings.returnReminders && order.status === 'delivered') await fillReturnBy(prisma, userId, rows, order);
