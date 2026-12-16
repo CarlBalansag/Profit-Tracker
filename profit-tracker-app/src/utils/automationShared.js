@@ -1,6 +1,6 @@
 // What both Automation layouts share: how each kind of change looks, what
-// Undo says before it happens, and dates in short words.
-import { BadgeDollarSign, Link2, PenLine, Plus, Truck, UserRound } from 'lucide-react';
+// Revert says before it happens, and dates in short words.
+import { BadgeDollarSign, Link2, PenLine, Plus, Truck, TriangleAlert, UserRound } from 'lucide-react';
 
 export const KIND_LOOK = {
   paid: { icon: BadgeDollarSign, color: 'var(--dp-green-text)', bg: 'var(--dp-green-bg)' },
@@ -8,6 +8,7 @@ export const KIND_LOOK = {
   link: { icon: Link2, color: 'var(--dp-neutral-text)', bg: 'var(--dp-neutral-bg)' },
   created: { icon: Plus, color: 'var(--dp-accent-text)', bg: 'var(--dp-accent-bg)' },
   details: { icon: PenLine, color: 'var(--dp-neutral-text)', bg: 'var(--dp-neutral-bg)' },
+  problem: { icon: TriangleAlert, color: 'var(--dp-warning-text)', bg: 'var(--dp-warning-bg)' },
   sorted: { icon: UserRound, color: 'var(--dp-neutral-text)', bg: 'var(--dp-neutral-bg)' },
 };
 export const lookOf = (kind) => KIND_LOOK[kind] || KIND_LOOK.details;
@@ -18,15 +19,15 @@ const UNDO_TEXT = {
   created: "Delete this record made from the email? It won't be added again on its own.",
   sorted: 'Bring this order back as business? It goes back to your orders, and your To-Do can add it.',
 };
-export const undoText = (kind) => UNDO_TEXT[kind] || 'Put back what this change replaced?';
-export const undoLabel = (kind) => (kind === 'sorted' ? "It's business" : 'Undo');
+export const undoText = (kind) => UNDO_TEXT[kind] || 'Put this back the way it was?';
+export const undoLabel = (kind) => (kind === 'sorted' ? "It's business" : 'Revert');
 
 export const isOpen = (entry) => !entry.review_state && !entry.undone_at;
 // Open changes, and ones already marked as looking right (Done), can still be
 // undone within Undo's window. Ones already undone can't.
 // The sync's own repair (taking back an On Hand) isn't offered: undoing it would
 // put the cash-out item On Hand again. Undo the cash-out delivery instead.
-export const canUndo = (entry) => !takenBack(entry) && entry.review_via !== 'repair' && (entry.kind === 'event' || entry.undo_state === 'available');
+export const canUndo = (entry) => !takenBack(entry) && entry.review_via !== 'repair' && entry.detail?.action !== 'carrier_problem' && (entry.kind === 'event' || entry.undo_state === 'available');
 export const takenBack = (entry) => entry.review_state === 'rejected' || Boolean(entry.undone_at);
 
 // How a change in Done was marked as looking right.
@@ -45,8 +46,8 @@ export function dayLabel(iso) {
 }
 export const timeOf = (iso) => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
-// Where a change came from, in a few words: "Points4Days receipt 218246".
-export function sourceText(entry) {
+// Where an email change came from, in a few words: "Points4Days receipt 218246".
+function emailText(entry) {
   const s = entry.email_source;
   if (!s) return 'From your email';
   const noun = { payout: 'receipt', check: 'check' }[s.email?.kind] || 'order';
@@ -54,3 +55,30 @@ export function sourceText(entry) {
   return [s.store, ref].filter(Boolean).join(' ') || 'From your email';
 }
 
+const cap = (text) => (text ? text[0].toUpperCase() + text.slice(1) : text);
+const shortWhen = (iso) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+// Why an automatic change happened, in a few words. providerNames maps a
+// cash-out id ('p4d') to the site's name.
+export function reasonText(entry, providerNames = {}) {
+  const d = entry.detail || {};
+  const r = d.reason || {};
+  switch (entry.source) {
+    case 'carrier': {
+      const carrier = r.carrier || 'The carrier';
+      if (d.action === 'carrier_problem') return `${carrier} reports a problem`;
+      return `${carrier} says delivered ${shortWhen(r.delivered_at || entry.created_at)}`;
+    }
+    case 'cashout': {
+      const site = providerNames[d.provider] || d.provider || 'The cash-out site';
+      // The sync only moves a sale when all five checks pass.
+      return `${site} received items: all 5 checks passed`;
+    }
+    case 'recurring':
+      return `${cap(r.frequency) || 'A'} recurring expense: ${r.name || entry.detail?.product_name || ''}`.trim();
+    case 'catalog':
+      return `The card list changed ${r.card_name || 'a card'}`;
+    default:
+      return emailText(entry);
+  }
+}

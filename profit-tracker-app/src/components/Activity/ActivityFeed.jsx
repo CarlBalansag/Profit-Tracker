@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bot, Mail, PackageCheck, Undo2, History, Info, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Bot, Mail, PackageCheck, Truck, Repeat, CreditCard, Undo2, History, Info, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useActivity } from '../../hooks/useApi';
 import { describeActivity } from '../../utils/activityText';
 import { statusVisual } from '../../data/statusWorkflow';
@@ -89,6 +89,15 @@ function ActivityRow({ entry, busy, onUndo }) {
           )}
           {entry.source === 'cashout' && (
             <span className="inline-flex items-center gap-1"><span aria-hidden="true">·</span><PackageCheck className="w-3 h-3" /> Cash-out check</span>
+          )}
+          {entry.source === 'carrier' && (
+            <span className="inline-flex items-center gap-1"><span aria-hidden="true">·</span><Truck className="w-3 h-3" /> Carrier</span>
+          )}
+          {entry.source === 'recurring' && (
+            <span className="inline-flex items-center gap-1"><span aria-hidden="true">·</span><Repeat className="w-3 h-3" /> Recurring</span>
+          )}
+          {entry.source === 'catalog' && (
+            <span className="inline-flex items-center gap-1"><span aria-hidden="true">·</span><CreditCard className="w-3 h-3" /> Card list</span>
           )}
           {entry.source === 'email' && (
             <span className="inline-flex items-center gap-1"><span aria-hidden="true">·</span><Mail className="w-3 h-3" /> From email</span>

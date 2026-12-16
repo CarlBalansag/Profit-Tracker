@@ -165,3 +165,28 @@ describe('list_inventory return windows', () => {
     expect(soon.map((i) => i.id)).toEqual(['soon', ids.inventory]);
   });
 });
+
+describe('undo_activity on an automatic entry runs the Revert rules', () => {
+  it('an email link entry is unlinked like Revert, and the entry leaves To check', async () => {
+    const { randomUUID } = require('node:crypto');
+    const orderId = randomUUID();
+    harness.db.emailOrder.push({ id: orderId, user_id: ids.user, match_state: 'linked', applied_status: null });
+    harness.db.emailMatch.push({ id: randomUUID(), user_id: ids.user, order_id: orderId, state: 'linked', record_type: 'purchase', record_ids: [ids.inventory], decided_at: new Date() });
+    const link = { id: randomUUID(), user_id: ids.user, kind: 'event', record_type: 'email_link', record_id: orderId, detail: {}, source: 'email', reverts_id: null, undone_at: null, undone_by: null, created_at: new Date(), review_state: null };
+    harness.db.activityLog.push(link);
+
+    const res = await callTool('undo_activity', { activity_id: link.id, confirm: true });
+    expect(res.isError).toBe(false);
+    expect(harness.db.emailOrder.find((o) => o.id === orderId).match_state).toBe('unmatched');
+    expect(harness.db.emailMatch[0].state).toBe('rejected');
+    expect(link.review_state).toBe('rejected');
+  });
+
+  it('list_activity accepts the automatic sources and auto', async () => {
+    const { randomUUID } = require('node:crypto');
+    harness.db.activityLog.push({ id: randomUUID(), user_id: ids.user, kind: 'change', record_type: 'expense', record_id: randomUUID(), detail: { action: 'create' }, source: 'recurring', reverts_id: null, undone_at: null, undone_by: null, created_at: new Date(), review_state: null });
+    const auto = await callTool('list_activity', { source: 'auto' });
+    expect(auto.data.entries.map((e) => e.source)).toEqual(['recurring']);
+    expect((await callTool('list_activity', { source: 'carrier' })).data.entries).toEqual([]);
+  });
+});

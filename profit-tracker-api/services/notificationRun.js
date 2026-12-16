@@ -239,7 +239,15 @@ async function runNotifications({ now = new Date() } = {}) {
   } catch (err) {
     console.error('[error-reports] resend failed:', err.message);
   }
-  if (!pushConfig().enabled) return { status: 'disabled', users: 0, sent: 0, errorAlerts };
+  // The noon carrier check: starts in the background (one run at a time) and
+  // is not waited for, so this run stays fast. Same for every user, push or not.
+  let tracking = null;
+  try {
+    tracking = require('./trackingDaily').startDailyTracking({ now });
+  } catch (err) {
+    console.error('[tracking-daily] start failed:', err.message);
+  }
+  if (!pushConfig().enabled) return { status: 'disabled', users: 0, sent: 0, errorAlerts, tracking };
   const devices = await prisma.pushSubscription.findMany({ select: { user_id: true } });
   const userIds = [...new Set(devices.map((device) => device.user_id))];
   let sent = 0;
@@ -260,7 +268,7 @@ async function runNotifications({ now = new Date() } = {}) {
   } catch (err) {
     console.error('[deal-alerts] dispatch failed:', err.message);
   }
-  return { status: 'ok', users: userIds.length, sent, errors: errors.length, dealAlerts, errorAlerts };
+  return { status: 'ok', users: userIds.length, sent, errors: errors.length, dealAlerts, errorAlerts, tracking };
 }
 
 // The run endpoint is called by an outside cron with

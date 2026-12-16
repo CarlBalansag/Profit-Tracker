@@ -1073,7 +1073,7 @@ export const useEmailMatchPreview = (matchId) => useQuery({
 
 // Email automation review: how many automatic changes wait for a confirm
 // (Automation page tabs and the optional To-Do card; never the nav badge).
-export const useAutomationReview = () => useQuery({ queryKey: ['email', 'automation-review'], queryFn: () => fetcher('/api/email/automation/review') });
+export const useAutomationReview = () => useQuery({ queryKey: ['automation', 'review'], queryFn: () => fetcher('/api/automation/review') });
 export const useAutomationReviewMutations = () => {
   const qc = useQueryClient();
   const post = (path, body) => apiFetch(path, {
@@ -1081,13 +1081,11 @@ export const useAutomationReviewMutations = () => {
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   }).then((r) => emailJson(r, 'Could not save.'));
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['activity'] }); qc.invalidateQueries({ queryKey: ['automation', 'review'] }); qc.invalidateQueries({ queryKey: ['todos'] }); };
   return {
-    confirm: useMutation({
-      mutationFn: (ids) => post('/api/email/automation/confirm', { ids }),
-      onSuccess: () => { qc.invalidateQueries({ queryKey: ['activity'] }); qc.invalidateQueries({ queryKey: ['email', 'automation-review'] }); },
-    }),
-    // "No" takes the change back, so the records it touched refresh too.
-    reject: useMutation({ mutationFn: (id) => post(`/api/email/automation/${id}/reject`), onSuccess: () => qc.invalidateQueries() }),
+    confirm: useMutation({ mutationFn: (ids) => post('/api/automation/confirm', { ids }), onSuccess: refresh }),
+    // Revert puts the records back, so everything they show refreshes too.
+    revert: useMutation({ mutationFn: (id) => post(`/api/automation/${id}/revert`), onSuccess: () => qc.invalidateQueries() }),
     // Names a purchase made from an email (a past purchase's name, or typed).
     name: useMutation({ mutationFn: ({ id, name }) => post(`/api/email/automation/${id}/name`, { name }), onSuccess: () => qc.invalidateQueries() }),
   };

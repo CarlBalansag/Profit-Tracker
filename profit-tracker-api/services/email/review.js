@@ -1,5 +1,6 @@
-// The Automation page's review of what the email sync did on its own.
-//   confirm  the user agrees; the change stays and moves to Completed.
+// The email part of the Automation page's review (services/automation.js
+// handles every source: To check count, Done, and Revert, which calls this for
+// email entries).
 //   reject   "No": the change is taken back (Undo), and the order is unlinked
 //            or set aside so the next sync doesn't do it again.
 // Emails themselves are never touched.
@@ -7,21 +8,6 @@ const prisma = require('../../prisma');
 const { undoActivity, UNDO_WINDOW_DAYS } = require('../activityLog');
 
 const requestError = (status, message) => Object.assign(new Error(message), { status });
-
-const OPEN = { source: 'email', review_state: null, undone_at: null };
-
-async function toConfirmCount(userId) {
-  return prisma.activityLog.count({ where: { user_id: userId, ...OPEN } });
-}
-
-// One id is its own check mark; several at once come from "All look right".
-async function confirmEntries(userId, ids) {
-  const { count } = await prisma.activityLog.updateMany({
-    where: { user_id: userId, id: { in: ids }, ...OPEN },
-    data: { review_state: 'confirmed', reviewed_at: new Date(), review_via: ids.length > 1 ? 'all' : 'one' },
-  });
-  return count;
-}
 
 // The email order an automatic change came from: tagged on the entry, the
 // order itself (links, set-asides), or the order linked to the record it changed.
@@ -48,9 +34,9 @@ async function unlink(userId, orderId, { declined }) {
 }
 
 const TABLE = { inventory: 'inventory', sales: 'sales' };
-async function undoIfOpen(userId, entry) {
+async function undoIfOpen(userId, entry, by = 'web') {
   if (entry.kind === 'event' || entry.undone_at) return;
-  await undoActivity(userId, entry.id);
+  await undoActivity(userId, entry.id, { source: by });
   // Undo leaves the carrier alone (tracking refreshes rewrite it), so the
   // carrier that came with a tracking number the email added goes with it.
   const rows = (entry.detail?.rows || []).filter((r) => TABLE[r.model] && r.fields?.tracking_number && !r.fields.tracking_number.before);
@@ -65,7 +51,7 @@ async function undoIfOpen(userId, entry) {
 
 // The link and everything the email did through it (the fill is logged just
 // before the link), newest first; other open link entries of the order go too.
-async function takeBackLink(userId, orderId, entryId) {
+async function takeBackLink(userId, orderId, entryId, by = 'web') {
   const related = await prisma.activityLog.findMany({ where: { user_id: userId, source: 'email', undone_at: null }, orderBy: { created_at: 'desc' }, take: 500 });
   for (const other of related) {
     if (other.id === entryId || isCreate(other)) continue;
@@ -76,13 +62,14 @@ async function takeBackLink(userId, orderId, entryId) {
       continue;
     }
     if ((other.detail || {}).email_order_id !== orderId) continue;
-    await undoIfOpen(userId, other);
+    await undoIfOpen(userId, other, by);
     await prisma.activityLog.update({ where: { id: other.id }, data: { review_state: 'rejected', reviewed_at: new Date() } });
   }
   await unlink(userId, orderId, { declined: false });
 }
 
-async function rejectEntry(userId, entryId) {
+// `by` is who is taking it back ('web', or 'assistant' from the MCP undo).
+async function rejectEntry(userId, entryId, { by = 'web' } = {}) {
   const entry = await prisma.activityLog.findFirst({ where: { id: entryId, user_id: userId, source: 'email' } });
   if (!entry) throw requestError(404, 'This change was not found.');
   if (entry.review_state === 'rejected') throw requestError(409, 'You already said no to this one.');
@@ -96,16 +83,16 @@ async function rejectEntry(userId, entryId) {
     // "Moved from Personal" because the user logged it -> it's personal after
     // all: the link that came with it is taken back and the order set aside again.
     if (orderId) {
-      await takeBackLink(userId, orderId, entry.id);
+      await takeBackLink(userId, orderId, entry.id, by);
       await prisma.emailOrder.updateMany({ where: { id: orderId, user_id: userId }, data: { match_state: 'dismissed' } });
     }
   } else if (entry.record_type === 'email_sort') {
     // Set aside as personal -> it's business after all.
     await prisma.emailOrder.updateMany({ where: { id: entry.record_id, user_id: userId, match_state: 'dismissed' }, data: { match_state: 'unmatched', leaning: 'kept', leaning_reason: "You said it's business" } });
   } else if (entry.record_type === 'email_link') {
-    if (orderId) await takeBackLink(userId, orderId, entry.id);
+    if (orderId) await takeBackLink(userId, orderId, entry.id, by);
   } else {
-    await undoIfOpen(userId, entry);
+    await undoIfOpen(userId, entry, by);
     // A record made from the email: never made again on its own.
     if (isCreate(entry) && orderId) await unlink(userId, orderId, { declined: true });
   }
@@ -113,7 +100,7 @@ async function rejectEntry(userId, entryId) {
   return { rejected: true };
 }
 
-module.exports = { toConfirmCount, confirmEntries, rejectEntry, orderIdFor };
+module.exports = { rejectEntry, orderIdFor };
 
 // ─── Where a change came from: the email itself, and the store's order page ──
 // Gmail opens one message from its Message-ID (search rfc822msgid:), in the

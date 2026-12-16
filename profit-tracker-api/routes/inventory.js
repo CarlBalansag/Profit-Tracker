@@ -9,6 +9,7 @@ const { requireOwned, requireStoreAccount, resolveStoreAccountUpdate, checkInOrd
 const { saleTaxFields } = require('../services/saleTax');
 const { withReceiptLink } = require('../services/privateReceipts');
 const { checkTrackingRateLimit, refreshSharedTracking } = require('../services/tracking');
+const { clearDeliveryRevert } = require('../services/deliveryRevert');
 const statusTransitions = require('../services/statusTransitions');
 const { changeStatusByTracking } = require('../services/trackingStatusChange');
 const { cancelPurchase } = require('../services/cancelPurchase');
@@ -757,6 +758,9 @@ router.post('/:id/track', isAuthenticated, async (req, res, next) => {
       return res.status(429).json({ error: 'Too many tracking checks. Please try again later.', retryAfterSeconds: rate.retryAfterSeconds });
     }
 
+    // Pressing Check Status is the user asking for the delivery to count again:
+    // drop any "you reverted this" mark on the package first.
+    await clearDeliveryRevert(prisma, req.user.id, existing.tracking_number);
     // One carrier request for the package, applied to every purchase and sale
     // of this user sharing the number -- not one request per row.
     const shared = await refreshSharedTracking({

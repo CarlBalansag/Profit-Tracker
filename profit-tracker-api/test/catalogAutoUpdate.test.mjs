@@ -206,6 +206,46 @@ describe('auto-update when the catalog changes', () => {
   });
 });
 
+describe('catalog updates are logged as automatic', () => {
+  const undo = (id) => send('POST', `/api/activity/${id}/undo`);
+  const auto = () => harness.db.activityLog.filter((a) => a.source === 'catalog');
+
+  it('a catalog update to a saved card is logged as source catalog', async () => {
+    const card = await addGold();
+    setCatalog([goldCard({ base_rate: 2 }), cashCard()]);
+    await send('GET', '/api/payment-methods');
+    const entries = auto();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: 'change', record_type: 'card', record_id: card.id, source: 'catalog' });
+    expect(entries[0].detail.action).toBe('edit');
+    expect(entries[0].detail.reason).toEqual({ kind: 'catalog', card_name: 'Gold', catalog_card_id: 'us-test-gold' });
+  });
+
+  it('reverting restores the old rewards and the next card load keeps them', async () => {
+    const card = await addGold();
+    setCatalog([goldCard({ base_rate: 2 }), cashCard()]);
+    await send('GET', '/api/payment-methods');
+    expect(stored(card.id).points_base_rate).toBe(2);
+    const res = await undo(auto()[0].id);
+    expect(res.status).toBe(200);
+    expect(stored(card.id).points_base_rate).toBe(1);
+    await send('GET', '/api/payment-methods');
+    expect(stored(card.id).points_base_rate).toBe(1);
+    expect(auto()).toHaveLength(1);
+  });
+
+  it('first-time catalog tracking makes no entry', async () => {
+    const card = (await send('POST', '/api/payment-methods', {
+      name: 'Old Gold', type: 'Credit', catalog_card_id: 'us-test-gold', default_cashback_rate: 1, points_base_rate: 1, reward_type: 'points', category_rates: [],
+    })).body;
+    expect(stored(card.id).catalog_applied).toBeFalsy();
+    const logged = harness.db.activityLog.length;
+    await send('GET', '/api/payment-methods');
+    expect(auto()).toHaveLength(0);
+    expect(harness.db.activityLog).toHaveLength(logged);
+  });
+});
+
 describe('storesForCategory', () => {
   const { storesForCategory } = require('../services/catalogCardFields.js');
   it("doesn't treat an issuer's exclusions as stores", () => {

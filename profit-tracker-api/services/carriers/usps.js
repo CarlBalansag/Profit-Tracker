@@ -56,7 +56,7 @@ async function trackByNumber(trackingNumber) {
   if (res.status === 401 || res.status === 403) {
     throw Object.assign(new Error('USPS tracking access restricted for this number'), { restricted: true, status: res.status });
   }
-  if (!res.ok) throw Object.assign(new Error('USPS tracking request failed'), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error('USPS tracking request failed'), { status: res.status, retryAfter: Number(res.headers.get('retry-after')) || null });
 
   const data = await res.json();
   const trackingEvents = data.trackingEvents || [];

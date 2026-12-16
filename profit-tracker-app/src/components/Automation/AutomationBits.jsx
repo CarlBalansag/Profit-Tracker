@@ -15,7 +15,7 @@ export function KindIcon({ kind, faded = false, size = 'h-9 w-9' }) {
   );
 }
 
-// How a change was confirmed (You checked it, All look right...) or Undone.
+// How a change was confirmed (You checked it, All look right...) or Reverted.
 export function Outcome({ entry }) {
   if (entry.review_state === 'confirmed') {
     return (
@@ -24,7 +24,7 @@ export function Outcome({ entry }) {
       </span>
     );
   }
-  if (takenBack(entry)) return <span className="shrink-0 rounded-full bg-white/5 px-2 py-0.5 text-[11px] font-semibold text-gray-400">{entry.review_via === 'repair' ? 'Undone by a later sync' : 'Undone'}</span>;
+  if (takenBack(entry)) return <span className="shrink-0 rounded-full bg-white/5 px-2 py-0.5 text-[11px] font-semibold text-gray-400">{entry.review_via === 'repair' ? 'Reverted by a later sync' : 'Reverted'}</span>;
   return null;
 }
 

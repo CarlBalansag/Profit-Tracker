@@ -360,6 +360,8 @@ model Inventory {
   // When receiving_status last changed. NULL for a row that has not had a
   // status change since the column was added -- there is no backfill.
   receiving_status_changed_at   DateTime?
+  delivery_reverted_at          DateTime?
+  delivery_reverted_tracking    String?
   is_listed                     Boolean        @default(false)
   received_at                   DateTime?
   cancelled_at                  DateTime?
@@ -456,6 +458,8 @@ model Sales {
   // When workflow_status last changed. NULL for a row that has not had a status
   // change since the column was added -- there is no backfill.
   workflow_status_changed_at      DateTime?
+  delivery_reverted_at            DateTime?
+  delivery_reverted_tracking      String?
   delivered_at                    DateTime?
   paid_at                         DateTime?
   paid_amount                     Decimal?           @db.Decimal(19, 2)

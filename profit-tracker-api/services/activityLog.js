@@ -18,6 +18,7 @@
 // the log but can no longer be undone.
 const prisma = require('../prisma');
 const { Prisma } = require('@prisma/client');
+const { markDeliveryReverted } = require('./deliveryRevert');
 
 const UNDO_WINDOW_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -194,6 +195,7 @@ const MODELS = Object.keys(PARENT_FIRST);
 const VOLATILE = new Set([
   'tracking_info', 'carrier', 'market_value', 'market_source', 'market_checked_at', 'tax_version', 'receipt_url', 'updated_at',
   'catalog_synced_at', 'catalog_applied', 'last_generated', 'last_synced_at',
+  'delivery_reverted_at', 'delivery_reverted_tracking',
 ]);
 // The same, for one model only. A cashout connection's status and last error
 // come from syncs, and its key (which never goes into the log) is changed by
@@ -386,9 +388,10 @@ const SETUP_EVENT_TYPES = ['api_key', 'setting', 'data_reset'];
 //   id        the record (edit/delete); a create takes it from `work`'s result
 //   extraRefs (tx, result) => refs of other rows the work changes, e.g. the
 //             expenses a recurring expense generates
+//   extra     added to the entry's detail (e.g. { reason }), see trackChange
 // A delete also snapshots everything that points at the record, so undo can
 // put those links back.
-function trackSetupChange(tx, userId, { action, recordType, id, source, extraRefs }, work) {
+function trackSetupChange(tx, userId, { action, recordType, id, source, extraRefs, extra }, work) {
   const model = RECORD_MODEL[recordType];
   if (!model) throw new Error(`Unknown setup record type: ${recordType}`);
   const idOf = (result) => id ?? result?.id;
@@ -396,6 +399,7 @@ function trackSetupChange(tx, userId, { action, recordType, id, source, extraRef
     action,
     recordType,
     source,
+    extra,
     recordId: (result) => idOf(result),
     refs: async (t, result) => {
       const own = idOf(result);
@@ -673,8 +677,10 @@ const toJson = (entry, now) => entry && ({
 const SETUP_TYPES = [...Object.keys(SETUP_MODEL), ...SETUP_EVENT_TYPES];
 // source: only entries made by one actor ('email' = the email sync's automatic
 // changes, shown on the Automation page; 'cashout' = sales moved by a
-// cash-out's received items; 'assistant'; 'web').
-const SOURCES = ['web', 'assistant', 'email', 'cashout'];
+// cash-out's received items; 'carrier', 'recurring', 'catalog'; 'assistant';
+// 'web'), or 'auto' for every automatic one (AUTO_SOURCES).
+const AUTO_SOURCES = ['email', 'cashout', 'carrier', 'recurring', 'catalog'];
+const SOURCES = ['web', 'assistant', ...AUTO_SOURCES];
 // review (Automation page): 'open' = not confirmed, rejected or undone yet;
 // 'done' = any of those.
 const REVIEW_FILTER = {
@@ -686,12 +692,12 @@ async function listActivity(userId, { before, limit, group, source, review } = {
   const beforeDate = before ? new Date(before) : null;
   if (beforeDate && Number.isNaN(beforeDate.getTime())) throw requestError(400, 'Invalid "before" date');
   if (group !== undefined && group !== 'setup' && group !== 'records') throw requestError(400, 'Invalid "group"');
-  if (source !== undefined && !SOURCES.includes(source)) throw requestError(400, 'Invalid "source"');
+  if (source !== undefined && source !== 'auto' && !SOURCES.includes(source)) throw requestError(400, 'Invalid "source"');
   if (review !== undefined && !REVIEW_FILTER[review]) throw requestError(400, 'Invalid "review"');
   const typeFilter = group === 'setup' ? { record_type: { in: SETUP_TYPES } }
     : group === 'records' ? { record_type: { notIn: SETUP_TYPES } } : {};
   const rows = await prisma.activityLog.findMany({
-    where: { user_id: userId, ...typeFilter, ...(source ? { source } : {}), ...(review ? REVIEW_FILTER[review] : {}), ...(beforeDate ? { created_at: { lt: beforeDate } } : {}) },
+    where: { user_id: userId, ...typeFilter, ...(source ? { source: source === 'auto' ? { in: AUTO_SOURCES } : source } : {}), ...(review ? REVIEW_FILTER[review] : {}), ...(beforeDate ? { created_at: { lt: beforeDate } } : {}) },
     orderBy: { created_at: 'desc' },
     take: take + 1,
   });
@@ -767,6 +773,9 @@ async function undoStatus(tx, userId, entry, source) {
   const updated = kind === 'sale'
     ? await tx.sales.findUnique({ where: { id: current.id } })
     : await tx.inventory.findUnique({ where: { id: current.id } });
+
+  // Undoing an automatic delivered move: remember it, so nothing redoes it.
+  await markDeliveryReverted(tx, userId, entry);
 
   return write(tx, userId, {
     kind: 'status',
@@ -853,6 +862,9 @@ module.exports = {
   TABLE,
   listActivity,
   undoActivity,
+  toJson,
+  AUTO_SOURCES,
+  SOURCES,
   // exported for tests
   sameValue,
   undoState,

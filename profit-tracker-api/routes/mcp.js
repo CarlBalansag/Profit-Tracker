@@ -13,6 +13,7 @@ const prisma = require('../prisma');
 const { decimal } = require('../services/money');
 const { listRefunds, recordRefund, removeRefund, fullRefund } = require('../services/refunds');
 const activityLog = require('../services/activityLog');
+const { undoOrRevert } = require('../services/automation');
 const { saleEconomics, allocatedCost, batchCost, isRealizedSale, keptQuantity, heldSaleQuantity, countsAsPurchase, COUNTING_PURCHASE_WHERE, cashbackAfterEdit } = require('../services/decimalFinance');
 const { payoutStatus } = require('../services/payoutStatus');
 const { markSalesPaid } = require('../services/markSalesPaid');
@@ -2446,14 +2447,15 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('list_activity', {
-    description: 'The Activity log, newest first: purchases, sales and expenses added, edited or deleted, refunds added or removed, and status moves -- made on the website or by you (source "assistant"). Each entry says whether it can still be undone (the last 30 days, if nothing changed since).',
+    description: 'The Activity log, newest first: purchases, sales and expenses added, edited or deleted, refunds added or removed, and status moves -- made on the website or by you (source "assistant"), or automatically by the app (source "email", "cashout", "carrier", "recurring" or "catalog"). Each entry says whether it can still be undone (the last 30 days, if nothing changed since).',
     inputSchema: {
       limit: z.number().int().min(1).max(100).optional().describe('Default 20.'),
       before: z.string().optional().describe('Paging: the next_before value from the previous call.'),
+      source: z.enum([...activityLog.SOURCES, 'auto']).optional().describe('Only entries from one source; "auto" = every automatic one (email, cashout, carrier, recurring, catalog). Default: all.'),
     },
-  }, async ({ limit, before }) => {
+  }, async ({ limit, before, source }) => {
     try {
-      const { entries, next_before } = await activityLog.listActivity(userId, { limit: limit ?? 20, before });
+      const { entries, next_before } = await activityLog.listActivity(userId, { limit: limit ?? 20, before, source });
       return jsonResult({ entries: entries.map(activityJson), next_before: next_before ? new Date(next_before).toISOString() : null });
     } catch (err) {
       return errorResult(err.message || 'Failed to list activity');
@@ -2461,16 +2463,16 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('undo_activity', {
-    description: 'Undo one Activity log entry (from list_activity, or the activity_id a write tool returned): puts back exactly what that change did. Refused, with the reason, if it is older than 30 days, was already undone, or the record changed since -- nothing is guessed. The undo is itself logged, so it can be undone too.',
+    description: 'Undo one Activity log entry (from list_activity, or the activity_id a write tool returned): puts back exactly what that change did. Refused, with the reason, if it is older than 30 days, was already undone, or the record changed since -- nothing is guessed. The undo is itself logged, so it can be undone too. For an automatic entry (see list_activity source) it is a Revert: an email-made link or purchase is also unlinked so the next sync does not redo it, and a reverted delivery is not marked delivered again by the carrier check.',
     inputSchema: z.object({
       activity_id: z.string().uuid(),
       confirm: z.literal(true).describe('Must be true to confirm the undo.'),
     }).strict(),
   }, async ({ activity_id, confirm }) => {
     try {
-      const { undone, entry } = await activityLog.undoActivity(userId, activity_id, { source: 'assistant' });
+      const { undone, entry } = await undoOrRevert(userId, activity_id, { source: 'assistant' });
       await logWrite(userId, apiKeyId, 'undo_activity', { activity_id, confirm });
-      return jsonResult({ undone: activityJson(undone), undo_entry: activityJson(entry) });
+      return jsonResult({ undone: activityJson(undone), undo_entry: entry ? activityJson(entry) : null });
     } catch (err) {
       return errorResult(err.message || 'Failed to undo');
     }

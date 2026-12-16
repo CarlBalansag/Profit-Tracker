@@ -56,6 +56,7 @@ describe('email orders and matching on Postgres', () => {
     app.use(express.json());
     app.use((req, _res, next) => { req.user = actingUser; next(); });
     app.use('/api/email', require('../routes/email.js'));
+    app.use('/api/automation', require('../routes/automation.js'));
     app.use('/api/expenses', require('../routes/expenses.js'));
     app.use((err, _req, res, _next) => res.status(500).json({ error: err.message }));
     server = app.listen(0, '127.0.0.1');
@@ -548,18 +549,18 @@ describe('email orders and matching on Postgres', () => {
       await sync.organize(prisma, user.id);
       const ids = await openIds();
       expect(ids.length).toBe(2); // the fill and the link
-      expect((await send('GET', '/api/email/automation/review')).body).toEqual({ to_confirm: 2 });
+      expect((await send('GET', '/api/automation/review')).body.to_confirm).toBe(2);
 
       actingUser = other;
-      expect((await send('POST', '/api/email/automation/confirm', { ids })).body).toEqual({ confirmed: 0 });
+      expect((await send('POST', '/api/automation/confirm', { ids })).body).toEqual({ confirmed: 0 });
       actingUser = user;
-      expect((await send('POST', '/api/email/automation/confirm', { ids: [] })).status).toBe(400);
-      expect((await send('POST', '/api/email/automation/confirm', { ids })).body).toEqual({ confirmed: 2 });
-      expect((await send('GET', '/api/email/automation/review')).body).toEqual({ to_confirm: 0 });
+      expect((await send('POST', '/api/automation/confirm', { ids: [] })).status).toBe(400);
+      expect((await send('POST', '/api/automation/confirm', { ids })).body).toEqual({ confirmed: 2 });
+      expect((await send('GET', '/api/automation/review')).body.to_confirm).toBe(0);
       const done = (await activity.listActivity(user.id, { source: 'email', review: 'done' })).entries;
       expect(done.map((e) => e.review_state)).toEqual(['confirmed', 'confirmed']);
       // Confirming twice changes nothing.
-      expect((await send('POST', '/api/email/automation/confirm', { ids })).body).toEqual({ confirmed: 0 });
+      expect((await send('POST', '/api/automation/confirm', { ids })).body).toEqual({ confirmed: 0 });
     });
 
     it('"No" on an automatic link puts the blanks back, unlinks it and never links it again', async () => {
@@ -571,14 +572,14 @@ describe('email orders and matching on Postgres', () => {
       const link = await prisma.activityLog.findFirst({ where: { record_type: 'email_link' } });
 
       actingUser = other;
-      expect((await send('POST', `/api/email/automation/${link.id}/reject`)).status).toBe(404);
+      expect((await send('POST', `/api/automation/${link.id}/revert`)).status).toBe(404);
       actingUser = user;
-      expect((await send('POST', `/api/email/automation/${link.id}/reject`)).body).toEqual({ rejected: true });
+      expect((await send('POST', `/api/automation/${link.id}/revert`)).body).toMatchObject({ undone: { review_state: 'rejected' } });
       const after = await prisma.inventory.findUnique({ where: { id: row.id } });
       expect([after.order_number, after.tracking_number, after.carrier]).toEqual(['2000123-45678901', null, null]);
       expect((await prisma.emailOrder.findFirst()).match_state).toBe('unmatched');
       expect(await openIds()).toEqual([]);
-      expect((await send('POST', `/api/email/automation/${link.id}/reject`)).status).toBe(409);
+      expect((await send('POST', `/api/automation/${link.id}/revert`)).status).toBe(409);
 
       await sync.organize(prisma, user.id);
       expect((await prisma.emailOrder.findFirst()).match_state).not.toBe('linked');
@@ -593,7 +594,7 @@ describe('email orders and matching on Postgres', () => {
       expect(await createPurchasesFromOrder(prisma, user.id, await prisma.emailOrder.findFirst(), { auto: true })).toBeTruthy();
       const made = await prisma.activityLog.findFirst({ where: { source: 'email', record_type: 'purchase' } });
       expect(made.detail.email_order_id).toBe((await prisma.emailOrder.findFirst()).id);
-      expect((await send('POST', `/api/email/automation/${made.id}/reject`)).body).toEqual({ rejected: true });
+      expect((await send('POST', `/api/automation/${made.id}/revert`)).body).toMatchObject({ undone: { review_state: 'rejected' } });
       expect(await prisma.inventory.count()).toBe(0);
       expect(await prisma.emailOrder.findFirst()).toMatchObject({ match_state: 'unmatched', leaning: 'declined' });
 

@@ -280,7 +280,7 @@ const Sidebar = ({ isOpen, setIsOpen, isCollapsed: collapsedPref, setIsCollapsed
             {!inBar && <NavItem icon={ArrowLeftRight} label="Transactions" to="/transactions" isCollapsed={isCollapsed} tutorialId="sidebar-transactions" />}
             <NavItem icon={Truck} label="Shipping" to="/shipping" isCollapsed={isCollapsed} figure={fig('/shipping')} />
             <NavItem icon={ClipboardList} label="Statuses" to="/statuses" isCollapsed={isCollapsed} />
-            <NavItem icon={Zap} label="Email Automation" to="/automation" isCollapsed={isCollapsed} figure={fig('/automation')} />
+            <NavItem icon={Zap} label="Automation" to="/automation" isCollapsed={isCollapsed} figure={fig('/automation')} />
           </SidebarSection>
 
           <SidebarSection title="Money" isCollapsed={isCollapsed} tutorialId="sidebar-section-insights">

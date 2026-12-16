@@ -1,3 +1,4 @@
+const { randomUUID } = require('crypto');
 const express = require('express');
 const router = express.Router();
 const prisma = require('../prisma');
@@ -105,10 +106,11 @@ async function generateEntries(rec, client) {
     ? occurrences.filter(d => d > lastGen)
     : occurrences;
 
-  if (toCreate.length === 0) return;
+  if (toCreate.length === 0) return [];
 
-  await client.expense.createMany({
-    data: toCreate.map(date => ({
+  // createMany doesn't return ids, so they're set here to be logged.
+  const rows = toCreate.map(date => ({
+    id:                  randomUUID(),
       user_id:             rec.user_id,
       name:                rec.name,
       amount:              rec.amount,
@@ -117,9 +119,11 @@ async function generateEntries(rec, client) {
       notes:               rec.notes || null,
       recurring_expense_id: rec.id,
       payment_method_id:   rec.payment_method_id || null,
-    })),
-    skipDuplicates: true,
-  });
+  }));
+  await client.expense.createMany({ data: rows, skipDuplicates: true });
+  // A skipped duplicate has no row, so only ids that exist are returned.
+  const created = await client.expense.findMany({ where: { id: { in: rows.map(r => r.id) } }, select: { id: true } });
+  const createdIds = new Set(created.map(e => e.id));
 
   // Update last_generated to the most recent occurrence created
   const latest = toCreate[toCreate.length - 1];
@@ -127,6 +131,7 @@ async function generateEntries(rec, client) {
     where: { id: rec.id },
     data:  { last_generated: latest },
   });
+  return rows.map(r => r.id).filter(id => createdIds.has(id));
 }
 
 // ── GET all — also runs generation for active records ────────────────────────
@@ -139,8 +144,19 @@ router.get('/', isAuthenticated, async (req, res, next) => {
     });
 
     // Generate missing entries for active recurring expenses
+    // Each record runs in its own transaction with its Activity entry, so the
+    // Automation page can revert what was added.
     await Promise.all(
-      items.filter(r => r.active).map(r => prisma.$transaction(tx => generateEntries(r, tx)))
+      items.filter(r => r.active).map(r => prisma.$transaction(async (tx) => {
+        const dates = getOccurrences(r.frequency, r.start_date, r.end_date)
+          .filter(d => !r.last_generated || d > new Date(r.last_generated));
+        await activityLog.trackChange(tx, req.user.id, {
+          action: 'create', recordType: 'expense', source: 'recurring',
+          recordId: (ids) => ids[0],
+          refs: async (_t, ids) => ({ expense: ids || [] }),
+          extra: { reason: { kind: 'recurring', recurring_id: r.id, name: r.name, frequency: r.frequency, dates } },
+        }, () => generateEntries(r, tx));
+      }))
     );
 
     res.json(items.map(exactRecurring));

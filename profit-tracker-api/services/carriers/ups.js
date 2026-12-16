@@ -72,7 +72,7 @@ async function trackByNumber(trackingNumber) {
       transactionSrc: 'profittracker',
     },
   });
-  if (!res.ok) throw Object.assign(new Error('UPS tracking request failed'), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error('UPS tracking request failed'), { status: res.status, retryAfter: Number(res.headers.get('retry-after')) || null });
   const data = await res.json();
 
   const pkg = data?.trackResponse?.shipment?.[0]?.package?.[0];

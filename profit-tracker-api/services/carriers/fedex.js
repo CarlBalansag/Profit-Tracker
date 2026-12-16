@@ -59,7 +59,7 @@ async function trackByNumber(trackingNumber) {
       includeDetailedScans: true,
     }),
   });
-  if (!res.ok) throw Object.assign(new Error('FedEx tracking request failed'), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error('FedEx tracking request failed'), { status: res.status, retryAfter: Number(res.headers.get('retry-after')) || null });
   const data = await res.json();
 
   const trackResult = data?.output?.completeTrackResults?.[0]?.trackResults?.[0];
