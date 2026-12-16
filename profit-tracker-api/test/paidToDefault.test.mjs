@@ -72,6 +72,25 @@ describe('the Paid to setting', () => {
   });
 });
 
+describe('adding a place with a Paid to card', () => {
+  it('saves the card on a new marketplace', async () => {
+    const added = await api('POST', '/api/platforms', { name: 'New Market', type: 'Marketplace', payout_payment_method_id: DEBIT });
+    expect(added.status).toBe(200);
+    expect(harness.db.platform.find((p) => p.id === added.body.id).payout_payment_method_id).toBe(DEBIT);
+  });
+
+  it('refuses a credit card or another user\'s card, and adds nothing', async () => {
+    const before = harness.db.platform.length;
+    expect((await api('POST', '/api/platforms', { name: 'X', type: 'Marketplace', payout_payment_method_id: ids.card })).status).toBe(400);
+    expect((await api('POST', '/api/platforms', { name: 'Y', type: 'Cashout', payout_payment_method_id: OTHER_DEBIT })).status).toBe(400);
+    expect(harness.db.platform.length).toBe(before);
+  });
+
+  it('refuses one on a vendor', async () => {
+    expect((await api('POST', '/api/platforms', { name: 'Shop', type: 'Vendor', payout_payment_method_id: DEBIT })).status).toBe(400);
+  });
+});
+
 describe('when the card stops being a debit card', () => {
   it('the place can still be edited, and the card is no longer used or offered', async () => {
     setDefault();

@@ -93,7 +93,7 @@ function MarketplaceBadge({ name }) {
 
 // ─── Custom Add Modal ──────────────────────────────────────────────────
 function CustomModal({ onClose, onSave }) {
-  const [form, setForm] = useState({ name: '', type: 'Marketplace', address: '', notes: '' });
+  const [form, setForm] = useState({ name: '', type: 'Marketplace', address: '', notes: '', payout_payment_method_id: null });
   const [saving, setSaving] = useState(false);
   const modalRef = useModalKeyboard(true, () => { if (!saving) onClose(); });
 
@@ -161,6 +161,8 @@ function CustomModal({ onClose, onSave }) {
               className="w-full bg-[#0d0d18] border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-amber-500/50 transition-colors resize-none"
             />
           </div>
+
+          <PaidToSelect accent="amber" value={form.payout_payment_method_id} onChange={(id) => setForm(f => ({ ...f, payout_payment_method_id: id }))} />
         </div>
 
         <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-white/10">

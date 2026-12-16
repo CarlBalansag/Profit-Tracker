@@ -32,7 +32,9 @@ router.get('/', isAuthenticated, async (req, res, next) => {
 // POST /api/platforms - single create
 router.post('/', isAuthenticated, validateBody(platform), async (req, res, next) => {
   try {
-    const { name, type, fee_pct, address, notes, tax_exempt_place, default_return_days } = req.body;
+    const { name, type, fee_pct, address, notes, tax_exempt_place, default_return_days, payout_payment_method_id } = req.body;
+    // Paid to: one of the user's debit cards (marketplaces and cash-outs only).
+    if (payout_payment_method_id) await checkPayoutCard(prisma, req.user.id, payout_payment_method_id, type || 'retail');
     const { result: platform, activity } = await prisma.$transaction((tx) => activityLog.trackSetupChange(tx, req.user.id, {
       action: 'create', recordType: 'platform',
     }, () => tx.platform.create({
@@ -46,6 +48,7 @@ router.post('/', isAuthenticated, validateBody(platform), async (req, res, next)
         notes: notes || null,
         tax_exempt_place: tax_exempt_place === true || tax_exempt_place === 'true',
         default_return_days: default_return_days ?? null,
+        payout_payment_method_id: payout_payment_method_id || null,
       }
     })));
     res.json({ ...withExactFields(platform, MAPPINGS.platform), activity_id: activity?.id ?? null });
