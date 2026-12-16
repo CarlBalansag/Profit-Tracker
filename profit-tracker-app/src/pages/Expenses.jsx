@@ -420,6 +420,12 @@ const Expenses = () => {
 
   useEffect(() => { fetchAll(); }, []);
 
+  // An expense saved, deleted or undone changes the totals on the Dashboard,
+  // Cash Flow, Credit Card and Goals, which keep theirs for 10 minutes.
+  // Marks every cached page out of date, as other money saves do.
+  const refreshMoney = () => { queryClient?.invalidateQueries(); };
+  const afterUndo = () => { refreshMoney(); fetchAll(); };
+
   const retryLoad = () => { setLoading(true); fetchAll(); };
 
   const openAdd = () => { setEditingItem(null); setEditingIsRec(false); setModalOpen(true); };
@@ -447,9 +453,10 @@ const Expenses = () => {
         toast.error(`Expense saved, but the receipt didn't upload: ${err.message}. Attach it from the Receipts page.`);
       }
     }
+    refreshMoney();
     await fetchAll();
     if (saved?.activity_id) {
-      toastWithUndo(method === 'POST' ? 'Expense added.' : 'Expense saved.', saved.activity_id, () => { fetchAll(); });
+      toastWithUndo(method === 'POST' ? 'Expense added.' : 'Expense saved.', saved.activity_id, afterUndo);
     }
   };
 
@@ -458,6 +465,8 @@ const Expenses = () => {
     const method = editingItem && editingIsRec ? 'PUT' : 'POST';
     const res = await apiFetch(url, { method, headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(data) });
     if (!res.ok) throw new Error(await safeErrMsg(res, 'Save failed'));
+    // Saving adds the expenses it's due so far.
+    refreshMoney();
     await fetchAll();
   };
 
@@ -468,7 +477,8 @@ const Expenses = () => {
       const removed = await res.json().catch(() => ({}));
       setExpenses(p => p.filter(e => e.id !== id));
       setDeleteExpId(null);
-      toastWithUndo('Expense deleted.', removed?.activity_id, () => { fetchAll(); });
+      refreshMoney();
+      toastWithUndo('Expense deleted.', removed?.activity_id, afterUndo);
     } catch (err) {
       toast.error(`Could not delete expense: ${err.message}`);
     }
@@ -494,6 +504,8 @@ const Expenses = () => {
       await requireSuccessfulResponse(res, 'Could not delete recurring expense');
       setRecurring(p => p.filter(r => r.id !== id));
       setDeleteRecId(null);
+      // The expenses it made are deleted with it.
+      refreshMoney();
       toast.success('Recurring expense deleted.');
     } catch (err) {
       toast.error(`Could not delete recurring expense: ${err.message}`);
