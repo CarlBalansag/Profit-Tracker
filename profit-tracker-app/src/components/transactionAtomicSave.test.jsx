@@ -67,7 +67,9 @@ describe('expanded editor atomic save', () => {
     expect(screen.getByDisplayValue('Edited purchase')).toBeTruthy();
     const payload = JSON.parse(mocks.fetch.mock.calls[1][1].body);
     expect(mocks.fetch.mock.calls[1][0]).toBe(`/api/inventory/${purchase.id}/transaction`);
-    expect(payload.inventory).toMatchObject({ product_name: 'Edited purchase', fees: 10, gift_card_amount: 50, status: 'PURCHASED' });
+    expect(payload.inventory).toMatchObject({ product_name: 'Edited purchase', fees: 10, gift_card_amount: 50 });
+    // The status wasn't changed, so it isn't sent (one changed elsewhere stays).
+    expect(payload.inventory).not.toHaveProperty('status');
     expect(payload.sales).toHaveLength(1);
     expect(payload.sales[0]).toMatchObject({ id: purchase.sales[0].id, quantity: 2, payout_date: null });
     fireEvent.click(screen.getByRole('button', { name: 'Update Transaction' }));

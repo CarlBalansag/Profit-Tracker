@@ -90,3 +90,28 @@ describe('editing a sale status from Transactions', () => {
     expect(sale()).toMatchObject({ status: 'SHIPPED_OUT', workflow_status: 'OUTBOUND' });
   });
 });
+
+// The edit forms send a status only when it was changed there, so a status
+// changed elsewhere while the form was open (Mark Paid, a dispute, a purchase
+// marked received) stays when the form saves something else.
+describe('a save that sends no status keeps the stored one', () => {
+  const sale = () => harness.db.sales[0];
+  const paidAt = new Date('2026-12-14T12:00:00Z');
+
+  it('keeps a sale paid, or disputed, after the form loaded it', async () => {
+    Object.assign(sale(), { workflow_type: 'CASHOUT', workflow_status: 'PAID', status: 'SOLD', paid_at: paidAt });
+    const res = await put('/transaction', { inventory: { product_name: 'Renamed' }, sales: [{ id: harness.ids.sale, unit_price: 150 }] });
+    expect(res.status).toBe(200);
+    expect(sale()).toMatchObject({ workflow_status: 'PAID', status: 'SOLD', paid_at: paidAt });
+
+    Object.assign(sale(), { workflow_type: 'STANDARD_MARKETPLACE', workflow_status: 'DISPUTED', status: 'DISPUTED' });
+    expect((await put('/transaction', { inventory: {}, sales: [{ id: harness.ids.sale, commission_fee: 20 }] })).status).toBe(200);
+    expect(sale()).toMatchObject({ workflow_status: 'DISPUTED', status: 'DISPUTED', commission_fee: 20 });
+  });
+
+  it('keeps a purchase received', async () => {
+    Object.assign(harness.db.inventory[0], { status: 'SHIPPED_IN', receiving_status: 'ON_HAND' });
+    expect((await put('/transaction', { inventory: { product_name: 'Renamed' }, sales: [] })).status).toBe(200);
+    expect(harness.db.inventory[0]).toMatchObject({ product_name: 'Renamed', receiving_status: 'ON_HAND', status: 'SHIPPED_IN' });
+  });
+});
