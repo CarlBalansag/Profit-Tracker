@@ -20,14 +20,25 @@ const parseLocalDate = (str) => {
 const toJson = (refund) => refund && ({ ...refund, amount: Number(refund.amount) });
 const money = (value) => decimal(value || 0).toFixed(2);
 const EXCLUDED_SALE_MESSAGE = "This sale is cancelled, returned or disputed, so it no longer counts toward your totals and its refunds can't be changed.";
+// A cancelled purchase has no stock and its refunds net it out. Taking one
+// away on its own would bring the stock back as sellable while it stays
+// cancelled. An old cancel still waiting for its To-Do answer (no cancel_kind
+// yet) counts nowhere and can't be sold, and the answer works its stock out
+// again, so its refunds can still come off.
+const CANCELLED_PURCHASE_MESSAGE = "This purchase was cancelled, so its refunds can't be removed on their own. To bring the order back, undo its cancel in Activity.";
+const removeBlocked = (inventory) => (inventory?.cancel_kind ? CANCELLED_PURCHASE_MESSAGE : null);
 
+// Each refund says why it can't be removed (remove_blocked), or null.
 async function listRefunds(userId, { inventory_id, sale_id }) {
   if (!inventory_id === !sale_id) throw requestError(400, 'Pass exactly one of inventory_id or sale_id');
   const refunds = await prisma.refund.findMany({
     where: { user_id: userId, ...(inventory_id ? { inventory_id } : { sale_id }) },
     orderBy: { date: 'desc' },
   });
-  return refunds.map(toJson);
+  const blocked = inventory_id && refunds.length
+    ? removeBlocked(await prisma.inventory.findFirst({ where: { id: inventory_id, user_id: userId }, select: { cancel_kind: true } }))
+    : null;
+  return refunds.map((refund) => ({ ...toJson(refund), remove_blocked: blocked }));
 }
 
 // `options` -- { source, revertsId }: where the write came from ('web' /
@@ -139,10 +150,14 @@ async function removeRefund(userId, refundId, options = {}) {
   const amount = decimal(refund.amount || 0).toFixed(2);
   const quantity = refund.quantity || 0;
 
+  const blocked = refund.inventory_id ? removeBlocked(refund.inventory) : null;
+  if (blocked) throw requestError(409, blocked);
+
   const activity = await prisma.$transaction(async (tx) => {
     if (refund.inventory_id) {
+      // cancel_kind: null so a cancel saved meanwhile makes this fail.
       const claim = await tx.inventory.updateMany({
-        where: { id: refund.inventory_id, user_id: userId, refunded_qty: { gte: quantity }, refunded_amount: { gte: amount } },
+        where: { id: refund.inventory_id, user_id: userId, cancel_kind: null, refunded_qty: { gte: quantity }, refunded_amount: { gte: amount } },
         data: { qty_on_hand: { increment: quantity }, refunded_qty: { decrement: quantity }, refunded_amount: { decrement: amount } },
       });
       if (claim.count !== 1) throw requestError(409, 'Purchase changed while saving. Reload and retry.');

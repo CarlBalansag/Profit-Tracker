@@ -84,6 +84,18 @@ describe('RefundsPanel', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
   });
 
+  it('offers no Remove on a cancelled purchase\'s refunds and says what to do instead', () => {
+    const reason = "This purchase was cancelled, so its refunds can't be removed on their own. To bring the order back, undo its cancel in Activity.";
+    mocks.refunds = [
+      { id: 'r2', amount: 416, quantity: 2, date: '2026-10-05T12:00:00.000Z', note: 'Order cancelled', remove_blocked: reason },
+      { id: 'r1', amount: 104, quantity: 1, date: '2026-09-20T12:00:00.000Z', note: null, remove_blocked: reason },
+    ];
+    render(<RefundsPanel kind="purchase" id="inv-1" maxUnits={0} />);
+    expect(screen.getByText('Order cancelled')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Remove refund/ })).toBeNull();
+    expect(screen.getAllByText(reason)).toHaveLength(1);
+  });
+
   it('explains why refunds can\'t change on a cancelled sale and hides the form', () => {
     mocks.refunds = [{ id: 'r1', amount: 10, quantity: 0, date: '2026-09-20T12:00:00.000Z' }];
     render(<RefundsPanel kind="sale" id="s1" maxUnits={2} disabledReason="Reopen it to record or remove a refund." />);

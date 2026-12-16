@@ -140,6 +140,9 @@ export default function RefundsPanel({ kind, id, maxUnits = 0, disabledReason = 
 
   const total = refunds.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
   const units = refunds.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0);
+  // The server says when a refund can't be removed (a cancelled purchase's):
+  // no Remove button on it, and the reason once under the list.
+  const removeBlocked = refunds.find(r => r.remove_blocked)?.remove_blocked || '';
 
   return (
     <section className={modal ? 'space-y-4' : 'space-y-3'} aria-label={copy.title}>
@@ -178,7 +181,7 @@ export default function RefundsPanel({ kind, id, maxUnits = 0, disabledReason = 
                 </p>
                 {r.note && <p className="mt-0.5 text-[var(--dp-text-secondary)] break-words">{r.note}</p>}
               </div>
-              {confirmId === r.id ? (
+              {r.remove_blocked ? null : confirmId === r.id ? (
                 <div className="flex items-center gap-1 shrink-0">
                   <span className="text-xs text-[var(--dp-text-secondary)] mr-1">Remove?</span>
                   <button type="button" disabled={busy} onClick={() => confirmDelete(r.id)} className={`${SMALL_BTN} text-[var(--dp-red-text)] bg-[var(--dp-red-bg)] hover:opacity-90`}>Remove</button>
@@ -193,6 +196,8 @@ export default function RefundsPanel({ kind, id, maxUnits = 0, disabledReason = 
           ))}
         </ul>
       )}
+
+      {removeBlocked && <p className="text-xs text-[var(--dp-text-muted)]">{removeBlocked}</p>}
 
       {kind === 'purchase' && refunds.length > 0 && (
         <p className="text-xs text-[var(--dp-text-secondary)]">
