@@ -167,7 +167,9 @@ describe('last runs', () => {
   it('reports the newest email sync, cash-out sync and carrier check', async () => {
     const a = new Date('2026-12-14T10:00:00Z');
     const b = new Date('2026-12-15T10:00:00Z');
-    harness.db.emailAccount.push({ id: randomUUID(), user_id: ids.user, last_synced_at: a }, { id: randomUUID(), user_id: ids.user, last_synced_at: b });
+    harness.db.emailAccount.push({ id: randomUUID(), user_id: ids.user, status: 'active', last_synced_at: a }, { id: randomUUID(), user_id: ids.user, status: 'active', last_synced_at: b },
+      // A disconnected inbox with a newer sync does not count.
+      { id: randomUUID(), user_id: ids.user, status: 'disconnected', last_synced_at: new Date('2026-12-16T09:00:00Z') });
     harness.db.cashoutConnection.push({ id: randomUUID(), user_id: ids.user, last_synced_at: a });
     harness.db.notificationSent.push(
       { id: randomUUID(), user_id: ids.user, key: 'tracking-run:2026-12-14', kind: 'event', sent_at: a },

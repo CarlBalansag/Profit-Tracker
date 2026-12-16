@@ -68,7 +68,7 @@ async function lastRuns(userId) {
     return rows[0]?.[field] ?? null;
   };
   const [email, cashout, run] = await Promise.all([
-    newest('emailAccount', { last_synced_at: { not: null } }, 'last_synced_at'),
+    newest('emailAccount', { status: { not: 'disconnected' }, last_synced_at: { not: null } }, 'last_synced_at'),
     newest('cashoutConnection', { last_synced_at: { not: null } }, 'last_synced_at'),
     prisma.notificationSent.findMany({ where: { user_id: userId, key: { startsWith: 'tracking-run:' } }, orderBy: { sent_at: 'desc' }, take: 1 }),
   ]);

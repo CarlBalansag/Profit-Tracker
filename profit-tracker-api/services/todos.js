@@ -510,7 +510,7 @@ function emailItems(review, accounts, extra = {}) {
     }));
   }
   // Automatic changes to confirm are an optional card on the To-Do page
-  // (GET /api/email/automation/review), not an item: they don't count toward
+  // (GET /api/automation/review), not an item: they don't count toward
   // the sidebar badge.
   // Each email order waiting for a yes or no on its best match, answered right
   // on the To-Do (Yes, link / Not this). Past the first few, one item sums up the rest.
