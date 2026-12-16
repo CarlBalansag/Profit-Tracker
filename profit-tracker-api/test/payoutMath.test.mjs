@@ -130,12 +130,13 @@ describe('a later full Mark Paid clears an earlier short-pay', () => {
     expect([...items, ...hidden].some((item) => String(item.key).startsWith('short-paid:'))).toBe(false);
   });
 
-  it('a Mark Paid below what is expected leaves the short-pay alone', async () => {
+  it('a Mark Paid below what is expected records what is still short, as the batch does', async () => {
     Object.assign(harness.db.sales[0], { unit_price: 100 });
     await post('/api/sales/mark-paid-batch', { sale_ids: [ids.sale], payout_date: '2026-11-10', payout_amount: 80 });
     await post(`/api/sales/${ids.sale}/actions/reopen_sale`, {});
     const paid = await post(`/api/sales/${ids.sale}/actions/mark_paid`, { paid_date: '2026-11-15', amount: '90' });
     expect(paid.status).toBe(200);
-    expect(Number(sale().payout_short_amount)).toBe(20);
+    expect(Number(sale().paid_amount)).toBe(90);
+    expect(Number(sale().payout_short_amount)).toBe(10);
   });
 });

@@ -395,6 +395,15 @@ const paidFields = (payload, now) => {
   return data;
 };
 
+// How much of a sale's expected payout a payment leaves unpaid, to the cent:
+// zero when it covers it. Worked out like markSalesPaid.js does for a deposit
+// that covers one sale. Required here, not at the top: decimalFinance requires
+// this module.
+const payoutShortfall = (record, paidAmount) => {
+  const { Decimal, decimal, exactExpectedPayout } = require('./decimalFinance');
+  return Decimal.max(0, exactExpectedPayout(record).minus(decimal(paidAmount))).toDecimalPlaces(2);
+};
+
 const SALE_TRANSITIONS = {
   add_outbound_tracking: (record, payload) => {
     const tracking = String(payload.tracking_number || '').trim();
@@ -432,10 +441,12 @@ const SALE_TRANSITIONS = {
   }),
   mark_paid: (record, payload, now) => {
     const data = paidFields(payload, now);
-    // Paid what was expected (or more): an earlier short-pay is settled.
-    // Required here, not at the top: decimalFinance requires this module.
-    if (data.paid_amount !== undefined && Number(data.paid_amount) >= require('./decimalFinance').expectedPayout(record).toNumber()) {
-      data.payout_short_amount = null;
+    // Paid less than expected: the rest is kept as short, so the sale still
+    // shows as owed, the same as the batch Mark Paid (markSalesPaid.js).
+    // Paid that much or more: an earlier short pay is settled.
+    if (data.paid_amount !== undefined) {
+      const short = payoutShortfall(record, data.paid_amount);
+      data.payout_short_amount = short.gt(0) ? short.toNumber() : null;
     }
     // Payment before handoff records the payment but keeps the sale actionable
     // until the item changes hands.

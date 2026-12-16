@@ -8,6 +8,7 @@
 // number a client receives is already rounded correctly, with no float
 // accumulation error from summing many rows along the way.
 const { Decimal, decimal } = require('./money');
+const { withExactFields, MAPPINGS } = require('./decimalRead');
 // services/statusTransitions.js owns the excluded set (EXCLUDED_FROM_FINANCIALS)
 // for both status columns, so adding or renaming an excluded status stays a
 // one-line change in one file.
@@ -172,4 +173,9 @@ function expectedPayout(sale = {}) {
   return sale.sale_shipping_payment_method_id ? revenue.plus(decimal(sale.sale_shipping || 0)) : revenue;
 }
 
-module.exports = { Decimal, decimal, isRealizedSale, countsAsPurchase, isAwaitingCancelReview, COUNTING_PURCHASE_WHERE, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, heldSaleQuantity, allocatedCost, effectiveCashbackRate, inventoryCashback, recomputeCashbackEarned, cashbackAfterEdit, allocatedCashback, saleEconomics, expectedPayout };
+// The same, from the exact Decimal price columns of a sale row read straight
+// from the database (its Float columns can be off by a fraction of a cent).
+// Mark Paid uses it to work out how short a payment is.
+const exactExpectedPayout = (sale = {}) => expectedPayout(withExactFields(sale, MAPPINGS.sales));
+
+module.exports = { Decimal, decimal, isRealizedSale, countsAsPurchase, isAwaitingCancelReview, COUNTING_PURCHASE_WHERE, grossBatchCost, batchCost, keptQuantity, keptSaleQuantity, heldSaleQuantity, allocatedCost, effectiveCashbackRate, inventoryCashback, recomputeCashbackEarned, cashbackAfterEdit, allocatedCashback, saleEconomics, expectedPayout, exactExpectedPayout };
