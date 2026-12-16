@@ -158,13 +158,13 @@ function moneyTotals(sales, stockEntries, now) {
   for (const sale of sales) {
     const stage = saleStageOf(sale);
     const units = keptSaleQuantity(sale);
-    if (units <= 0 || stage === DONE_STAGE || !SALE_STEPS.has(stage)) continue;
-    const payout = expectedPayout(sale);
+    if (units <= 0 || !SALE_STEPS.has(stage)) continue;
     // Owed to You follows Cash Flow: only what's been taken in, and only
-    // what's still to come on a short-paid sale.
+    // what's still to come on a short-paid sale (Paid included).
     const owed = owedAmount(sale);
     if (owed.gt(0)) add('owedToYou', owed, units);
     if (stage !== 'WAITING_FOR_PAYMENT') continue;
+    const payout = expectedPayout(sale);
     add('waitingForPayment', payout, units);
     const since = sale.workflow_status_changed_at || sale.sale_date;
     if (since && new Date(since).getTime() <= lateBefore) add('latePayouts', payout, units);

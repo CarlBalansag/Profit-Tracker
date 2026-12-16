@@ -15,7 +15,7 @@ const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { markPaidBatch } = require('../validation/schemas');
 const { markSalesPaid, isCompletable } = require('../services/markSalesPaid');
 const { Decimal } = require('../services/money');
-const { countsAsPurchase, decimal, expectedPayout } = require('../services/decimalFinance');
+const { countsAsPurchase, decimal, exactExpectedPayout } = require('../services/decimalFinance');
 const { refundSaleInTx } = require('../services/refunds');
 const { z } = require('zod');
 const pendingCommit = require('../services/cashouts/pendingCommit');
@@ -470,7 +470,8 @@ router.post('/:id/complete', isAuthenticated, validateBody(completeBody), async 
         .filter((s) => isCompletable(s))
       : [];
     const sales = [existing, ...group];
-    const total = sales.reduce((sum, s) => sum.plus(expectedPayout(s)), new Decimal(0));
+    // The exact amounts markSalesPaid expects, so nothing is left short.
+    const total = sales.reduce((sum, s) => sum.plus(exactExpectedPayout(s)), new Decimal(0));
     const { sales: updated, activity } = await markSalesPaid({
       userId: req.user.id,
       saleIds: sales.map((s) => s.id),

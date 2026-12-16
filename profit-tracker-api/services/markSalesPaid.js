@@ -5,7 +5,7 @@
 const prisma = require('../prisma');
 const { paidToNames } = require('./payoutDefaults');
 const { Decimal, decimal } = require('./money');
-const { expectedPayout } = require('./decimalFinance');
+const { exactExpectedPayout } = require('./decimalFinance');
 const statusTransitions = require('./statusTransitions');
 const activityLog = require('./activityLog');
 
@@ -87,7 +87,8 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
     // the response lines up with sale_ids and rounding remainders always land
     // on the same (last) sale for a given request.
     const orderedSales = uniqueIds.map((id) => sales.find((s) => s.id === id));
-    const expected = orderedSales.map((sale) => expectedPayout(sale));
+    // From the exact Decimal prices, as Mark Paid on one sale does.
+    const expected = orderedSales.map((sale) => exactExpectedPayout(sale));
     const expectedTotal = expected.reduce((sum, v) => sum.plus(v), decimal(0));
     const shortfallTotal = Decimal.max(0, expectedTotal.minus(deposit));
     const shortfalls = allocateByWeight(shortfallTotal, expected);
