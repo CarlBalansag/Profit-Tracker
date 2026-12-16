@@ -18,6 +18,7 @@
 // the log but can no longer be undone.
 const prisma = require('../prisma');
 const { Prisma } = require('@prisma/client');
+const { markDeliveryReverted } = require('./deliveryRevert');
 
 const UNDO_WINDOW_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -194,6 +195,7 @@ const MODELS = Object.keys(PARENT_FIRST);
 const VOLATILE = new Set([
   'tracking_info', 'carrier', 'market_value', 'market_source', 'market_checked_at', 'tax_version', 'receipt_url', 'updated_at',
   'catalog_synced_at', 'catalog_applied', 'last_generated', 'last_synced_at',
+  'delivery_reverted_at', 'delivery_reverted_tracking',
 ]);
 // The same, for one model only. A cashout connection's status and last error
 // come from syncs, and its key (which never goes into the log) is changed by
@@ -767,6 +769,9 @@ async function undoStatus(tx, userId, entry, source) {
   const updated = kind === 'sale'
     ? await tx.sales.findUnique({ where: { id: current.id } })
     : await tx.inventory.findUnique({ where: { id: current.id } });
+
+  // Undoing an automatic delivered move: remember it, so nothing redoes it.
+  await markDeliveryReverted(tx, userId, entry);
 
   return write(tx, userId, {
     kind: 'status',
