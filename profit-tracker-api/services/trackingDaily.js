@@ -27,6 +27,14 @@ const SKIP_REASONS = ['restricted', 'unrecognized'];
 // the carrier simply answers 429 again.
 const pausedUntil = new Map();
 let current = null;
+// In memory like the pauses (a restart only costs one repeat): numbers whose
+// lookup failed today, users finished for the day, status rows written, and
+// each user's time zone (kept up to an hour).
+const failedToday = new Set();
+const finished = new Map();
+const claimed = new Map();
+const zones = new Map();
+const ZONE_KEEP_MS = 60 * 60 * 1000;
 
 const timeOf = (value) => (value ? new Date(value).getTime() : NaN);
 
@@ -50,8 +58,17 @@ const carrierReady = (carrier, clients) => Boolean(carrier && clients[carrier] &
  */
 async function packagesFor(prismaClient, userId, { local, timezone, clients = LIVE_CARRIERS, now = new Date(), stats = {} } = {}) {
   const [purchases, sales] = await Promise.all([
-    prismaClient.inventory.findMany({ where: { user_id: userId, cancelled_at: null, receiving_status: { in: ON_THE_WAY } } }),
-    prismaClient.sales.findMany({ where: { workflow_status: 'OUTBOUND', cancelled_at: null, inventory: { user_id: userId } }, include: { inventory: true } }),
+    prismaClient.inventory.findMany({
+      where: { user_id: userId, cancelled_at: null, receiving_status: { in: ON_THE_WAY } },
+      select: { id: true, product_name: true, tracking_number: true, receiving_status_changed_at: true, purchase_date: true, tracking_info: true },
+    }),
+    prismaClient.sales.findMany({
+      where: { workflow_status: 'OUTBOUND', cancelled_at: null, inventory: { user_id: userId } },
+      select: {
+        id: true, tracking_number: true, workflow_status_changed_at: true, sale_date: true, tracking_info: true,
+        extra_tracking_numbers: true, extra_tracking_info: true, inventory: { select: { product_name: true } },
+      },
+    }),
   ]);
   const rows = [
     ...purchases.map((row) => ({ ...row, kind: 'purchase' })),
@@ -101,29 +118,54 @@ async function claimStatusRow(prismaClient, userId, date) {
   }
 }
 
-async function checkUser({ prismaClient, userId, now, clients, outOfTime, totals }) {
+async function zoneFor(prismaClient, userId, nowMs) {
+  const cached = zones.get(userId);
+  if (cached && cached.until > nowMs) return cached.timezone;
   const settings = await prismaClient.notificationSettings.findUnique({ where: { user_id: userId } });
   const timezone = isValidTimeZone(settings?.timezone) ? settings.timezone : DEFAULTS.timezone;
+  zones.set(userId, { timezone, until: nowMs + ZONE_KEEP_MS });
+  return timezone;
+}
+
+// Keeps only today's entries of a date-keyed memory (userId -> date, or a set of
+// "user|date|number" keys), so it can't grow forever.
+const failKey = (userId, date, trackingNumber) => `${userId}|${date}|${trackingNumber}`;
+function forgetOldFailures(date) {
+  for (const key of failedToday) if (key.split('|')[1] !== date) failedToday.delete(key);
+}
+
+async function checkUser({ prismaClient, userId, now, clients, outOfTime, totals }) {
+  const timezone = await zoneFor(prismaClient, userId, now.getTime());
   const local = localNow(now, timezone);
   if (local.time < START || local.time >= STOP) return;
+  if (finished.get(userId) === local.date) return;
+  if (claimed.get(userId) !== local.date) {
+    await claimStatusRow(prismaClient, userId, local.date);
+    claimed.set(userId, local.date);
+  }
   const stats = {};
-  const packages = await packagesFor(prismaClient, userId, { local, timezone, clients, now, stats });
-  totals.skipped += stats.skipped || 0;
-  if (!packages.length) return;
-  await claimStatusRow(prismaClient, userId, local.date);
-  totals.users += 1;
+  const found = await packagesFor(prismaClient, userId, { local, timezone, clients, now, stats });
+  const packages = found.filter((pkg) => !failedToday.has(failKey(userId, local.date, pkg.trackingNumber)));
+  totals.skipped += (stats.skipped || 0) + found.length - packages.length;
+  if (packages.length) totals.users += 1;
+  const pausedBefore = totals.paused;
 
   for (const pkg of packages) {
     if (outOfTime()) return;
     try {
-      await checkPackage({ prismaClient, userId, pkg, now, clients, totals });
+      await checkPackage({ prismaClient, userId, pkg, now, clients, totals, local });
     } catch (err) {
       console.error(`[tracking-daily] package check failed for user ${userId}:`, err.message);
     }
   }
+  // Nothing left for today unless a carrier pause held something back.
+  if (totals.paused === pausedBefore) {
+    finished.set(userId, local.date);
+    forgetOldFailures(local.date);
+  }
 }
 
-async function checkPackage({ prismaClient, userId, pkg, now, clients, totals }) {
+async function checkPackage({ prismaClient, userId, pkg, now, clients, totals, local }) {
   const nowMs = now.getTime();
   const { trackingNumber, extrasSale, target } = pkg;
   const carrier = detectCarrier(trackingNumber);
@@ -153,6 +195,7 @@ async function checkPackage({ prismaClient, userId, pkg, now, clients, totals })
     totals.paused += 1;
     return;
   }
+  if (result.reason === 'error') failedToday.add(failKey(userId, local.date, trackingNumber));
   if (result.reason === 'error' || result.reason === 'not_configured') return;
 
   const trackingInfo = { ...result, checkedAt: now.toISOString() };
@@ -204,6 +247,10 @@ const idle = () => current || Promise.resolve();
 function resetDailyTracking() {
   current = null;
   pausedUntil.clear();
+  failedToday.clear();
+  finished.clear();
+  claimed.clear();
+  zones.clear();
 }
 
 module.exports = {

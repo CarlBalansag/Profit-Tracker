@@ -83,9 +83,11 @@ describe('runDailyTracking window', () => {
     expect((await run({ UPS: ups })).looked_up).toBe(1);
     harness.db.inventory.at(-1).tracking_info = null;
     harness.db.notificationSettings.push({ user_id: ids.user, timezone: 'Not/AZone' });
+    daily.resetDailyTracking();
     expect((await run({ UPS: ups })).looked_up).toBe(1);
     // A real far-east zone is still before noon at 17:30Z the other way round: 02:30 next day in Tokyo is past 21:00.
     harness.db.notificationSettings[0].timezone = 'Asia/Tokyo';
+    daily.resetDailyTracking();
     harness.db.inventory.at(-1).tracking_info = null;
     expect((await run({ UPS: ups })).looked_up).toBe(0);
   });
@@ -96,6 +98,7 @@ describe('runDailyTracking window', () => {
     const ups = client();
     expect((await run({ UPS: ups })).looked_up).toBe(0);
     harness.db.notificationSettings[0].timezone = 'Europe/London'; // 17:30
+    daily.resetDailyTracking();
     expect((await run({ UPS: ups })).looked_up).toBe(1);
   });
 
@@ -218,8 +221,12 @@ describe('runDailyTracking lookups', () => {
     expect(byId('inventory', p.id).tracking_info).toBeNull();
     expect(byId('inventory', p.id).receiving_status).toBe('INBOUND');
     expect(activity()).toHaveLength(0);
-    // Not paused: the next run tries again.
+    // Not retried every 5 minutes: once per local day, then again the next day.
     await run({ UPS: ups });
+    await daily.runDailyTracking({ prisma: harness.prisma, now: new Date(NOW.getTime() + 3600000), clients: { UPS: ups } });
+    expect(lookups(ups)).toBe(1);
+    const tomorrow = new Date(NOW.getTime() + 86400000);
+    await daily.runDailyTracking({ prisma: harness.prisma, now: tomorrow, clients: { UPS: ups } });
     expect(lookups(ups)).toBe(2);
   });
 
@@ -311,6 +318,55 @@ describe('runDailyTracking lookups', () => {
       harness.prisma.inventory.findMany = real;
     }
     expect(console.error).toHaveBeenCalled();
+  });
+});
+
+describe('daily memory and reads', () => {
+  const packageReads = () => harness.calls.filter((c) => (c.model === 'inventory' || c.model === 'sales') && c.op === 'findMany').length;
+
+  it('a second call the same afternoon after a finished pass makes no package reads', async () => {
+    purchase();
+    const ups = client();
+    await run({ UPS: ups });
+    const before = packageReads();
+    expect(before).toBeGreaterThan(0);
+    await daily.runDailyTracking({ prisma: harness.prisma, now: new Date(NOW.getTime() + 300000), clients: { UPS: ups } });
+    expect(packageReads()).toBe(before);
+    // The next local day starts again.
+    await daily.runDailyTracking({ prisma: harness.prisma, now: new Date(NOW.getTime() + 86400000), clients: { UPS: ups } });
+    expect(packageReads()).toBeGreaterThan(before);
+  });
+
+  it('a user with a paused carrier is not marked finished', async () => {
+    purchase({ tracking_number: UPS });
+    purchase({ tracking_number: '1Z999AA10123456786' });
+    const ups = client({}, Object.assign(new Error('slow'), { status: 429 }));
+    await run({ UPS: ups });
+    const before = packageReads();
+    await daily.runDailyTracking({ prisma: harness.prisma, now: new Date(NOW.getTime() + 300000), clients: { UPS: ups } });
+    expect(packageReads()).toBeGreaterThan(before);
+  });
+
+  it('reads only the columns it needs', async () => {
+    purchase();
+    await run({ UPS: client() });
+    const reads = harness.calls.filter((c) => (c.model === 'inventory' || c.model === 'sales') && c.op === 'findMany' && c.args.select);
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('writes the status row even when the user has nothing to look up', async () => {
+    await run({ UPS: client() });
+    expect(harness.db.notificationSent.filter((row) => row.key === 'tracking-run:2026-12-16')).toHaveLength(1);
+  });
+
+  it("doesn't move a cancelled purchase that shares a number with a live one", async () => {
+    const live = purchase();
+    const cancelled = purchase({ cancelled_at: new Date('2026-12-12T12:00:00Z') });
+    const ups = client({ [UPS]: { status: 'Delivered', deliveredAt: '2026-12-15T15:00:00Z' } });
+    await run({ UPS: ups });
+    expect(byId('inventory', live.id).receiving_status).toBe('ON_HAND');
+    expect(byId('inventory', cancelled.id).receiving_status).toBe('INBOUND');
+    expect(byId('inventory', cancelled.id).tracking_info).toMatchObject({ status: 'Delivered' });
   });
 });
 

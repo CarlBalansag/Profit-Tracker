@@ -236,6 +236,7 @@ async function refreshSharedTracking({ prisma, userId, trackingNumber, clients, 
         let record = { ...row, tracking_info };
         const eligible = statusTransitions.SYSTEM_ACTION_FROM[kind].mark_delivered.includes(row[statusField])
           && !(kind === 'inventory' && toCashout.has(row.id))
+          && !(kind === 'inventory' && source !== 'web' && row.cancelled_at)
           && !(kind === 'sale' && !extraBoxesDelivered(row))
           && !(source !== 'web' && isDeliveryReverted(kind, row));
         if (delivered && eligible) {
