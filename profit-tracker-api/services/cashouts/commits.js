@@ -14,6 +14,7 @@ const prisma = require('../../prisma');
 const { decryptKey } = require('./crypto');
 const { getAdapter } = require('./registry');
 const { getConnection, fetchConnectionDeals, COMMIT_CHECK_MAX_AGE_MS } = require('./service');
+const { CONNECTION_NAME_SELECT } = require('./connectionSelect');
 
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const notFound = (label) => fail(404, `${label} not found or access denied`);
@@ -585,7 +586,7 @@ async function listLocalCommitments(userId, { connectionId, saleId, status } = {
     where,
     // The purchase's store account names which login each purchase was on.
     // _count.sales: Remove deletes the purchase only when this is its one sale.
-    include: { connection: true, sale: { include: { inventory: { include: { account: { select: { name: true } }, _count: { select: { sales: true } } } } } } },
+    include: { connection: { select: CONNECTION_NAME_SELECT }, sale: { include: { inventory: { include: { account: { select: { name: true } }, _count: { select: { sales: true } } } } } } },
     orderBy: { created_at: 'desc' },
   });
 }
@@ -703,7 +704,7 @@ async function trackingChangedForSale(saleId, trackingNumber) {
   if (!value) return null;
   const record = await prisma.cashoutCommitment.findFirst({
     where: { sale_id: saleId, status: 'active' },
-    include: { connection: true, sale: { include: { inventory: { include: { account: { select: { name: true } } } } } } },
+    include: { connection: { select: CONNECTION_NAME_SELECT }, sale: { include: { inventory: { include: { account: { select: { name: true } } } } } } },
   });
   if (!record) return null;
   // "Send tracking" was turned off for this purchase in Commitments.
@@ -724,7 +725,7 @@ async function trackingChangedForSale(saleId, trackingNumber) {
 async function lowerOfferForSale(saleId) {
   const record = await prisma.cashoutCommitment.findFirst({
     where: { sale_id: saleId, status: 'active' },
-    include: { connection: true, sale: { include: { inventory: { include: { account: { select: { name: true } } } } } } },
+    include: { connection: { select: CONNECTION_NAME_SELECT }, sale: { include: { inventory: { include: { account: { select: { name: true } } } } } } },
   });
   if (!record || !record.external_commitment_id) return null;
   const group = await activeGroupFor(record.connection_id, record.external_item_id);

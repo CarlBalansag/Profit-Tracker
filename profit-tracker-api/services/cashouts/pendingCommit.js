@@ -33,6 +33,7 @@ const { fetchConnectionDeals, COMMIT_CHECK_MAX_AGE_MS } = require('./service');
 const { dealClosedReason } = require('./dealEnds');
 const { itemPrices } = require('./dealPresenter');
 const { appCommitsPaused } = require('./appCommits');
+const { CONNECTION_NAME_SELECT } = require('./connectionSelect');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -40,7 +41,7 @@ async function loadPending(userId, commitmentId) {
   const record = await prisma.cashoutCommitment.findFirst({
     where: { id: commitmentId, user_id: userId },
     // The store account the purchase was bought on, for the commit prompt.
-    include: { connection: true, sale: { include: { inventory: { include: { account: { select: { name: true } } } } } } },
+    include: { connection: { select: CONNECTION_NAME_SELECT }, sale: { include: { inventory: { include: { account: { select: { name: true } } } } } } },
   });
   if (!record) throw fail(404, 'Commitment not found or access denied');
   return record;
@@ -262,7 +263,7 @@ async function commitPending(userId, commitmentId, { insuredValue, extraTracking
 // marked committed by the user instead, and the route's next check offers the
 // tracking send (unless that's off too).
 async function pendingForSale(saleId) {
-  const record = await prisma.cashoutCommitment.findFirst({ where: { sale_id: saleId, status: 'pending' }, include: { connection: true } });
+  const record = await prisma.cashoutCommitment.findFirst({ where: { sale_id: saleId, status: 'pending' }, include: { connection: { select: CONNECTION_NAME_SELECT } } });
   if (!record) return null;
   if (record.auto_commit === false) {
     await markCommittedByUser(record);
@@ -339,7 +340,7 @@ async function pendingForPurchase(inventoryId, trackingNumber) {
   if (!untracked.length) return null;
   const record = await prisma.cashoutCommitment.findFirst({
     where: { sale_id: { in: untracked }, status: 'pending' },
-    include: { connection: true },
+    include: { connection: { select: CONNECTION_NAME_SELECT } },
   });
   if (!record || appCommitsPaused(record.connection?.provider)) return null;
   return {
