@@ -11,13 +11,15 @@ import useRecordActions from './useRecordActions';
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+// Matches with or without a VITE_API_URL in front (a local .env.local can set one).
+const isTodos = (url) => new URL(String(url), 'http://x').pathname === '/api/todos';
 const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
 describe('status actions and the To-Do badges', () => {
   it('the To-Do list on screen asks again right after a status action', async () => {
     let open = 1;
     const fetchMock = vi.fn(async (url) => {
-      if (String(url).startsWith('/api/todos')) return json({ items: [], counts: { total: open } });
+      if (isTodos(url)) return json({ items: [], counts: { total: open } });
       open = 0; // marking the sale paid finishes its To-Do
       return json({ id: 'sale1', allowed_actions: [] });
     });
@@ -32,6 +34,6 @@ describe('status actions and the To-Do badges', () => {
     await act(() => result.current.actions.runAction('mark_paid', { paid_date: '2026-12-15', amount: '10.00' }, { label: 'Mark Paid' }));
 
     await waitFor(() => expect(result.current.todos.data?.counts.total).toBe(0));
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith('/api/todos'))).toHaveLength(2);
+    expect(fetchMock.mock.calls.filter(([url]) => isTodos(url))).toHaveLength(2);
   });
 });
