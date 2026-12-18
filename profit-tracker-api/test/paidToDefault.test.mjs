@@ -118,6 +118,17 @@ describe('a payment fills Paid to', () => {
     expect(sale(other).payout_account).toBe('PayPal');
   });
 
+  it('a sale that already has a Paid to keeps it, on the batch and the single Mark Paid', async () => {
+    setDefault();
+    const batchSale = paidSale({ status: 'SOLD', workflow_status: 'WAITING_FOR_PAYMENT', paid_at: null, paid_amount: null, payout_account: 'PayPal' });
+    await api('POST', '/api/sales/mark-paid-batch', { sale_ids: [batchSale], payout_date: '2026-10-05', payout_amount: 100 });
+    expect(sale(batchSale).payout_account).toBe('PayPal');
+    const singleSale = paidSale({ status: 'SOLD', workflow_status: 'WAITING_FOR_PAYMENT', paid_at: null, paid_amount: null, payout_account: 'Venmo' });
+    const result = await api('POST', `/api/sales/${singleSale}/actions/mark_paid`, { paid_date: '2026-10-05', paid_amount: 100 });
+    expect(result.status).toBe(200);
+    expect(sale(singleSale).payout_account).toBe('Venmo');
+  });
+
   it('the mark_paid status action uses the card too', async () => {
     setDefault();
     harness.db.sales[0].workflow_status = 'WAITING_FOR_PAYMENT';

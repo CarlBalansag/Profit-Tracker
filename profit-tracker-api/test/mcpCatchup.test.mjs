@@ -87,6 +87,22 @@ describe('add_multi_item_sale', () => {
     expect(data.activity_id).toEqual(expect.any(String));
   });
 
+  it('sent twice with one request_id saves one group and takes the stock once', async () => {
+    const headphones = addPurchase();
+    const sale = {
+      items: [{ inventory_id: ids.inventory, qty: 1, sale_price: 100 }, { inventory_id: headphones.id, qty: 2, sale_price: 50 }],
+      platform: 'QA Marketplace', sale_date: '2026-12-10', request_id: '5b1f0c7e-1111-4111-8111-111111111111',
+    };
+    const stockBefore = harness.db.inventory.find((i) => i.id === ids.inventory).qty_on_hand;
+    const first = await callTool('add_multi_item_sale', sale);
+    const second = await callTool('add_multi_item_sale', sale);
+    expect(first.isError).toBe(false);
+    expect(second.data).toMatchObject({ sale_group_id: first.data.sale_group_id, repeated: true });
+    expect(harness.db.sales.filter((s) => s.sale_group_id === first.data.sale_group_id)).toHaveLength(2);
+    expect(harness.db.inventory.find((i) => i.id === ids.inventory).qty_on_hand).toBe(stockBefore - 1);
+    expect(headphones.qty_on_hand).toBe(2);
+  });
+
   it('saves nothing when one item lacks the stock', async () => {
     const headphones = addPurchase({ qty_on_hand: 1 });
     const sales = harness.db.sales.length;

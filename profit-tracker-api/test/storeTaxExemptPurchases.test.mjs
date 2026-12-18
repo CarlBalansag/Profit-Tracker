@@ -85,3 +85,22 @@ describe('MCP add_purchase', () => {
     expect(res.data.tax_exempt).toBe(false);
   });
 });
+
+describe('MCP add_multi_item_purchase', () => {
+  const receipt = { items: [{ item: 'Echo Dot', qty: 1, unit_cost: 25 }, { item: 'Fire TV Stick', qty: 1, unit_cost: 40 }], store: 'QA Store', card_used: 'QA Credit Card', purchase_date: '2026-12-01' };
+
+  it('starts every item exempt when the store is marked, and not exempt otherwise', async () => {
+    const plain = await callTool('add_multi_item_purchase', receipt);
+    expect(plain.data.items.map((i) => purchase(i.id).tax_exempt)).toEqual([false, false]);
+    vendor().tax_exempt_place = true;
+    const marked = await callTool('add_multi_item_purchase', receipt);
+    expect(marked.isError).toBe(false);
+    expect(marked.data.items.map((i) => purchase(i.id).tax_exempt)).toEqual([true, true]);
+  });
+
+  it('an explicit tax_exempt wins over the store setting', async () => {
+    vendor().tax_exempt_place = true;
+    const res = await callTool('add_multi_item_purchase', { ...receipt, tax_exempt: false });
+    expect(res.data.items.map((i) => purchase(i.id).tax_exempt)).toEqual([false, false]);
+  });
+});
