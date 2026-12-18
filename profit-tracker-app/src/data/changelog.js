@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.69',
+    date: '2026-12-18',
+    notes: "The Automation page now shows everything ProfitTracker changes on its own (email, cash-out checks, shipping, recurring expenses and card updates) with why it happened and a Revert that sticks, and packages on their way are checked with the carrier every day at noon. Also new: a Paid to card for each marketplace and cash-out, a Tax-exempt purchases switch for stores, more tools for AI assistants, and fixes so Record Sale saves once and a short payment stays owed.",
+  },
+  {
     version: '1.68',
     date: '2026-12-10',
     notes: "Items that share a tracking number can now be moved to a new status all at once from Statuses or Shipping, with one Undo, and each item can still be changed on its own. Also new: Inventory tabs showing which cash-outs take the items you have in stock, and a note you can keep on your Dashboard.",
