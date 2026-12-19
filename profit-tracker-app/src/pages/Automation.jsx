@@ -36,7 +36,7 @@ function Segmented({ label, options, value, onPick, counts = {} }) {
           role="tab"
           aria-selected={value === id}
           onClick={() => onPick(id)}
-          className={`flex min-h-[36px] items-center gap-1.5 rounded-md px-3.5 text-[13px] font-semibold transition-colors ${value === id ? 'bg-white/[0.1] text-[var(--dp-text-primary)] shadow-sm' : 'text-gray-500 hover:text-[var(--dp-text-primary)]'}`}
+          className={`flex min-h-[36px] pointer-coarse:min-h-[44px] items-center gap-1.5 rounded-md px-3.5 text-[13px] font-semibold transition-colors ${value === id ? 'bg-white/[0.1] text-[var(--dp-text-primary)] shadow-sm' : 'text-gray-500 hover:text-[var(--dp-text-primary)]'}`}
         >
           {text}
           {counts[id] > 0 && <span className="min-w-[20px] rounded-full bg-[var(--dp-accent-solid)] px-1.5 text-center text-[11px] leading-5 text-white tabular-nums">{counts[id] > 99 ? '99+' : counts[id]}</span>}
@@ -90,7 +90,7 @@ function StatusLine({ lastRuns }) {
         <Zap size={14} aria-hidden="true" className="mr-1.5 inline-block align-[-2px]" />
         {parts.length ? parts.join(' · ') : 'Nothing has run on its own yet'}
       </p>
-      <Link to="/settings" state={{ tab: 'email' }} aria-label="Email automation settings" className="-mt-1.5 inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium text-[var(--dp-accent-text)] hover:bg-white/[0.05]">
+      <Link to="/settings" state={{ tab: 'email' }} aria-label="Email automation settings" className="-mt-1.5 inline-flex min-h-[36px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium text-[var(--dp-accent-text)] hover:bg-white/[0.05]">
         <Settings2 size={15} aria-hidden="true" /><span aria-hidden="true">Settings</span>
       </Link>
     </div>

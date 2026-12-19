@@ -137,7 +137,9 @@ router.post('/paid-to/:platformId', isAuthenticated, validateBody(paidToBody), a
     const userId = req.user.id;
     const platform = await ownPlace(userId, req.params.platformId);
     const cards = new Map((await debitCards(userId)).map((c) => [c.id, c.name]));
-    const blank = new Set((await blankPaidSales(prisma, userId, platform.id)).map((s) => s.id));
+    const blankSales = await blankPaidSales(prisma, userId, platform.id);
+    const blank = new Set(blankSales.map((s) => s.id));
+    const saleKey = new Map(blankSales.map((s) => [s.id, s.sale_group_id || s.id]));
     let fills;
     if (req.body.all) {
       const name = cards.get(platform.payout_payment_method_id);
@@ -180,7 +182,9 @@ router.post('/paid-to/:platformId', isAuthenticated, validateBody(paidToBody), a
         update: { state: 'dismissed', until: null },
       });
     }
-    res.json({ filled, skipped: skips.length, activity_id: activity?.id ?? null });
+    // Counted the way the To-Do counts them: items sold together are one sale.
+    const filledSales = Math.min(filled, new Set(fills.map((f) => saleKey.get(f.id))).size);
+    res.json({ filled: filledSales, skipped: skips.length, activity_id: activity?.id ?? null });
   } catch (err) {
     next(err);
   }
