@@ -19,6 +19,7 @@ const { getSettings: getEmailSettings, storesOff } = require('./email/settings')
 const { appCommitsPaused } = require('./cashouts/appCommits');
 const { isDeliveryReverted } = require('./deliveryRevert');
 const { CONNECTION_SELECT } = require('./cashouts/connectionSelect');
+const { DEBIT_TYPE } = require('./payoutDefaults');
 
 // How long something may sit before it becomes a to-do, in days.
 const THRESHOLDS = {
@@ -1075,7 +1076,7 @@ async function loadPaidTo(prisma, userId) {
   });
   if (!platforms.length) return [];
   const cards = await prisma.paymentMethod.findMany({
-    where: { id: { in: platforms.map((p) => p.payout_payment_method_id) }, user_id: userId, type: 'Debit' },
+    where: { id: { in: platforms.map((p) => p.payout_payment_method_id) }, user_id: userId, type: DEBIT_TYPE },
     select: { id: true, name: true },
   });
   const cardOf = new Map(cards.map((c) => [c.id, c]));

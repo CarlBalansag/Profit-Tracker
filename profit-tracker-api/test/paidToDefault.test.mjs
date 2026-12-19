@@ -208,3 +208,29 @@ describe('the past-sales To-Do', () => {
     expect((await api('GET', `/api/todos/paid-to/${ids.foreign}`)).status).toBe(404);
   });
 });
+
+// Cards saved by older versions have types like "Debit Card" (the card form
+// reads any type with "debit" in it as a debit card), so Paid to must take them.
+describe('a debit card saved with an older type name', () => {
+  const OLD_DEBIT = '77777777-7777-4777-8777-777777777774';
+  beforeEach(() => {
+    harness.db.paymentMethod.push({ id: OLD_DEBIT, user_id: ids.user, name: 'Old Checking', type: 'Debit Card' });
+  });
+
+  it('can be the Paid to card, fills a payment, and shows on the To-Do and Look at each', async () => {
+    expect((await api('PUT', `/api/platforms/${ids.platform}`, { payout_payment_method_id: OLD_DEBIT })).status).toBe(200);
+    expect(platform().payout_payment_method_id).toBe(OLD_DEBIT);
+
+    harness.db.sales[0].workflow_status = 'WAITING_FOR_PAYMENT';
+    await api('POST', '/api/sales/mark-paid-batch', { sale_ids: [ids.sale], payout_date: '2026-10-05', payout_amount: 273 });
+    expect(sale(ids.sale).payout_account).toBe('Old Checking');
+
+    const past = paidSale();
+    expect((await paidToItem()).detail).toMatch(/Old Checking/);
+    const list = await api('GET', `/api/todos/paid-to/${ids.platform}`);
+    expect(list.body.card).toMatchObject({ id: OLD_DEBIT });
+    expect(list.body.cards.map((x) => x.name)).toContain('Old Checking');
+    expect((await api('POST', `/api/todos/paid-to/${ids.platform}`, { all: true })).body).toMatchObject({ filled: 1 });
+    expect(sale(past).payout_account).toBe('Old Checking');
+  });
+});
