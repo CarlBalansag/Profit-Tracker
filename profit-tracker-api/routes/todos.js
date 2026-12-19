@@ -9,6 +9,7 @@ const { validateBody } = require('../middleware/validate');
 const { listTodos, blankPaidSales, PAID_TO_SKIP } = require('../services/todos');
 const { trackChange } = require('../services/activityLog');
 const { resolveReviewItem } = require('../services/statusReview');
+const { DEBIT_TYPE } = require('../services/payoutDefaults');
 
 const router = express.Router();
 
@@ -100,7 +101,7 @@ async function ownPlace(userId, platformId) {
   if (!platform) throw Object.assign(new Error('Marketplace or cash-out not found'), { status: 404 });
   return platform;
 }
-const debitCards = (userId) => prisma.paymentMethod.findMany({ where: { user_id: userId, type: 'Debit' }, select: { id: true, name: true }, orderBy: { name: 'asc' } });
+const debitCards = (userId) => prisma.paymentMethod.findMany({ where: { user_id: userId, type: DEBIT_TYPE }, select: { id: true, name: true }, orderBy: { name: 'asc' } });
 
 router.get('/paid-to/:platformId', isAuthenticated, async (req, res, next) => {
   try {

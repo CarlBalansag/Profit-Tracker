@@ -5,7 +5,7 @@ import { usePaymentMethods } from '../../hooks/useApi';
 // A sale paid with no Paid to gets this card; past ones show on the To-Do.
 export default function PaidToSelect({ value, onChange, accent = 'green' }) {
   const { data: methods = [], isLoading } = usePaymentMethods();
-  const debits = methods.filter((m) => m.type === 'Debit');
+  const debits = methods.filter((m) => /debit/i.test(m.type || '')) // older cards: "Debit Card";
   const missing = value && !isLoading && !debits.some((m) => m.id === value);
   return (
     <div>
