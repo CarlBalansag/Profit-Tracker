@@ -36,7 +36,7 @@ function Segmented({ label, options, value, onPick, counts = {} }) {
           role="tab"
           aria-selected={value === id}
           onClick={() => onPick(id)}
-          className={`flex min-h-[36px] pointer-coarse:min-h-[44px] items-center gap-1.5 rounded-md px-3.5 text-[13px] font-semibold transition-colors ${value === id ? 'bg-white/[0.1] text-[var(--dp-text-primary)] shadow-sm' : 'text-gray-500 hover:text-[var(--dp-text-primary)]'}`}
+          className={`flex min-h-[36px] pointer-coarse:h-11 items-center gap-1.5 rounded-md px-3.5 text-[13px] font-semibold transition-colors ${value === id ? 'bg-white/[0.1] text-[var(--dp-text-primary)] shadow-sm' : 'text-gray-500 hover:text-[var(--dp-text-primary)]'}`}
         >
           {text}
           {counts[id] > 0 && <span className="min-w-[20px] rounded-full bg-[var(--dp-accent-solid)] px-1.5 text-center text-[11px] leading-5 text-white tabular-nums">{counts[id] > 99 ? '99+' : counts[id]}</span>}
