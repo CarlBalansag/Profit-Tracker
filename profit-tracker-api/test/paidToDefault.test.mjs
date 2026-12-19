@@ -234,3 +234,15 @@ describe('a debit card saved with an older type name', () => {
     expect(sale(past).payout_account).toBe('Old Checking');
   });
 });
+
+describe('items sold together', () => {
+  it('count as one sale on the To-Do and in what Fill all reports', async () => {
+    setDefault();
+    const group = '99999999-9999-4999-8999-999999999991';
+    const a = paidSale({ sale_group_id: group }); const b = paidSale({ sale_group_id: group }); const single = paidSale();
+    expect((await paidToItem()).count).toBe(2);
+    const result = await api('POST', `/api/todos/paid-to/${ids.platform}`, { all: true });
+    expect(result.body).toMatchObject({ filled: 2 });
+    expect([sale(a), sale(b), sale(single)].map((s) => s.payout_account)).toEqual(['QA Debit', 'QA Debit', 'QA Debit']);
+  });
+});
