@@ -21,6 +21,7 @@ const bookkeeping = require('../services/bookkeeping');
 const { normalizeExternalId, findExpenseByExternalId, duplicateError, isExternalIdConflict } = require('../services/expenseExternalId');
 const { MANUAL_EXPENSE_CATEGORIES, normalizeExpenseCategory } = require('../services/expenseCategories');
 const statusTransitions = require('../services/statusTransitions');
+const { boxesPatch } = require('../services/saleTracking');
 const { nextOnHand } = require('../services/transactionEdit');
 const { cancelPurchase } = require('../services/cancelPurchase');
 const { saleTaxFields } = require('../services/saleTax');
@@ -366,6 +367,8 @@ async function updateSaleShipment(tx, userId, existing, { tracking_number, carri
     Object.assign(data, advance);
     if (advance.workflow_status) changes.push({ field: 'workflow_status', oldValue: existing.workflow_status, newValue: advance.workflow_status });
     if (newTracking !== existing.tracking_number) { data.tracking_number = newTracking; changes.push({ field: 'tracking_number', oldValue: existing.tracking_number, newValue: newTracking }); }
+    // Without its first number the box has no second one either.
+    if (data.tracking_number !== undefined && existing.handoff_tracking_numbers?.length) Object.assign(data, boxesPatch(existing, { tracking_number: newTracking }));
   }
   if (carrier !== undefined) {
     const newCarrier = carrier || null;
@@ -1204,14 +1207,28 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       sale_date: strictDate.optional(),
       platform: z.string().min(1).optional().describe('Existing marketplace/cashout name -- the sale\'s buyer. Must already exist (see list_sales for names in use).'),
       tracking_number: z.string().optional().describe('Outbound tracking number. Empty string clears it.'),
+      handoff_tracking_number: z.string().max(100).optional().describe('For a label with two numbers (FedEx SmartPost / Ground Economy, DHL eCommerce): the USPS number the box finishes its trip under. tracking_number is the first carrier\'s. Both are one package. Empty string clears it.'),
       carrier: z.string().optional().describe('Empty string clears it. Auto-detected from the tracking number when not set.'),
       notes: z.string().max(2000).optional().describe('Legacy single note field. Prefer add_note, which keeps a dated history of notes.'),
     }).strict(),
-  }, async ({ sale_id, price, fees, shipping, label_paid_with, qty, sale_date, platform, tracking_number, carrier, notes }) => {
+  }, async ({ sale_id, price, fees, shipping, label_paid_with, qty, sale_date, platform, tracking_number, handoff_tracking_number, carrier, notes }) => {
+    // The items of one sale share their boxes: a second number set or cleared
+    // here changes on the rest too, in the same change (one Undo).
+    const boxSiblings = async (t) => {
+      if (handoff_tracking_number === undefined) return [];
+      const own = await t.sales.findUnique({ where: { id: sale_id }, select: { sale_group_id: true } });
+      return own?.sale_group_id
+        ? t.sales.findMany({ where: { sale_group_id: own.sale_group_id, id: { not: sale_id }, inventory: { user_id: userId } } })
+        : [];
+    };
     try {
       const { result, activity } = await prisma.$transaction(async (tx) => track(tx, {
         action: 'edit', recordType: 'sale', recordId: sale_id,
-        refs: (t) => saleRefs(t, sale_id),
+        refs: async (t) => {
+          const refs = await saleRefs(t, sale_id);
+          const others = await boxSiblings(t);
+          return { inventory: [...new Set([...(refs.inventory || []), ...others.map((s) => s.inventory_id)])], sales: [sale_id, ...others.map((s) => s.id)] };
+        },
       }, async () => {
         const existing = await tx.sales.findUnique({ where: { id: sale_id }, include: { inventory: true } });
         if (!existing || existing.inventory.user_id !== userId) {
@@ -1264,6 +1281,23 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           if (advance.workflow_status) changes.push({ field: 'workflow_status', oldValue: existing.workflow_status, newValue: advance.workflow_status });
           if (newTracking !== existing.tracking_number) { data.tracking_number = newTracking; changes.push({ field: 'tracking_number', oldValue: existing.tracking_number, newValue: newTracking }); }
         }
+        // The second number of the sale's first box; the other boxes keep theirs.
+        if (handoff_tracking_number !== undefined || data.tracking_number !== undefined) {
+          const [, ...otherHandoffs] = existing.handoff_tracking_numbers || [];
+          const boxes = boxesPatch(existing, {
+            tracking_number: data.tracking_number,
+            ...(handoff_tracking_number !== undefined ? { handoff_tracking_numbers: [handoff_tracking_number, ...otherHandoffs] } : {}),
+          });
+          if (handoff_tracking_number?.trim() && !boxes.handoff_tracking_numbers[0]) {
+            throw Object.assign(new Error('handoff_tracking_number needs a different tracking_number on the sale: the first carrier\'s'), { toolError: true });
+          }
+          for (const field of ['extra_tracking_numbers', 'handoff_tracking_numbers']) {
+            const before = existing[field] || [];
+            if (!boxes[field] || JSON.stringify(boxes[field]) === JSON.stringify(before)) continue;
+            data[field] = boxes[field];
+            changes.push({ field, oldValue: before.filter(Boolean).join(', ') || null, newValue: boxes[field].filter(Boolean).join(', ') || null });
+          }
+        }
         if (carrier !== undefined) {
           const newCarrier = carrier || null;
           if (newCarrier !== existing.carrier) { data.carrier = newCarrier; changes.push({ field: 'carrier', oldValue: existing.carrier, newValue: newCarrier }); }
@@ -1283,9 +1317,14 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         if (claim.count !== 1) throw Object.assign(new Error('Sale changed while saving. Reload and retry.'), { status: 409 });
 
         await recordChanges(tx, userId, 'Sales', sale_id, changes);
+        const boxFields = ['extra_tracking_numbers', 'handoff_tracking_numbers'].filter((field) => data[field]);
+        for (const other of boxFields.length ? await boxSiblings(tx) : []) {
+          await tx.sales.update({ where: { id: other.id }, data: Object.fromEntries(boxFields.map((field) => [field, data[field]])) });
+          await recordChanges(tx, userId, 'Sales', other.id, changes.filter((c) => boxFields.includes(c.field)));
+        }
         return tx.sales.findUnique({ where: { id: sale_id } });
       }));
-      await logWrite(userId, apiKeyId, 'update_sale', { sale_id, price, fees, shipping, label_paid_with, qty, sale_date, platform, tracking_number, carrier, notes });
+      await logWrite(userId, apiKeyId, 'update_sale', { sale_id, price, fees, shipping, label_paid_with, qty, sale_date, platform, tracking_number, handoff_tracking_number, carrier, notes });
       return jsonResult({
         id: result.id,
         activity_id: activity?.id ?? null,
@@ -1297,6 +1336,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         sale_date: toDateOnly(result.sale_date),
         platform_id: result.platform_id,
         tracking_number: result.tracking_number,
+        handoff_tracking_number: result.handoff_tracking_numbers?.[0] || null,
         carrier: resolveCarrier(result.carrier, result.tracking_number, result.tracking_info),
         status: result.workflow_status || result.status,
         notes: result.notes,
@@ -1641,11 +1681,12 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       label_paid_with: z.string().optional().describe('Existing card or account the label was bought with. Leave out when it came out of the payout.'),
       tracking_number: z.string().optional(),
       extra_tracking_numbers: z.array(z.string().min(1)).max(20).optional().describe('More boxes in the same shipment.'),
+      handoff_tracking_number: z.string().max(100).optional().describe('For a label with two numbers (FedEx SmartPost / Ground Economy, DHL eCommerce): the USPS number the box finishes its trip under. tracking_number is the first carrier\'s. Both are one package.'),
       request_id: z.string().uuid('request_id must be a UUID').optional().describe('A new UUID for each thing you mean to save. If you retry (say after a timeout) send the same request_id: nothing is saved twice, and the first answer comes back with repeated: true.'),
     }).strict(),
   }, async (args) => {
     try {
-      const { items, platform, sale_date, fees, shipping, label_paid_with, tracking_number, extra_tracking_numbers, request_id } = args;
+      const { items, platform, sale_date, fees, shipping, label_paid_with, tracking_number, extra_tracking_numbers, handoff_tracking_number, request_id } = args;
       const ids = items.map((it) => it.inventory_id);
       if (new Set(ids).size !== ids.length) throw catchupError('An item is in this sale twice. Use its quantity instead.');
       const owned = await prisma.inventory.findMany({ where: { id: { in: ids }, user_id: userId }, select: { id: true, product_name: true } });
@@ -1656,10 +1697,12 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       const feeSplit = splitByWeight(fees || 0, weights);
       const shipSplit = splitByWeight(shipping || 0, weights);
       const { saleCreateFields, claimStock } = require('./sales');
+      if (handoff_tracking_number?.trim() && !tracking_number?.trim()) throw catchupError('handoff_tracking_number needs tracking_number too: the first carrier\'s number.');
       const rows = items.map((it, i) => saleCreateFields({
         inventory_id: it.inventory_id, platform_id: platformRecord.id, quantity: it.qty, unit_price: it.sale_price,
         commission_fee: feeSplit[i], sale_shipping: shipSplit[i], sale_shipping_payment_method_id: labelCard ? labelCard.id : null,
         sale_date, tracking_number: tracking_number || null, extra_tracking_numbers: extra_tracking_numbers || [],
+        handoff_tracking_numbers: handoff_tracking_number ? [handoff_tracking_number] : [],
       }, platformRecord));
       const groupId = require('crypto').randomUUID();
       const names = ids.map((id) => owned.find((o) => o.id === id).product_name);
@@ -1794,9 +1837,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       const key = normalizeTracking(tracking_number);
       const rows = kind === 'purchase'
         ? await prisma.inventory.findMany({ where: { user_id: userId }, select: { id: true, tracking_number: true } })
-        : await prisma.sales.findMany({ where: { inventory: { user_id: userId } }, select: { id: true, tracking_number: true, extra_tracking_numbers: true, workflow_status: true, paid_at: true, inventory: { select: { product_name: true } } } });
+        : await prisma.sales.findMany({ where: { inventory: { user_id: userId } }, select: { id: true, tracking_number: true, extra_tracking_numbers: true, handoff_tracking_numbers: true, workflow_status: true, paid_at: true, inventory: { select: { product_name: true } } } });
       const inBox = rows.filter((r) => normalizeTracking(r.tracking_number) === key
-        || (r.extra_tracking_numbers || []).some((n) => normalizeTracking(n) === key));
+        || [...(r.extra_tracking_numbers || []), ...(r.handoff_tracking_numbers || [])].some((n) => normalizeTracking(n) === key));
       if (!inBox.length) throw catchupError(`No ${kind} has tracking number ${tracking_number.trim()}.`);
       if (inBox.length > TRACKING_MAX_ITEMS) {
         throw catchupError(`${inBox.length} ${kind === 'purchase' ? 'purchases' : 'sales'} have this tracking number, more than ${TRACKING_MAX_ITEMS} can change at once. Change them in the app.`);

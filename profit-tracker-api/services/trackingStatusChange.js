@@ -50,7 +50,7 @@ const bodySchema = z.object({
 const requestError = (status, message) => Object.assign(new Error(message), { status });
 
 const sharesTracking = (record, key) => normalizeTracking(record.tracking_number) === key
-  || (record.extra_tracking_numbers || []).some((number) => normalizeTracking(number) === key);
+  || [...(record.extra_tracking_numbers || []), ...(record.handoff_tracking_numbers || [])].some((number) => normalizeTracking(number) === key);
 
 const productNameOf = (kind, record) => (kind === 'inventory'
   ? record.product_name

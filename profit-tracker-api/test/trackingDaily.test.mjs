@@ -475,3 +475,67 @@ describe('startDailyTracking', () => {
     await daily.idle();
   });
 });
+
+describe('a box that changes carrier (FedEx, then USPS)', () => {
+  const handoff = (fields = {}) => {
+    const owner = purchase({ receiving_status: 'ON_HAND', tracking_number: null });
+    return sale(owner.id, { tracking_number: FEDEX, handoff_tracking_numbers: [USPS], ...fields });
+  };
+
+  it('is delivered when USPS says so', async () => {
+    const s = handoff();
+    const result = await run({ FedEx: client(), USPS: client({ [USPS]: { status: 'Delivered' } }) });
+    expect(result.delivered).toBe(1);
+    expect(byId('sales', s.id).workflow_status).not.toBe('OUTBOUND');
+    expect(activity().at(-1).detail.reason).toMatchObject({ carrier: 'USPS', tracking_number: USPS });
+  });
+
+  it('USPS asking to slow down pauses USPS only: FedEx is saved and nothing is held', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = handoff();
+    const other = handoff({ tracking_number: '123456789013' });
+    const usps = client({ [USPS]: Object.assign(new Error('slow'), { status: 429 }) });
+    const result = await run({ FedEx: client(), USPS: usps });
+    expect(result.paused).toBe(0);
+    expect(lookups(usps)).toBe(1);
+    expect(byId('sales', s.id).tracking_info).toMatchObject({ status: 'In Transit' });
+    expect(byId('sales', other.id).tracking_info).toMatchObject({ status: 'In Transit' });
+  });
+
+  it('is followed by USPS alone when the first carrier cannot be looked up, once a day', async () => {
+    const s = handoff({ tracking_number: '1234567890' }); // DHL: no API
+    const usps = client({ [USPS]: { status: 'In Transit' } });
+    await run({ USPS: usps });
+    daily.resetDailyTracking();
+    await run({ USPS: usps });
+    expect(lookups(usps)).toBe(1);
+    expect(byId('sales', s.id).extra_tracking_info[USPS]).toMatchObject({ status: 'In Transit' });
+  });
+
+  it('USPS is still asked when the FedEx lookup fails, and FedEx\'s last answer stays', async () => {
+    const s = handoff({ tracking_info: { trackable: true, status: 'In Transit', checkedAt: '2026-12-01T17:30:00Z' } });
+    const result = await run({ FedEx: client({ [FEDEX]: new Error('down') }), USPS: client({ [USPS]: { status: 'Out for Delivery' } }) });
+    expect(result.delivered).toBe(0);
+    expect(byId('sales', s.id).extra_tracking_info[USPS]).toMatchObject({ status: 'Out for Delivery' });
+    expect(byId('sales', s.id).tracking_info).toMatchObject({ trackable: true, status: 'In Transit' });
+  });
+
+  it('a first carrier that refused the number is not asked again; USPS is', async () => {
+    const s = handoff({ tracking_info: { trackable: false, reason: 'restricted', checkedAt: '2026-12-01T17:30:00Z' } });
+    const fedex = client(); const usps = client({ [USPS]: { status: 'Delivered' } });
+    await run({ FedEx: fedex, USPS: usps });
+    expect(lookups(fedex)).toBe(0);
+    expect(byId('sales', s.id).workflow_status).not.toBe('OUTBOUND');
+  });
+
+  it('a USPS problem is logged once, under the USPS number', async () => {
+    handoff();
+    const clients = { FedEx: client(), USPS: client({ [USPS]: { status: 'Exception' } }) };
+    await run(clients);
+    daily.resetDailyTracking();
+    await run(clients, { now: at('2026-12-17T17:30:00Z') });
+    const problems = activity().filter((entry) => entry.detail.action === 'carrier_problem');
+    expect(problems).toHaveLength(1);
+    expect(problems[0].detail.reason).toMatchObject({ carrier: 'USPS', tracking_number: USPS });
+  });
+});

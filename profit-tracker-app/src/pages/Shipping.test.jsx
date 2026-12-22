@@ -572,6 +572,20 @@ describe('checking each extra box', () => {
   });
 });
 
+describe('a box that changes carrier', () => {
+  it('shows where it is now: the USPS status once USPS has it', () => {
+    setData({ sales: [saleRecord({
+      workflow_status: 'OUTBOUND', tracking_number: '387200000148', tracking_info: { carrier: 'FedEx', trackable: true, status: 'In Transit' },
+      handoff_tracking_numbers: ['9261290100000000000018'],
+      extra_tracking_info: { '9261290100000000000018': { carrier: 'USPS', trackable: true, status: 'Out for Delivery' } },
+    })] });
+    render(<Shipping />);
+    expect(inSection(OUTBOUND).getByText('Out for Delivery')).toBeTruthy();
+    expect(inSection(OUTBOUND).getByText('FedEx · Handed to USPS')).toBeTruthy();
+    expect(inSection(OUTBOUND).queryByText('In Transit')).toBeNull();
+  });
+});
+
 describe('Shipping item names', () => {
   it('open the purchase or sale tapped, and the row\x27s Save still saves', async () => {
     setData({

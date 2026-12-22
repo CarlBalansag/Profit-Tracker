@@ -85,6 +85,16 @@ describe('Edit Transaction: sale tracking, boxes, type and payment', () => {
     expect(savedSale()).toMatchObject({ tracking_number: '1Z999AA10123456784', extra_tracking_numbers: ['9400111899223344556677'] });
   });
 
+  it('sends a second carrier with its own box, and keeps it there when another box goes', async () => {
+    const USPS = '9261290100000000000018';
+    const onClose = await openModal({ extra_tracking_numbers: ['TBA337081833547', '387200000148'], handoff_tracking_numbers: ['', '', USPS] });
+    expect(screen.getByLabelText("Second carrier's tracking number, box 3")).toHaveValue(USPS);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove box 2' }));
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(savedSale()).toMatchObject({ extra_tracking_numbers: ['387200000148'], handoff_tracking_numbers: ['', USPS] });
+  });
+
   it('clearing the number clears the boxes too', async () => {
     await openModal();
     fireEvent.change(screen.getByLabelText('Sale tracking number'), { target: { value: '' } });

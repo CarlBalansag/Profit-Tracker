@@ -3,7 +3,7 @@ const { requireOwned, resolveStoreAccountUpdate } = require('./ownership');
 const statusTransitions = require('./statusTransitions');
 const { saleTaxFields } = require('./saleTax');
 const { cashbackAfterEdit } = require('./decimalFinance');
-const { cleanExtraTracking } = require('./saleTracking');
+const { cleanBoxes, boxesPatch } = require('./saleTracking');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const dateValue = value => value ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00.000Z` : value) : null;
@@ -58,10 +58,11 @@ function saleTrackingEdit(existing, sale, data) {
     Object.assign(patch, advanced.data);
     if (advanced.data.workflow_status) patch.workflow_status_changed_at = new Date();
   }
-  if (sale.extra_tracking_numbers !== undefined) {
-    const main = number !== undefined ? number : existing.tracking_number;
-    patch.extra_tracking_numbers = main ? cleanExtraTracking(sale.extra_tracking_numbers, main) : [];
-  }
+  const main = number !== undefined ? number : existing.tracking_number;
+  const boxes = boxesPatch(existing, { ...sale, tracking_number: number });
+  if (main) Object.assign(patch, boxes);
+  // No first number: this window has no boxes to save either.
+  else for (const key of Object.keys(boxes)) patch[key] = [];
   return patch;
 }
 
@@ -184,10 +185,10 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
       });
       if (saleClaim.count !== 1) throw fail(409, 'Sale changed while saving. Reload and retry.');
       // The items of one sale share their boxes, as in the sale's own edit.
-      if (data.extra_tracking_numbers !== undefined && before.sale_group_id) {
+      if ((sale.extra_tracking_numbers !== undefined || sale.handoff_tracking_numbers !== undefined) && before.sale_group_id) {
         await tx.sales.updateMany({
           where: { sale_group_id: before.sale_group_id, id: { not: before.id }, inventory: { user_id: userId } },
-          data: { extra_tracking_numbers: data.extra_tracking_numbers },
+          data: { extra_tracking_numbers: data.extra_tracking_numbers, handoff_tracking_numbers: data.handoff_tracking_numbers },
         });
       }
     }
@@ -215,6 +216,7 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
       await tx.sales.create({
         data: {
           ...writable(payload.newSale, createSale),
+          ...cleanBoxes(payload.newSale.tracking_number, payload.newSale.extra_tracking_numbers, payload.newSale.handoff_tracking_numbers),
           ...saleTaxFields(newSalePlatform, payload.newSale),
           inventory_id: inventoryId,
           sale_date: dateValue(payload.newSale.sale_date) || new Date(),

@@ -86,17 +86,17 @@ async function saveReceivedRows(userId, connection, rawRows) {
   return { saved: rows.length, baseline };
 }
 
-const saleKeys = (s) => [s.tracking_number, ...(s.extra_tracking_numbers || []), s.inventory?.tracking_number]
+const saleKeys = (s) => [s.tracking_number, ...(s.extra_tracking_numbers || []), ...(s.handoff_tracking_numbers || []), s.inventory?.tracking_number]
   .map(trackingKey).filter(Boolean);
 
 const SALE_SELECT = {
   id: true, quantity: true, refunded_qty: true, unit_price: true, sale_group_id: true, workflow_status: true, paid_at: true,
-  tracking_number: true, extra_tracking_numbers: true,
+  tracking_number: true, extra_tracking_numbers: true, handoff_tracking_numbers: true,
   inventory: { select: { purchase_date: true, tracking_number: true } },
 };
 
 // The user's sales (not voided) shipped with any of these tracking numbers --
-// the sale's own, its extra boxes or its purchase's -- plus the other lines of
+// the sale's own, its extra boxes, either carrier's number of a box, or its purchase's -- plus the other lines of
 // their multi-item sales. Each key maps to the units (buildUnits) it touches.
 async function loadCandidateUnits(userId, trackingKeys, client = prisma) {
   const keys = [...new Set((trackingKeys || []).map(trackingKey).filter(Boolean))];
@@ -111,6 +111,7 @@ async function loadCandidateUnits(userId, trackingKeys, client = prisma) {
       OR: [
         { tracking_number: { in: keys, mode: 'insensitive' } },
         { extra_tracking_numbers: { hasSome: [...keys, ...keys.map((k) => k.toLowerCase())] } },
+        { handoff_tracking_numbers: { hasSome: [...keys, ...keys.map((k) => k.toLowerCase())] } },
         { inventory: { tracking_number: { in: keys, mode: 'insensitive' } } },
       ],
     },

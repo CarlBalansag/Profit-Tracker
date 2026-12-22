@@ -125,6 +125,8 @@ export function saleRow(inv, sale) {
     paidAmount: sale.paid_amount != null ? Number(sale.paid_amount) : null,
     payoutAccount: sale.payout_account || '',
     extraSaleTracking: sale.extra_tracking_numbers || [],
+    // Second numbers of boxes that change carrier (FedEx, then USPS).
+    handoffTracking: (sale.handoff_tracking_numbers || []).filter(Boolean),
   };
 }
 

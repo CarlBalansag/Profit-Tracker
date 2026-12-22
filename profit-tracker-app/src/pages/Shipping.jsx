@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { RefreshCw, ExternalLink, Save, ChevronRight, Pencil } from 'lucide-react';
 import LoadError from '../components/UI/LoadError';
 import ExtraBoxes from '../components/Sales/ExtraBoxes';
+import { handoffNumber, handoffSteps } from '../utils/handoff';
 import { NOT_TRACKABLE_MESSAGE } from '../utils/trackingStatus';
 import ItemNameButton from '../components/UI/ItemNameButton';
 import { useShownAccount } from '../hooks/useShownAccount';
@@ -64,6 +65,11 @@ function storeAccountOf(sale, shownAccount) {
   const store = sale.inventory?.vendor?.name;
   return store ? `from ${store} · ${account}` : `from ${account}`;
 }
+
+// The number and last check that say where a row's package is now: the second
+// carrier's once it has the box, else the row's own.
+const currentTracking = (row) => handoffSteps(row.sale)?.current
+  ?? { number: row.trackingNumber, info: row.trackingInfo };
 
 // ─── Status cell ────────────────────────────────────────────────────────────────
 function TrackingStatusCell({ trackingNumber, trackingInfo }) {
@@ -155,6 +161,7 @@ function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving, inP
   const [value, setValue] = useState(row.trackingNumber || '');
   const chip = detectCarrier(row.trackingNumber);
   const url = carrierTrackingUrl(chip?.label, row.trackingNumber);
+  const current = currentTracking(row);
 
   const startEdit = () => { setValue(row.trackingNumber || ''); setEditing(true); };
   // Cancel throws the draft away: the row goes back to showing the stored number
@@ -245,7 +252,7 @@ function TrackedRow({ row, onCheck, checking, checkDisabled, onSave, saving, inP
       {showSentTo && <SentToCell sentTo={row.sentTo} />}
       <td className={CELL_MID}>
         <CellLabel>Status</CellLabel>
-        <TrackingStatusCell trackingNumber={row.trackingNumber} trackingInfo={row.trackingInfo} />
+        <TrackingStatusCell trackingNumber={current.number} trackingInfo={current.info} />
       </td>
       <td className={CELL_LAST}>
         <div className="flex items-center md:justify-end gap-2">
@@ -292,6 +299,9 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
   const first = items[0];
   const chip = detectCarrier(first.trackingNumber);
   const url = carrierTrackingUrl(chip?.label, first.trackingNumber);
+  // The item that carries the box's second number, when one does.
+  const boxRow = items.find(r => r.sale && handoffNumber(r.sale)) || first;
+  const current = currentTracking(boxRow);
   const combinedQty = items.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
   const sameProduct = items.every(r => r.product === first.product);
   // Items of one sale (or sold to the same place) say where they went.
@@ -339,11 +349,11 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
             </button>
           )}
           <p className="text-xs text-gray-400 mt-1 tabular-nums break-all">{first.trackingNumber}</p>
-          {first.sale && (
+          {boxRow.sale && (
             <ExtraBoxes
-              sale={first.sale}
-              onCheckBox={onCheckBox && (n => onCheckBox(first.id, n))}
-              checkingBox={checkingBoxes?.get(first.id) ?? null}
+              sale={boxRow.sale}
+              onCheckBox={onCheckBox && (n => onCheckBox(boxRow.id, n))}
+              checkingBox={checkingBoxes?.get(boxRow.id) ?? null}
               checkDisabled={checkDisabled}
             />
           )}
@@ -351,7 +361,7 @@ function GroupedTrackedRow({ items, onCheck, checkingIds, checkDisabled, onSave,
         {showSentTo && <SentToCell sentTo={places.join(', ')} />}
         <td className={CELL_MID}>
           <CellLabel>Status</CellLabel>
-          <TrackingStatusCell trackingNumber={first.trackingNumber} trackingInfo={first.trackingInfo} />
+          <TrackingStatusCell trackingNumber={current.number} trackingInfo={current.info} />
         </td>
         <td className={CELL_LAST}>
           <div className="flex items-center md:justify-end gap-2" onClick={e => e.stopPropagation()}>

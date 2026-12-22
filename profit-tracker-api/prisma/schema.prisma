@@ -513,6 +513,11 @@ model Sales {
   // carrier check is in extra_tracking_info, keyed by its number.
   extra_tracking_numbers          String[]           @default([])
   extra_tracking_info             Json?
+  // The second number of a box that changes carrier on the way (FedEx, then
+  // USPS), in box order: slot 0 is tracking_number's box, slot n is
+  // extra_tracking_numbers[n-1]'s. "" = that box has none, [] = no box has.
+  // Their last checks are in extra_tracking_info too, keyed by number.
+  handoff_tracking_numbers        String[]           @default([])
   tracking_info                   Json?
   notes                           String?
   cashout_commitment              CashoutCommitment?

@@ -95,5 +95,5 @@ export function loadColumnOrder(storage) {
 // buy row, what the sale went out under on a sale row.
 export function rowTrackingNumbers(row) {
   if (!row.isSale) return row.tracking_number ? [row.tracking_number] : [];
-  return [row.saleTracking, ...(row.extraSaleTracking || [])].filter(Boolean);
+  return [row.saleTracking, ...(row.extraSaleTracking || []), ...(row.handoffTracking || [])].filter(Boolean);
 }

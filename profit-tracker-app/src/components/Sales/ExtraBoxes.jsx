@@ -5,11 +5,14 @@ import { apiFetch, useInvalidate } from '../../hooks/useApi';
 import { detectCarrier, carrierTrackingUrl } from '../../utils/carrier';
 import { inputCls } from '../../utils/formHelpers';
 import { trackingResultText } from '../../utils/trackingStatus';
+import CarrierHandoff from './CarrierHandoff';
 
 // A sale shipped in more than one box: the boxes beyond its first tracking
 // number, each with what its last carrier check said, and a way to add,
 // change or remove them. The sale counts as delivered once every box is.
 // Saving on one item of a sale changes the boxes on every item of it.
+// Every box, the first included, can also change carrier on the way
+// (CarrierHandoff).
 // With onCheckBox (the Shipping page) each box gets its own Check Status;
 // checkingBox is the number being checked right now.
 export default function ExtraBoxes({ sale, onCheckBox, checkingBox = null, checkDisabled = false }) {
@@ -93,17 +96,22 @@ export default function ExtraBoxes({ sale, onCheckBox, checkingBox = null, check
 
   if (!extras.length) {
     return (
-      <button
-        type="button"
-        onClick={(e) => { e.stopPropagation(); start(); }}
-        className="mt-1.5 flex w-fit items-center gap-1 text-xs font-medium text-[var(--dp-accent-text)] hover:underline"
-      >
-        <Plus className="w-3 h-3" aria-hidden="true" /> Add another box
-      </button>
+      <>
+        <CarrierHandoff sale={sale} />
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); start(); }}
+          className="mt-1.5 flex w-fit items-center gap-1 text-xs font-medium text-[var(--dp-accent-text)] hover:underline"
+        >
+          <Plus className="w-3 h-3" aria-hidden="true" /> Add another box
+        </button>
+      </>
     );
   }
 
   return (
+    <>
+    <CarrierHandoff sale={sale} />
     <div className="mt-2" onClick={e => e.stopPropagation()}>
       <div className="flex items-center gap-1.5">
         <Package className="w-3.5 h-3.5 text-gray-500" aria-hidden="true" />
@@ -145,10 +153,12 @@ export default function ExtraBoxes({ sale, onCheckBox, checkingBox = null, check
                   <RefreshCw className={`w-3 h-3 ${checking ? 'animate-spin' : ''}`} aria-hidden="true" />
                 </button>
               )}
+              <CarrierHandoff sale={sale} slot={i + 1} />
             </li>
           );
         })}
       </ul>
     </div>
+    </>
   );
 }

@@ -2,6 +2,8 @@
 // Docs: https://developer.ups.com/api/reference/oauth/client-credentials
 //       https://developer.ups.com/api/reference/tracking
 
+const { toPostOffice } = require('./detect');
+
 const TOKEN_URL = 'https://onlinetools.ups.com/security/v1/oauth/token';
 const TRACK_URL = 'https://onlinetools.ups.com/api/track/v1/details';
 
@@ -32,7 +34,8 @@ async function getAccessToken() {
 // Maps a UPS activity's status description into our short normalized status string.
 function normalizeStatus(description = '') {
   const d = description.toLowerCase();
-  if (d.includes('delivered')) return 'Delivered';
+  // SurePost: "delivered" to the post office is UPS's end of the trip only.
+  if (d.includes('delivered')) return toPostOffice(d) ? 'In Transit' : 'Delivered';
   if (d.includes('out for delivery')) return 'Out for Delivery';
   if (d.includes('exception') || d.includes('delay')) return 'Exception';
   if (d.includes('pickup') || d.includes('order processed') || d.includes('label')) return 'Pre-Transit';
@@ -82,7 +85,7 @@ async function trackByNumber(trackingNumber) {
     .filter(e => e.date)
     .sort((a, b) => new Date(b.date) - new Date(a.date));
 
-  const deliveredEvent = events.find(e => e.description.toLowerCase().includes('delivered'));
+  const deliveredEvent = events.find(e => normalizeStatus(e.description) === 'Delivered');
   // "SDD" = Scheduled Delivery Date — UPS's estimated-arrival field for
   // packages still in transit.
   const estimatedDelivery = packageDateIso(pkg?.deliveryDate?.find(d => d.type === 'SDD')?.date);
@@ -95,4 +98,4 @@ async function trackByNumber(trackingNumber) {
   };
 }
 
-module.exports = { isConfigured, trackByNumber };
+module.exports = { isConfigured, trackByNumber, normalizeStatus };

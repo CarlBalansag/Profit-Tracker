@@ -80,14 +80,15 @@ router.get('/', isAuthenticated, async (req, res, next) => {
 // A new sale's workflow and stored fields, from the request body. Shared by
 // POST / (one item) and POST /batch (several items sold together).
 // More boxes: blanks, repeats and the first box's own number left out.
-const { cleanExtraTracking } = require('../services/saleTracking');
+const { cleanBoxes, cleanTracking, boxesPatch } = require('../services/saleTracking');
 
 function saleCreateFields(body, platform) {
   const {
     inventory_id, platform_id, buyer_id, quantity, unit_price, commission_fee, sale_shipping,
     sale_shipping_payment_method_id, sale_date, payout_date, status, taxable, sale_tax_collected,
-    customer_tax_exempt, exemption_type, tracking_number, extra_tracking_numbers,
+    customer_tax_exempt, exemption_type, extra_tracking_numbers, handoff_tracking_numbers,
   } = body;
+  const tracking_number = cleanTracking(body.tracking_number);
   const saleQty = parseInt(quantity, 10) || 1;
   // The platform's preset is copied onto the sale now, so changing that
   // platform's default workflow later never rewrites this sale.
@@ -123,8 +124,8 @@ function saleCreateFields(body, platform) {
       ...workflowData,
       ...saleTaxFields(platform, { taxable, customer_tax_exempt, exemption_type }),
       sale_tax_collected: parseFloat(sale_tax_collected) || 0,
-      tracking_number: tracking_number || null,
-      extra_tracking_numbers: cleanExtraTracking(extra_tracking_numbers, tracking_number),
+      tracking_number,
+      ...cleanBoxes(tracking_number, extra_tracking_numbers, handoff_tracking_numbers),
     },
   };
 }
@@ -191,7 +192,7 @@ router.post('/', isAuthenticated, validateBody(createSaleRequest), async (req, r
 // platform, dates, label card and tracking, tied by one sale_group_id. All
 // or nothing: every item's stock is claimed and every sale created in one
 // transaction, logged as one change so a single Undo removes the whole sale.
-const SALE_SHARED_FIELDS = ['platform_id', 'buyer_id', 'sale_date', 'payout_date', 'sale_shipping_payment_method_id', 'tracking_number', 'extra_tracking_numbers', 'taxable', 'customer_tax_exempt', 'exemption_type', 'status'];
+const SALE_SHARED_FIELDS = ['platform_id', 'buyer_id', 'sale_date', 'payout_date', 'sale_shipping_payment_method_id', 'tracking_number', 'extra_tracking_numbers', 'handoff_tracking_numbers', 'taxable', 'customer_tax_exempt', 'exemption_type', 'status'];
 router.post('/batch', isAuthenticated, validateBody(createSaleBatch), async (req, res, next) => {
   try {
     const { items } = req.body;
@@ -254,7 +255,7 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
     const {
       unit_price, quantity, status, commission_fee, platform_id,
       sale_shipping, sale_shipping_payment_method_id, taxable, sale_tax_collected, customer_tax_exempt, exemption_type,
-      sale_date, payout_date, tracking_number, extra_tracking_numbers,
+      sale_date, payout_date, tracking_number, extra_tracking_numbers, handoff_tracking_numbers,
     } = req.body;
     const existing = await prisma.sales.findUnique({
       where: { id: req.params.id },
@@ -307,7 +308,9 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
     }
     // The items of one sale share their boxes: changing them on one changes
     // them on the rest, in the same change (one Undo).
-    const boxSiblings = extra_tracking_numbers !== undefined && existing.sale_group_id
+    const boxes = boxesPatch(existing, req.body);
+    const sharesBoxes = extra_tracking_numbers !== undefined || handoff_tracking_numbers !== undefined;
+    const boxSiblings = sharesBoxes && existing.sale_group_id
       ? await prisma.sales.findMany({ where: { sale_group_id: existing.sale_group_id, id: { not: existing.id }, inventory: { user_id: req.user.id } }, select: { id: true, inventory_id: true } })
       : [];
     const { result: updated, activity } = await prisma.$transaction(async (tx) => activityLog.trackChange(tx, req.user.id, {
@@ -367,15 +370,12 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
         customer_tax_exempt: customer_tax_exempt !== undefined ? (customer_tax_exempt === true || customer_tax_exempt === 'true') : existing.customer_tax_exempt,
         exemption_type: exemption_type !== undefined ? (exemption_type || null) : existing.exemption_type,
         tracking_number: tracking_number !== undefined ? (tracking_number || null) : existing.tracking_number,
-        ...(extra_tracking_numbers !== undefined ? {
-          extra_tracking_numbers: cleanExtraTracking(extra_tracking_numbers, tracking_number !== undefined ? tracking_number : existing.tracking_number),
-        } : {}),
+        ...boxes,
         }
       });
       if (claim.count !== 1) throw requestError(409, 'Sale changed while saving. Reload and retry.');
       if (boxSiblings.length) {
-        const boxes = cleanExtraTracking(extra_tracking_numbers, tracking_number !== undefined ? tracking_number : existing.tracking_number);
-        await tx.sales.updateMany({ where: { id: { in: boxSiblings.map((s) => s.id) } }, data: { extra_tracking_numbers: boxes } });
+        await tx.sales.updateMany({ where: { id: { in: boxSiblings.map((s) => s.id) } }, data: boxes });
       }
       return tx.sales.findUnique({ where: { id: req.params.id } });
     }));

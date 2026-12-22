@@ -28,8 +28,8 @@ describe('detectCarrier', () => {
 });
 
 describe('carrierTrackingUrl', () => {
-  it('builds a carrier-specific tracking URL with the number encoded', () => {
-    expect(carrierTrackingUrl('UPS', '1Z 999')).toBe('https://www.ups.com/track?tracknum=1Z%20999');
+  it('builds a carrier-specific tracking URL with the number encoded and its spaces dropped', () => {
+    expect(carrierTrackingUrl('UPS', '1Z 999&x')).toBe('https://www.ups.com/track?tracknum=1Z999%26x');
   });
 
   it('returns null for a carrier with no known public tracking URL', () => {

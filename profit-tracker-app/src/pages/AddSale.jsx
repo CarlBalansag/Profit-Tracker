@@ -21,6 +21,8 @@ import {
 import { inputCls, useFirstInvalidFocus } from '../utils/formHelpers';
 import { splitSaleAmounts, takeFromBatches } from '../utils/saleSplit';
 import { taxBoxesFor } from '../utils/saleTax';
+import { boxesForSave } from '../utils/handoff';
+import { HandoffInput } from '../components/Sales/CarrierHandoff';
 import { newRequestId } from '../utils/requestId';
 
 const SALE_TABS = [{ id: 'cashout', label: 'Cashout' }, { id: 'marketplace', label: 'Marketplace' }];
@@ -42,6 +44,9 @@ const blankSale = () => ({
   exemption_type: '',
   note: '',
 });
+
+let boxKeys = 0;
+const blankBox = () => ({ key: ++boxKeys, number: '', handoff: '' });
 
 const qtyOf = (line) => Math.max(1, parseInt(line.quantity, 10) || 1);
 const priceOf = (line) => Math.round((parseFloat(line.unit_price) || 0) * 100) / 100;
@@ -82,7 +87,8 @@ const AddSale = () => {
   // The products in this sale: { key, name, batches, preferId, quantity, unit_price }.
   const [lines, setLines] = useState([]);
   // One tracking number per box; the first is the sale's tracking number.
-  const [boxes, setBoxes] = useState(['']);
+  // `handoff` is the second number of a box that changes carrier.
+  const [boxes, setBoxes] = useState(() => [blankBox()]);
   // One save per tap: Confirm Sale is off while the sale saves (a second tap
   // does nothing), and each sale carries a request_id, so a retry the server
   // already saved answers with that sale instead of saving again. Only the
@@ -187,6 +193,8 @@ const AddSale = () => {
     };
   };
 
+  const setBox = (i, change) => setBoxes(prev => prev.map((b, j) => (j === i ? { ...b, ...change } : b)));
+
   const handleSubmit = (e) => {
     e.preventDefault();
     if (submittingRef.current || !rows.length) return;
@@ -196,7 +204,7 @@ const AddSale = () => {
     }
     const result = figures();
     const platformName = platforms.find(p => p.id === formData.platform_id)?.name;
-    const [tracking_number = '', ...extra] = boxes.map(b => b.trim()).filter(Boolean);
+    const tracking = boxesForSave(boxes);
     const { note: _note, ...shared } = formData;
     const items = rows.map((r, i) => ({
       ...shared,
@@ -204,8 +212,7 @@ const AddSale = () => {
       inventory_id: r.item.id,
       quantity: r.quantity,
       unit_price: r.unit_price.toFixed(2),
-      tracking_number,
-      extra_tracking_numbers: extra,
+      ...tracking,
     }));
     const name = single ? single.name : `${lines.length} items`;
     const [path, payload] = items.length === 1 ? ['/api/sales', items[0]] : ['/api/sales/batch', { items }];
@@ -242,7 +249,7 @@ const AddSale = () => {
   const recordAnother = () => {
     setSaved(null);
     setLines([]);
-    setBoxes(['']);
+    setBoxes([blankBox()]);
     setPanelOpen(false);
     setSearchQuery('');
     setShowExtra(false);
@@ -402,12 +409,13 @@ const AddSale = () => {
         <SectionTitle icon={Truck}>Tracking</SectionTitle>
         <p className="text-xs text-gray-400">Optional. Adding one marks the sale shipped. Shipped in more than one box? Add each box's number.</p>
         <ul className="space-y-2" aria-label="Tracking numbers">
-          {boxes.map((value, i) => (
-            <li key={i} className="flex items-center gap-2">
+          {boxes.map((box, i) => (
+            <li key={box.key} className="space-y-2">
+              <div className="flex items-center gap-2">
               <input
                 type="text"
-                value={value}
-                onChange={(e) => setBoxes(boxes.map((b, j) => (j === i ? e.target.value : b)))}
+                value={box.number}
+                onChange={(e) => setBox(i, { number: e.target.value })}
                 aria-label={boxes.length > 1 ? `Tracking number, box ${i + 1}` : 'Tracking number'}
                 placeholder={boxes.length > 1 ? `Box ${i + 1}` : 'e.g. 1Z999AA10123456784'}
                 className={`${inputCls()} flex-1 min-w-0 tabular-nums`}
@@ -422,11 +430,19 @@ const AddSale = () => {
                   <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               )}
+              </div>
+              {box.number.trim() && (
+                <HandoffInput
+                  value={box.handoff}
+                  onChange={(handoff) => setBox(i, { handoff })}
+                  boxLabel={boxes.length > 1 ? `box ${i + 1}` : ''}
+                />
+              )}
             </li>
           ))}
         </ul>
         {boxes.length < 21 && (
-          <button type="button" onClick={() => setBoxes([...boxes, ''])} className="page-btn page-btn-secondary page-btn-sm pt-press">
+          <button type="button" onClick={() => setBoxes([...boxes, blankBox()])} className="page-btn page-btn-secondary page-btn-sm pt-press">
             <Plus className="w-4 h-4" aria-hidden="true" /> Add another box
           </button>
         )}

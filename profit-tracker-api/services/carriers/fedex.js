@@ -2,6 +2,8 @@
 // Docs: https://developer.fedex.com/api/en-us/catalog/authorization.html
 //       https://developer.fedex.com/api/en-us/catalog/track.html
 
+const { toPostOffice } = require('./detect');
+
 const TOKEN_URL = 'https://apis.fedex.com/oauth/token';
 const TRACK_URL = 'https://apis.fedex.com/track/v1/trackingnumbers';
 
@@ -31,9 +33,13 @@ async function getAccessToken() {
 
 function normalizeStatus(description = '') {
   const d = description.toLowerCase();
-  if (d.includes('delivered')) return 'Delivered';
+  // SmartPost / Ground Economy: "delivered" to USPS is FedEx's end of the
+  // trip, not the buyer's. USPS still has to deliver it.
+  if (d.includes('delivered')) return toPostOffice(d) ? 'In Transit' : 'Delivered';
   if (d.includes('out for delivery')) return 'Out for Delivery';
   if (d.includes('exception') || d.includes('delay')) return 'Exception';
+  // Told to USPS, not to FedEx: the box is already moving.
+  if (d.includes('shipment information sent') && toPostOffice(d)) return 'In Transit';
   if (d.includes('label') || d.includes('shipment information sent')) return 'Pre-Transit';
   if (d) return 'In Transit';
   return 'Unknown';
@@ -81,4 +87,4 @@ async function trackByNumber(trackingNumber) {
   };
 }
 
-module.exports = { isConfigured, trackByNumber };
+module.exports = { isConfigured, trackByNumber, normalizeStatus };

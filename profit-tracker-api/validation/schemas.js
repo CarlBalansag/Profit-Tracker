@@ -2,6 +2,7 @@ const { z } = require('zod');
 const { taxDetails } = require('./scheduleC');
 const { decimal, parseAmount } = require('../services/money');
 const { SALE_WORKFLOW_TYPES } = require('../services/statusTransitions');
+const { cleanTracking } = require('../services/saleTracking');
 
 const emptyToUndefined = (value) => (value === '' ? undefined : value);
 const emptyToNull = (value) => (value === '' ? null : value);
@@ -12,6 +13,12 @@ const requiredString = (field) =>
 const optionalString = z.preprocess(
   emptyToNull,
   z.string().trim().max(1000).nullable().optional()
+);
+
+// A tracking number, saved without the spaces labels print it with.
+const trackingNumber = z.preprocess(
+  (value) => (typeof value === 'string' ? cleanTracking(value) : value),
+  z.string().max(1000).nullable().optional()
 );
 
 const id = z.preprocess(emptyToNull, z.string().trim().uuid().nullable().optional());
@@ -171,7 +178,7 @@ const createInventory = z.object({
   cashback_rate: decimalAmount({ scale: 6, optional: true }),
   cashback_earned: decimalAmount({ optional: true, round: true }),
   order_number: optionalString,
-  tracking_number: optionalString,
+  tracking_number: trackingNumber,
   category: optionalString,
   tax_exempt: optionalBoolish,
   // One per form fill: the same request sent again saves nothing new.
@@ -226,7 +233,7 @@ const updateInventory = z.object({
   gift_card_cost: nullableDecimalAmount(),
   cashback_rate: decimalAmount({ scale: 6, optional: true }),
   order_number: optionalString,
-  tracking_number: optionalString,
+  tracking_number: trackingNumber,
   category: optionalString,
   tax_exempt: optionalBoolish,
   status: inventoryStatus,
@@ -234,6 +241,8 @@ const updateInventory = z.object({
 
 // More boxes in one shipment: tracking numbers beyond the first.
 const extraTracking = z.array(z.string().max(100)).max(20, 'One sale can have at most 21 boxes').optional();
+// Second numbers of boxes that change carrier, one slot per box ('' = none).
+const handoffTracking = z.array(z.string().max(100)).max(21, 'One sale can have at most 21 boxes').optional();
 
 const createSale = z.object({
   inventory_id: requiredId,
@@ -251,8 +260,9 @@ const createSale = z.object({
   sale_tax_collected: decimalAmount({ defaultValue: 0 }),
   customer_tax_exempt: optionalBoolish,
   exemption_type: optionalString,
-  tracking_number: optionalString,
+  tracking_number: trackingNumber,
   extra_tracking_numbers: extraTracking,
+  handoff_tracking_numbers: handoffTracking,
 }).passthrough();
 
 // Record Sale's saves carry a request_id: one save per tap
@@ -282,8 +292,9 @@ const updateSale = z.object({
   sale_tax_collected: decimalAmount({ optional: true }),
   customer_tax_exempt: optionalBoolish,
   exemption_type: optionalString,
-  tracking_number: optionalString,
+  tracking_number: trackingNumber,
   extra_tracking_numbers: extraTracking,
+  handoff_tracking_numbers: handoffTracking,
 }).passthrough();
 
 // Body for the status-workflow action endpoints
@@ -306,7 +317,7 @@ const updateSale = z.object({
 // stripped before the service saw it (this schema is deliberately not
 // .passthrough()) and the sale would be filed under the default workflow.
 const statusActionBody = z.object({
-  tracking_number: optionalString,
+  tracking_number: trackingNumber,
   received_at: optionalDateString,
   delivered_at: optionalDateString,
   qty_on_hand: optionalNonNegativeInt,

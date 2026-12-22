@@ -115,6 +115,21 @@ describe('Record Sale: items list and the sale', () => {
     expect(bodyOf('/api/sales')).toMatchObject({ inventory_id: 'a', quantity: 1, unit_price: '120.00', tracking_number: '1Z1', extra_tracking_numbers: ['1Z2'] });
   });
 
+  it('a label with two numbers saves the USPS one as the same box', async () => {
+    show();
+    add('Echo Spot');
+    open();
+    fireEvent.change(document.querySelector('select[name="platform_id"]'), { target: { name: 'platform_id', value: 'p1' } });
+    price(0, '120');
+    expect(screen.queryByRole('button', { name: 'Changes carrier?' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Tracking number'), { target: { value: '387200000148' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Changes carrier?' }));
+    fireEvent.change(screen.getByLabelText("Second carrier's tracking number"), { target: { value: '9261290100000000000018' } });
+    save();
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/sales', expect.anything()));
+    expect(bodyOf('/api/sales')).toMatchObject({ tracking_number: '387200000148', extra_tracking_numbers: [], handoff_tracking_numbers: ['9261290100000000000018'] });
+  });
+
   it('taking an item off the sale; taking the last one off goes back to the list', () => {
     show();
     add('Echo Spot');

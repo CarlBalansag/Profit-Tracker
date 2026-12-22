@@ -1,6 +1,7 @@
 const ups = require('./carriers/ups');
 const fedex = require('./carriers/fedex');
 const usps = require('./carriers/usps');
+const { detectCarrier } = require('./carriers/detect');
 const statusTransitions = require('./statusTransitions');
 const activityLog = require('./activityLog');
 const { isDeliveryReverted } = require('./deliveryRevert');
@@ -31,26 +32,6 @@ async function checkTrackingRateLimit(prisma, userId) {
   return { allowed: true, remaining, resetAt: expires_at };
 }
 
-// Kept in sync with the client-side chip detector in
-// profit-tracker-app/src/utils/carrier.js — this copy is the source of truth for
-// which carrier's API gets called.
-function detectCarrier(trackingNumber) {
-  if (!trackingNumber) return null;
-  const tn = trackingNumber.trim();
-  if (/^TBA[0-9]+$/i.test(tn)) return 'Amazon';
-  if (/^1Z[0-9A-Z]{16}$/i.test(tn)) return 'UPS';
-  // USPS's numeric prefixes are checked before FedEx's generic digit-count
-  // rule below, since e.g. a 22-digit "94..." number matches both patterns.
-  if (/^(94|93|92|95)[0-9]{18,20}$/.test(tn)) return 'USPS';
-  if (/^(70|14|23|03)[0-9]{14}$/.test(tn)) return 'USPS';
-  if (/^[A-Z]{2}[0-9]{9}[A-Z]{2}$/.test(tn)) return 'USPS';
-  if (/^[0-9]{12}$/.test(tn) || /^[0-9]{15}$/.test(tn) || /^[0-9]{20}$/.test(tn) || /^[0-9]{22}$/.test(tn)) return 'FedEx';
-  if (/^JD[0-9A-Z]+$/i.test(tn)) return 'DHL';
-  if (/^[0-9]{10}$/.test(tn)) return 'DHL';
-  if (/^C[0-9]{14}$/.test(tn)) return 'OnTrac';
-  return null;
-}
-
 const LIVE_CARRIERS = {
   UPS: ups,
   FedEx: fedex,
@@ -64,6 +45,7 @@ const LIVE_CARRIERS = {
 async function refreshTracking(trackingNumber, clients = LIVE_CARRIERS) {
   const checkedAt = new Date().toISOString();
   const carrier = detectCarrier(trackingNumber);
+  const number = String(trackingNumber ?? '').replace(/\s+/g, '');
 
   if (!carrier) return { carrier: null, trackable: false, reason: 'unrecognized', checkedAt };
 
@@ -72,7 +54,7 @@ async function refreshTracking(trackingNumber, clients = LIVE_CARRIERS) {
   if (!client.isConfigured()) return { carrier, trackable: false, reason: 'not_configured', checkedAt };
 
   try {
-    const { status, events, deliveredAt, estimatedDelivery } = await client.trackByNumber(trackingNumber);
+    const { status, events, deliveredAt, estimatedDelivery } = await client.trackByNumber(number);
     return { carrier, trackable: true, status, events, deliveredAt, estimatedDelivery, checkedAt };
   } catch (err) {
     if (err.restricted) return { carrier, trackable: false, reason: 'restricted', checkedAt };
@@ -141,22 +123,56 @@ async function droppedAtCashout(prisma, userId, trackingNumber, inventoryRows, s
   return ids;
 }
 
+const isDelivered = (info) => Boolean(info?.trackable) && info.status === DELIVERED_STATUS;
+
+// A box that changes carrier on the way (FedEx, then USPS) has a second number.
+// Slot 0 is the first box, slot n is extra_tracking_numbers[n - 1].
+const handoffOf = (sale, slot) => (sale.handoff_tracking_numbers || [])[slot] || null;
+
+// Either carrier saying Delivered is the box arriving: FedEx handing it to
+// USPS is not reported as delivered (carriers/fedex.js), and USPS often won't
+// answer for a label FedEx made.
+function handoffDelivered(sale, slot, info = sale.extra_tracking_info || {}) {
+  const number = handoffOf(sale, slot);
+  return Boolean(number) && isDelivered(info[number]);
+}
+
 // A sale shipped in several boxes: every box beyond the first has been
 // delivered (per its last check). A sale with one box always passes.
 function extraBoxesDelivered(sale) {
   const extras = sale.extra_tracking_numbers || [];
   const info = sale.extra_tracking_info || {};
-  return extras.every((n) => info[n]?.trackable && info[n]?.status === DELIVERED_STATUS);
+  return extras.every((n, i) => isDelivered(info[n]) || handoffDelivered(sale, i + 1));
+}
+
+// The check of a box's second number, or null when it isn't asked now: the
+// first carrier hasn't got the box yet, or already delivered it. It is asked
+// as soon as the box moves, since no carrier has a fixed phrase for handing it
+// over. A background check (`auto`) leaves alone a number the carrier already
+// refused, and `skip` leaves out a carrier that asked us to slow down
+// (`onLimited` hears about one that just did).
+async function checkHandoff(number, firstInfo, previous, { clients, auto = false, skip, onLimited } = {}) {
+  if (firstInfo?.trackable && ['Delivered', 'Pre-Transit'].includes(firstInfo.status)) return null;
+  if (isDelivered(previous)) return null;
+  if (auto && previous?.reason === 'restricted') return null;
+  if (skip && skip(detectCarrier(number))) return null;
+  const result = clients ? await refreshTracking(number, clients) : await refreshTracking(number);
+  if (result.reason === 'rate_limited' && onLimited) onLimited(result);
+  // A failed lookup never replaces a real answer with "try again".
+  return !result.trackable && previous?.trackable ? null : result;
 }
 
 // Checks each extra box of a sale with the carrier and stores the result on
 // every sale of this user shipped with the same first box (the items of one
 // sale share their boxes).
 // Only stores box results; it moves nothing, so there is no source to log.
-async function refreshExtraBoxes(prisma, userId, sale, clients) {
+async function refreshExtraBoxes(prisma, userId, sale, clients, { auto = false, skip, onLimited } = {}) {
   const info = { ...(sale.extra_tracking_info || {}) };
-  for (const n of sale.extra_tracking_numbers || []) {
+  for (const [i, n] of (sale.extra_tracking_numbers || []).entries()) {
     info[n] = clients ? await refreshTracking(n, clients) : await refreshTracking(n);
+    const second = handoffOf(sale, i + 1);
+    const checked = second && await checkHandoff(second, info[n], info[second], { clients, auto, skip, onLimited });
+    if (checked) info[second] = checked;
   }
   await prisma.sales.updateMany({
     where: { tracking_number: sale.tracking_number, inventory: { user_id: userId } },
@@ -172,26 +188,32 @@ async function refreshExtraBoxes(prisma, userId, sale, clients) {
 // marked delivered too, same as the full check does.
 async function refreshOneExtraBox({ prisma, userId, sale, boxNumber, clients, source = 'web' }) {
   const result = clients ? await refreshTracking(boxNumber, clients) : await refreshTracking(boxNumber);
+  const second = handoffOf(sale, (sale.extra_tracking_numbers || []).indexOf(boxNumber) + 1);
+  const secondResult = second
+    ? await checkHandoff(second, result, sale.extra_tracking_info?.[second], { clients })
+    : null;
+  // Whichever carrier delivered the box is the one named in Activity.
+  const [arrived, arrivedNumber] = isDelivered(secondResult) ? [secondResult, second] : [result, boxNumber];
   const saleRows = await prisma.sales.findMany({
     where: { tracking_number: sale.tracking_number, inventory: { user_id: userId } },
   });
   return prisma.$transaction(async (tx) => {
     const updated = { box_info: result, sales: [], advanced: [] };
     for (const row of saleRows) {
-      const extra_tracking_info = { ...(row.extra_tracking_info || {}), [boxNumber]: result };
+      const extra_tracking_info = { ...(row.extra_tracking_info || {}), [boxNumber]: result, ...(secondResult ? { [second]: secondResult } : {}) };
       await tx.sales.update({ where: { id: row.id }, data: { extra_tracking_info } });
       let record = { ...row, extra_tracking_info };
-      const firstDelivered = Boolean(row.tracking_info?.trackable) && row.tracking_info?.status === DELIVERED_STATUS;
+      const firstDelivered = isDelivered(row.tracking_info) || handoffDelivered(row, 0);
       const eligible = statusTransitions.SYSTEM_ACTION_FROM.sale.mark_delivered.includes(row.workflow_status)
         && !(source !== 'web' && isDeliveryReverted('sale', row));
       if (firstDelivered && eligible && extraBoxesDelivered(record)) {
-        const deliveredAt = result.deliveredAt || result.checkedAt;
+        const deliveredAt = arrived.deliveredAt || arrived.checkedAt;
         const done = await statusTransitions.applyTransition(
           tx, 'sale', row, 'mark_delivered', { delivered_at: deliveredAt, user_id: userId },
         );
         await activityLog.logStatus(tx, userId, 'sale', row, done, {
           source,
-          extra: { reason: { kind: 'carrier', carrier: result.carrier ?? null, tracking_number: boxNumber, carrier_status: result.status ?? null, delivered_at: deliveredAt } },
+          extra: { reason: { kind: 'carrier', carrier: arrived.carrier ?? null, tracking_number: arrivedNumber, carrier_status: arrived.status ?? null, delivered_at: deliveredAt } },
         });
         record = { ...done.record, extra_tracking_info };
         updated.advanced.push({ kind: 'sale', id: row.id, from: done.from, to: done.to });
@@ -208,7 +230,7 @@ async function refreshOneExtraBox({ prisma, userId, sale, boxNumber, clients, so
 // delivery the user reverted (isDeliveryReverted) alone: it still gets the new
 // tracking_info but is not moved. Each move is logged in Activity in the same
 // transaction, so it shows up with an Undo.
-async function refreshSharedTracking({ prisma, userId, trackingNumber, clients, source = 'web', trackingInfo }) {
+async function refreshSharedTracking({ prisma, userId, trackingNumber, clients, source = 'web', trackingInfo, skip, onLimited }) {
   // Every row of either kind that this one carrier request answers for.
   const [inventoryRows, saleRows] = await Promise.all([
     prisma.inventory.findMany({ where: { user_id: userId, tracking_number: trackingNumber } }),
@@ -218,14 +240,27 @@ async function refreshSharedTracking({ prisma, userId, trackingNumber, clients, 
   const tracking_info = trackingInfo
     || (clients ? await refreshTracking(trackingNumber, clients) : await refreshTracking(trackingNumber));
 
-  const delivered = Boolean(tracking_info.trackable) && tracking_info.status === DELIVERED_STATUS;
+  // The same box's second number, from any sale in it that has one. It is one
+  // package, so the answer counts for every sale shipped under this number.
+  const withHandoff = saleRows.find((row) => handoffOf(row, 0));
+  const second = withHandoff ? handoffOf(withHandoff, 0) : null;
+  const checked = second ? await checkHandoff(second, tracking_info, withHandoff.extra_tracking_info?.[second], {
+    clients, auto: source !== 'web', skip, onLimited,
+  }) : null;
+  const handoff_info = checked || (second ? withHandoff.extra_tracking_info?.[second] ?? null : null);
+
+  const delivered = isDelivered(tracking_info);
   const deliveredAt = delivered ? (tracking_info.deliveredAt || tracking_info.checkedAt) : null;
+  // A sale can also be delivered by the second carrier.
+  const arrived = !delivered && isDelivered(handoff_info)
+    ? { info: handoff_info, number: second, at: handoff_info.deliveredAt || handoff_info.checkedAt }
+    : { info: tracking_info, number: trackingNumber, at: deliveredAt };
   const toCashout = delivered && inventoryRows.length
     ? await droppedAtCashout(prisma, userId, trackingNumber, inventoryRows, saleRows)
     : new Set();
 
   return prisma.$transaction(async (tx) => {
-    const updated = { tracking_info, inventory: [], sales: [], advanced: [] };
+    const updated = { tracking_info, handoff_info, handoff_number: second, inventory: [], sales: [], advanced: [] };
     const kinds = [
       { kind: 'inventory', rows: inventoryRows, model: tx.inventory, statusField: 'receiving_status', bucket: 'inventory' },
       { kind: 'sale', rows: saleRows, model: tx.sales, statusField: 'workflow_status', bucket: 'sales' },
@@ -233,22 +268,28 @@ async function refreshSharedTracking({ prisma, userId, trackingNumber, clients, 
 
     for (const { kind, rows, model, statusField, bucket } of kinds) {
       for (const row of rows) {
-        await model.update({ where: { id: row.id }, data: { tracking_info } });
-        let record = { ...row, tracking_info };
+        // A failed background lookup leaves the last real answer in place.
+        const data = source !== 'web' && tracking_info.reason === 'error' ? {} : { tracking_info };
+        if (kind === 'sale' && checked && (row.handoff_tracking_numbers || []).includes(second)) {
+          data.extra_tracking_info = { ...(row.extra_tracking_info || {}), [second]: checked };
+        }
+        await model.update({ where: { id: row.id }, data });
+        let record = { ...row, ...data };
         const eligible = statusTransitions.SYSTEM_ACTION_FROM[kind].mark_delivered.includes(row[statusField])
           && !(kind === 'inventory' && toCashout.has(row.id))
           && !(kind === 'inventory' && source !== 'web' && row.cancelled_at)
           && !(kind === 'sale' && !extraBoxesDelivered(row))
           && !(source !== 'web' && isDeliveryReverted(kind, row));
-        if (delivered && eligible) {
+        const by = kind === 'sale' ? arrived : { info: tracking_info, number: trackingNumber, at: deliveredAt };
+        if (by.at && eligible) {
           const result = await statusTransitions.applyTransition(
-            tx, kind, row, 'mark_delivered', { delivered_at: deliveredAt, user_id: userId },
+            tx, kind, row, 'mark_delivered', { delivered_at: by.at, user_id: userId },
           );
           await activityLog.logStatus(tx, userId, kind, row, result, {
             source,
-            extra: { reason: { kind: 'carrier', carrier: tracking_info.carrier ?? null, tracking_number: trackingNumber, carrier_status: tracking_info.status ?? null, delivered_at: deliveredAt } },
+            extra: { reason: { kind: 'carrier', carrier: by.info.carrier ?? null, tracking_number: by.number, carrier_status: by.info.status ?? null, delivered_at: by.at } },
           });
-          record = { ...result.record, tracking_info };
+          record = { ...result.record, ...data };
           updated.advanced.push({ kind, id: row.id, from: result.from, to: result.to });
         }
         updated[bucket].push(record);

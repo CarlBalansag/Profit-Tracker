@@ -18,6 +18,8 @@ import { RECEIPT_ACCEPT, MAX_RECEIPT_BYTES, attachInventoryReceipt, readReceiptF
 import { isExpiringReceiptLink, openReceiptInNewTab } from '../utils/receiptLink';
 import StatusActionDialog from './UI/StatusActionDialog';
 import { isActionStatus } from '../data/statusActions';
+import { boxesForSave } from '../utils/handoff';
+import { HandoffInput } from './Sales/CarrierHandoff';
 
 // Returned and Cancelled open the refund form / Cancel instead of saving the
 // label (StatusActionDialog); a purchase can't be disputed.
@@ -121,15 +123,21 @@ function toDateInput(val) {
 }
 
 // ─── Main Modal ────────────────────────────────────────────────────────────────
-// A sale's tracking for the save: its number and extra boxes, only when either
+// A sale's tracking for the save: its number, extra boxes and second carriers, only when one
 // changed from what was loaded (an unchanged sale sends neither).
 function saleTrackingChange(sale) {
   const number = String(sale.tracking_number || '').trim();
-  const boxes = (sale.extra_tracking_numbers || []).map((box) => String(box || '').trim()).filter(Boolean);
+  const handoffs = sale.handoff_tracking_numbers || [];
+  const boxes = boxesForSave([sale.tracking_number, ...(sale.extra_tracking_numbers || [])].map((n, i) => ({ number: n, handoff: handoffs[i] })));
+  // Without a first number the sale has no boxes, whatever is left in them.
+  const extras = number ? boxes.extra_tracking_numbers : [];
+  const seconds = number ? boxes.handoff_tracking_numbers : [];
+  const sameHandoffs = JSON.stringify(seconds) === JSON.stringify(sale._savedHandoffs || []);
   const unchanged = number === String(sale._savedTracking || '').trim()
-    && JSON.stringify(boxes) === JSON.stringify(sale._savedExtraTracking || []);
+    && JSON.stringify(extras) === JSON.stringify(sale._savedExtraTracking || [])
+    && sameHandoffs;
   if (unchanged) return {};
-  return { tracking_number: number || null, extra_tracking_numbers: number ? boxes : [] };
+  return { tracking_number: number || null, extra_tracking_numbers: extras, handoff_tracking_numbers: seconds };
 }
 
 export default function TransactionDetailModal({ row, onClose, onSaved, platforms = EMPTY_LIST, paymentMethods = EMPTY_LIST, buyers = EMPTY_LIST }) {
@@ -289,7 +297,9 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
               // Outbound tracking: saved through the sale's own route (see handleSave).
               tracking_number: s.tracking_number ?? '',
               extra_tracking_numbers: Array.isArray(s.extra_tracking_numbers) ? s.extra_tracking_numbers : [],
+              handoff_tracking_numbers: Array.isArray(s.handoff_tracking_numbers) ? s.handoff_tracking_numbers : [],
               _savedTracking:  s.tracking_number ?? '',
+              _savedHandoffs: Array.isArray(s.handoff_tracking_numbers) ? s.handoff_tracking_numbers : [],
               _savedExtraTracking: Array.isArray(s.extra_tracking_numbers) ? s.extra_tracking_numbers : [],
               // Payment, shown only: Mark Paid records it.
               paid_at:         s.paid_at ?? null,
@@ -339,6 +349,14 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
     sales[i] = { ...sales[i], extra_tracking_numbers: boxes };
     return { ...prev, _sales: sales };
   });
+  // The second number of a box that changes carrier (slot 0 = the first box).
+  const setSaleHandoff = (i, slot, value) => setForm(prev => {
+    const sales = [...prev._sales];
+    const count = 1 + sales[i].extra_tracking_numbers.length;
+    const old = sales[i].handoff_tracking_numbers || [];
+    sales[i] = { ...sales[i], handoff_tracking_numbers: Array.from({ length: count }, (_, j) => (j === slot ? value : old[j] || '')) };
+    return { ...prev, _sales: sales };
+  });
   const addSaleBox = (i) => setForm(prev => {
     const sales = [...prev._sales];
     sales[i] = { ...sales[i], extra_tracking_numbers: [...sales[i].extra_tracking_numbers, ''] };
@@ -346,7 +364,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
   });
   const removeSaleBox = (i, box) => setForm(prev => {
     const sales = [...prev._sales];
-    sales[i] = { ...sales[i], extra_tracking_numbers: sales[i].extra_tracking_numbers.filter((_, j) => j !== box) };
+    sales[i] = {
+      ...sales[i],
+      extra_tracking_numbers: sales[i].extra_tracking_numbers.filter((_, j) => j !== box),
+      handoff_tracking_numbers: (sales[i].handoff_tracking_numbers || []).filter((_, j) => j !== box + 1),
+    };
     return { ...prev, _sales: sales };
   });
 
@@ -883,8 +905,14 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                               </Field>
                               {String(sale.tracking_number || '').trim() && (
                                 <div className="mt-2 space-y-2">
+                                  <HandoffInput
+                                    value={sale.handoff_tracking_numbers?.[0] || ''}
+                                    onChange={v => setSaleHandoff(i, 0, v)}
+                                    boxLabel={sale.extra_tracking_numbers.length ? 'box 1' : ''}
+                                  />
                                   {sale.extra_tracking_numbers.map((box, b) => (
-                                    <div key={b} className="flex items-center gap-2">
+                                    <div key={b} className="space-y-2">
+                                    <div className="flex items-center gap-2">
                                       <span className="shrink-0 text-xs text-gray-500 w-12">Box {b + 2}</span>
                                       <Input
                                         value={box}
@@ -900,6 +928,14 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                                       >
                                         <Trash2 className="w-3.5 h-3.5" />
                                       </button>
+                                    </div>
+                                    {String(box || '').trim() && (
+                                      <HandoffInput
+                                        value={sale.handoff_tracking_numbers?.[b + 1] || ''}
+                                        onChange={v => setSaleHandoff(i, b + 1, v)}
+                                        boxLabel={`box ${b + 2}`}
+                                      />
+                                    )}
                                     </div>
                                   ))}
                                   {sale.extra_tracking_numbers.length < 20 && (

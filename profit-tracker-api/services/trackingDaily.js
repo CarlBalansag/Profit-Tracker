@@ -69,7 +69,7 @@ async function packagesFor(prismaClient, userId, { local, timezone, clients = LI
       where: { workflow_status: 'OUTBOUND', cancelled_at: null, inventory: { user_id: userId } },
       select: {
         id: true, tracking_number: true, workflow_status_changed_at: true, sale_date: true, tracking_info: true,
-        extra_tracking_numbers: true, extra_tracking_info: true, inventory: { select: { product_name: true } },
+        extra_tracking_numbers: true, extra_tracking_info: true, handoff_tracking_numbers: true, inventory: { select: { product_name: true } },
       },
     }),
   ]);
@@ -89,10 +89,15 @@ async function packagesFor(prismaClient, userId, { local, timezone, clients = LI
   const packages = [];
   for (const [trackingNumber, group] of groups) {
     const live = group.filter((row) => !(sinceOf(row) < staleBefore));
+    // A box that changes carrier can still be followed by its second number
+    // when the first carrier can't be asked.
+    const second = live.map((row) => ({ number: row.handoff_tracking_numbers?.[0], info: row.extra_tracking_info || {} })).find((h) => h.number);
+    const secondReady = Boolean(second) && carrierReady(detectCarrier(second.number), clients)
+      && !(second.info[second.number]?.trackable === false && SKIP_REASONS.includes(second.info[second.number].reason));
+    const firstRefused = live.every((row) => row.tracking_info?.trackable === false && SKIP_REASONS.includes(row.tracking_info.reason));
     const skip = !live.length
-      || live.every((row) => row.tracking_info?.trackable === false && SKIP_REASONS.includes(row.tracking_info.reason))
       || live.every((row) => lookedUpToday(row, local, timezone))
-      || !carrierReady(detectCarrier(trackingNumber), clients);
+      || ((firstRefused || !carrierReady(detectCarrier(trackingNumber), clients)) && !secondReady);
     if (skip) {
       stats.skipped = (stats.skipped || 0) + 1;
       continue;
@@ -101,7 +106,10 @@ async function packagesFor(prismaClient, userId, { local, timezone, clients = LI
     packages.push({
       trackingNumber,
       extrasSale: live.find((row) => row.kind === 'sale' && (row.extra_tracking_numbers || []).length) || null,
-      target: { recordType: target.kind, recordId: target.id, name: target.product_name ?? null, previousStatus: target.tracking_info?.status ?? null },
+      target: { recordType: target.kind, recordId: target.id, name: target.product_name ?? null, previousStatus: target.tracking_info?.status ?? null, previousHandoffStatus: second?.info[second.number]?.status ?? null },
+      secondReady,
+      // Its last answer, when the first carrier refused this number for good.
+      refusedInfo: firstRefused ? live[0].tracking_info : null,
       checkedAt: Math.min(...live.map((row) => timeOf(row.tracking_info?.checkedAt) || 0)),
     });
   }
@@ -189,10 +197,18 @@ async function checkUser({ prismaClient, userId, now, clients, outOfTime, totals
 
 async function checkPackage({ prismaClient, userId, pkg, now, clients, totals, local, held }) {
   const nowMs = now.getTime();
-  const { trackingNumber, extrasSale, target } = pkg;
+  const { trackingNumber, extrasSale, target, secondReady, refusedInfo } = pkg;
+  // The second carrier of a box never holds the package back: when it asked us
+  // to slow down, the first carrier's answer still counts today.
+  const handoff = {
+    skip: (name) => Boolean(name) && isPaused(name, nowMs),
+    onLimited: (info) => pause(info.carrier, nowMs, info.retryAfterSeconds),
+  };
   const carrier = detectCarrier(trackingNumber);
   const boxCarriers = (extrasSale?.extra_tracking_numbers || []).map(detectCarrier);
-  const pausedOne = [carrier, ...boxCarriers].find((name) => name && isPaused(name, nowMs));
+  // A number the first carrier refused isn't asked again, so its pause doesn't count.
+  const asked = [refusedInfo ? null : carrier, ...boxCarriers];
+  const pausedOne = asked.find((name) => name && isPaused(name, nowMs));
   if (pausedOne) {
     hold(totals, held, pausedOne);
     return;
@@ -200,40 +216,46 @@ async function checkPackage({ prismaClient, userId, pkg, now, clients, totals, l
 
   // Boxes first, so the sale only moves when every box has arrived.
   if (extrasSale) {
-    const boxes = await refreshExtraBoxes(prismaClient, userId, extrasSale, clients);
+    const boxes = await refreshExtraBoxes(prismaClient, userId, extrasSale, clients, { auto: true, ...handoff });
     totals.looked_up += extrasSale.extra_tracking_numbers.length;
-    for (const info of Object.values(boxes)) {
+    for (const n of extrasSale.extra_tracking_numbers) {
+      const info = boxes[n];
       if (info?.reason === 'rate_limited') pause(info.carrier, nowMs, info.retryAfterSeconds);
     }
-    const nowPaused = [carrier, ...boxCarriers].find((name) => name && isPaused(name, nowMs));
+    const nowPaused = asked.find((name) => name && isPaused(name, nowMs));
     if (nowPaused) {
       hold(totals, held, nowPaused);
       return;
     }
   }
 
-  const result = await refreshTracking(trackingNumber, clients);
-  totals.looked_up += 1;
+  const result = refusedInfo || await refreshTracking(trackingNumber, clients);
+  if (!refusedInfo) totals.looked_up += 1;
   if (result.reason === 'rate_limited') {
     pause(carrier, nowMs, result.retryAfterSeconds);
     hold(totals, held, carrier);
     return;
   }
   if (result.reason === 'error') failedToday.add(failKey(userId, local.date, trackingNumber));
-  if (result.reason === 'error' || result.reason === 'not_configured') return;
+  // The second carrier is still asked when the first one can't answer.
+  if (['error', 'not_configured'].includes(result.reason) && !secondReady) return;
 
   const trackingInfo = { ...result, checkedAt: now.toISOString() };
-  const done = await refreshSharedTracking({ prisma: prismaClient, userId, trackingNumber, clients, source: 'carrier', trackingInfo });
+  const done = await refreshSharedTracking({ prisma: prismaClient, userId, trackingNumber, clients, source: 'carrier', trackingInfo, ...handoff });
   totals.delivered += done.advanced.length;
 
-  if (trackingInfo.trackable && trackingInfo.status === 'Exception' && target.previousStatus !== 'Exception') {
+  const firstProblem = trackingInfo.trackable && trackingInfo.status === 'Exception' && target.previousStatus !== 'Exception';
+  const second = done.handoff_info;
+  const secondProblem = second?.trackable && second.status === 'Exception' && target.previousHandoffStatus !== 'Exception';
+  if (firstProblem || secondProblem) {
+    const info = firstProblem ? trackingInfo : second;
     await activityLog.logEvent(prismaClient, userId, {
       recordType: target.recordType,
       recordId: target.recordId,
       action: 'carrier_problem',
       name: target.name,
       source: 'carrier',
-      detail: { reason: { kind: 'carrier', carrier: trackingInfo.carrier, tracking_number: trackingNumber, carrier_status: 'Exception' } },
+      detail: { reason: { kind: 'carrier', carrier: info.carrier, tracking_number: firstProblem ? trackingNumber : done.handoff_number, carrier_status: 'Exception' } },
     });
     totals.problems += 1;
   }

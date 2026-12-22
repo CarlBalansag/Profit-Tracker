@@ -758,7 +758,7 @@ function GroupedRecordCard({ records, quickStatus = false }) {
         </div>}
         {/* Items of one sale shipped in more than one box: the rest, once
             for the package rather than on every item under it. */}
-        {show.tracking && first.__kind === 'sale' && <ExtraBoxes sale={first} />}
+        {show.tracking && first.__kind === 'sale' && <ExtraBoxes sale={records.find(r => r.handoff_tracking_numbers?.length) || first} />}
 
         <GroupMarkPaid records={records} />
 

@@ -3,7 +3,7 @@
 // which is the source of truth for which carrier's API gets called.
 export function detectCarrier(trackingNumber) {
   if (!trackingNumber) return null;
-  const tn = trackingNumber.trim();
+  const tn = trackingNumber.replace(/\s+/g, ''); // labels print it in groups
   // Amazon — TBA prefix
   if (/^TBA[0-9]+$/i.test(tn)) return { label: 'Amazon', color: 'bg-orange-500/10 text-orange-400 border-orange-500/20' };
   // UPS — starts with 1Z, 18 chars total
@@ -30,7 +30,7 @@ export function detectCarrier(trackingNumber) {
 // carrier has no known public tracking URL (e.g. Amazon).
 export function carrierTrackingUrl(carrierLabel, trackingNumber) {
   if (!carrierLabel || !trackingNumber) return null;
-  const tn = encodeURIComponent(trackingNumber);
+  const tn = encodeURIComponent(String(trackingNumber).replace(/\s+/g, ''));
   switch (carrierLabel) {
     case 'UPS': return `https://www.ups.com/track?tracknum=${tn}`;
     case 'FedEx': return `https://www.fedex.com/fedextrack/?trknbr=${tn}`;
