@@ -1061,7 +1061,9 @@ const Transactions = () => {
 
       {/* Search and Filters */}
       <div className="card p-3 mb-6 bg-[#0f1115]">
-        <div className="flex flex-col md:flex-row gap-3">
+        {/* Search gets its own row at every width, dropdowns below: beside it
+            they took their full one-line width and squeezed it to its icon. */}
+        <div className="flex flex-col gap-3">
           {/* Search + Sale/Buy toggle */}
           <div className="flex items-center gap-2 flex-1 max-sm:flex-wrap">
             <div className="flex-1 relative max-sm:basis-full">
