@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import '@testing-library/jest-dom/vitest';
 
 const apiFetch = vi.fn();
@@ -53,6 +53,16 @@ const mount = (path) => render(
 );
 
 describe('FriendPerson', () => {
+  it("offline before anything loaded says so instead of crashing", async () => {
+    onlineManager.setOnline(false);
+    try {
+      mount('/friends/mayaflips');
+      expect(await screen.findByText("You're offline. This will load when you're back online.")).toBeInTheDocument();
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
   it('shows tiles and the buys list', async () => {
     mount('/friends/mayaflips');
     expect(await screen.findByRole('heading', { name: 'Maya Chen' })).toBeInTheDocument();

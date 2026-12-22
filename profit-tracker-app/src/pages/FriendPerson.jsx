@@ -56,15 +56,16 @@ const FriendPerson = () => {
   const items = pages.flatMap((page) => page.items || []);
 
   let body;
-  if (list.isLoading) {
-    body = <div className={`${PANEL} p-8 text-center text-xs text-[var(--dp-text-secondary)]`}>Loading…</div>;
-  } else if (list.isError) {
+  if (list.isError) {
     body = (
       <div className={`${PANEL} p-8 text-center`}>
         <p className="text-sm font-semibold text-[var(--dp-text-primary)]">{list.error?.message || "This page couldn't load."}</p>
         <Link to="/friends" className="mt-3 inline-block text-sm font-semibold text-[var(--dp-accent-text)] hover:underline">Back to Friends</Link>
       </div>
     );
+  } else if (!person) {
+    // A request waiting for a connection isn't "loading" to react-query.
+    body = <div className={`${PANEL} p-8 text-center text-xs text-[var(--dp-text-secondary)]`}>{list.fetchStatus === 'paused' ? "You're offline. This will load when you're back online." : 'Loading…'}</div>;
   } else if (person.paused) {
     body = <div className={`${PANEL} p-8 text-center text-sm text-[var(--dp-text-secondary)]`}>{person.display_name} has paused sharing.</div>;
   } else if (!person.shares.buys && !person.shares.sales) {

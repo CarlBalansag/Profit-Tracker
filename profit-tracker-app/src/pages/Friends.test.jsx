@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import '@testing-library/jest-dom/vitest';
 
 const apiFetch = vi.fn();
@@ -50,6 +50,16 @@ const mount = (path = '/friends') => render(
 );
 
 describe('Friends page', () => {
+  it("offline before anything loaded says so instead of crashing", async () => {
+    onlineManager.setOnline(false);
+    try {
+      mount('/friends');
+      expect(await screen.findByText("You're offline. This will load when you're back online.")).toBeInTheDocument();
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
   it('shows the setup card until a username is picked', async () => {
     routes['GET /api/friends/me'] = { ...ME_DONE, handle: null, display_name: null };
     routes['GET /api/friends'] = { ...LIST, set_up: false, people: [] };

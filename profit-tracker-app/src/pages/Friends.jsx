@@ -34,11 +34,15 @@ const Friends = () => {
     </button>
   );
 
+  // A request waiting for a connection isn't "loading" to react-query, so wait
+  // on the data itself.
+  const waiting = !me.data || !list.data;
+  const offline = me.fetchStatus === 'paused' || list.fetchStatus === 'paused';
   let body;
-  if (me.isLoading || list.isLoading) {
-    body = <div className={`${PANEL} p-8 text-center text-xs text-[var(--dp-text-secondary)]`}>Loading friends…</div>;
-  } else if (me.isError || list.isError) {
+  if (me.isError || list.isError) {
     body = <div className={`${PANEL} p-8 text-center text-sm text-[var(--dp-red-text)]`}>Friends couldn&apos;t load. Check your connection and try again.</div>;
+  } else if (waiting) {
+    body = <div className={`${PANEL} p-8 text-center text-xs text-[var(--dp-text-secondary)]`}>{offline ? "You're offline. This will load when you're back online." : 'Loading friends…'}</div>;
   } else if (needsSetup) {
     body = <FriendSetupCard />;
   } else {
