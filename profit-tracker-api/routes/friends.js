@@ -1,0 +1,208 @@
+const express = require('express');
+const { z } = require('zod');
+const router = express.Router();
+const prisma = require('../prisma');
+const { validateBody, validateQuery } = require('../middleware/validate');
+const { friendsLimiter } = require('../middleware/rateLimiters');
+const { sendToUser } = require('../services/push');
+const { normalizeHandle, handleProblem, HANDLE_MESSAGES } = require('../services/friendsHandle');
+const { DELAY_CHOICES, loadSettings } = require('../services/friendsView');
+
+// Friends (docs/superpowers/specs/2026-12-21-friends-design.md): follow people
+// by their exact username and see what they share with you. Everything a
+// follower sees of someone else comes from services/friendsView.js.
+
+const isAuthenticated = (req, res, next) => {
+  if (req.user) return next();
+  res.status(401).json({ message: 'Unauthorized' });
+};
+
+const fail = (res, status, error) => res.status(status).json({ error });
+const NOT_FOUND = 'No one has that username.';
+const NEEDS_SETUP = 'Pick your username first.';
+const PROFIT_NEEDS_SALES = 'Profit can only be shared when Sales is.';
+const NAME_RULE = 'Use a name of 1 to 40 characters.';
+const DELAY_RULE = 'Pick right away, 1 hour, 6 hours or 1 day.';
+
+const person = (user) => ({ user_id: user.id, handle: user.handle, display_name: user.display_name });
+const byName = (a, b) => String(a.display_name || '').localeCompare(String(b.display_name || ''));
+
+// Someone the signed-in user can find: they exist and haven't blocked them.
+async function findVisible(viewerId, rawHandle) {
+  const handle = normalizeHandle(rawHandle);
+  if (!handle) return null;
+  const user = await prisma.user.findUnique({ where: { handle }, select: { id: true, handle: true, display_name: true } });
+  if (!user) return null;
+  if (user.id === viewerId) return { self: true, user };
+  const block = await prisma.followBlock.findUnique({ where: { blocker_id_blocked_id: { blocker_id: user.id, blocked_id: viewerId } } });
+  return block ? null : { user };
+}
+
+async function meView(userId) {
+  const [user, settings, followers, blocks, followingCount] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { handle: true, display_name: true } }),
+    loadSettings(prisma, userId),
+    prisma.follow.findMany({ where: { followee_id: userId }, include: { follower: { select: { id: true, handle: true, display_name: true } } } }),
+    prisma.followBlock.findMany({ where: { blocker_id: userId }, include: { blocked: { select: { id: true, handle: true, display_name: true } } } }),
+    prisma.follow.count({ where: { follower_id: userId } }),
+  ]);
+  return {
+    handle: user?.handle ?? null,
+    display_name: user?.display_name ?? null,
+    settings,
+    followers: followers.map((f) => ({
+      ...person(f.follower),
+      shares: { buys: f.share_buys, sales: f.share_sales, profit: f.share_profit && f.share_sales },
+      followed_at: f.created_at.toISOString(),
+    })).sort(byName),
+    removed: blocks.map((b) => person(b.blocked)).sort(byName),
+    following_count: followingCount,
+  };
+}
+
+router.get('/me', isAuthenticated, async (req, res, next) => {
+  try {
+    res.json(await meView(req.user.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+const meBody = z.object({
+  handle: z.string().max(100).optional(),
+  display_name: z.string().max(200).optional(),
+  default_buys: z.boolean().optional(),
+  default_sales: z.boolean().optional(),
+  default_profit: z.boolean().optional(),
+  buy_delay_minutes: z.number().int().optional(),
+  paused: z.boolean().optional(),
+}).strict();
+
+router.put('/me', isAuthenticated, validateBody(meBody), async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const body = req.body;
+    const current = await prisma.user.findUnique({ where: { id: userId }, select: { handle: true } });
+    if (!current?.handle && (body.handle === undefined || body.display_name === undefined)) {
+      return fail(res, 400, 'Pick a username and a name first.');
+    }
+    const userData = {};
+    if (body.handle !== undefined) {
+      const handle = normalizeHandle(body.handle);
+      const problem = handleProblem(handle);
+      if (problem) return fail(res, problem === HANDLE_MESSAGES.taken ? 409 : 400, problem);
+      userData.handle = handle;
+    }
+    if (body.display_name !== undefined) {
+      const name = body.display_name.trim();
+      if (name.length < 1 || name.length > 40) return fail(res, 400, NAME_RULE);
+      userData.display_name = name;
+    }
+    const settings = { ...(await loadSettings(prisma, userId)) };
+    for (const key of ['default_buys', 'default_sales', 'default_profit', 'buy_delay_minutes', 'paused']) {
+      if (body[key] !== undefined) settings[key] = body[key];
+    }
+    if (!DELAY_CHOICES.includes(settings.buy_delay_minutes)) return fail(res, 400, DELAY_RULE);
+    if (settings.default_profit && !settings.default_sales) return fail(res, 400, PROFIT_NEEDS_SALES);
+
+    try {
+      await prisma.$transaction([
+        ...(Object.keys(userData).length ? [prisma.user.update({ where: { id: userId }, data: userData })] : []),
+        prisma.friendSettings.upsert({ where: { user_id: userId }, create: { user_id: userId, ...settings }, update: settings }),
+      ]);
+    } catch (err) {
+      if (err?.code === 'P2002') return fail(res, 409, HANDLE_MESSAGES.taken);
+      throw err;
+    }
+    res.json(await meView(userId));
+  } catch (err) {
+    next(err);
+  }
+});
+
+const lookupQuery = z.object({ handle: z.string().max(100) }).strict();
+
+router.get('/lookup', isAuthenticated, friendsLimiter, validateQuery(lookupQuery), async (req, res, next) => {
+  try {
+    const found = await findVisible(req.user.id, req.query.handle);
+    if (!found) return fail(res, 404, NOT_FOUND);
+    if (found.self) return fail(res, 400, "That's you.");
+    const follow = await prisma.follow.findUnique({
+      where: { follower_id_followee_id: { follower_id: req.user.id, followee_id: found.user.id } },
+      select: { id: true },
+    });
+    res.json({ handle: found.user.handle, display_name: found.user.display_name, following: Boolean(follow) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// A new follow starts with what the followee shares with new followers.
+async function createFollow(followerId, followeeId) {
+  const defaults = await loadSettings(prisma, followeeId);
+  try {
+    await prisma.follow.create({
+      data: {
+        follower_id: followerId,
+        followee_id: followeeId,
+        share_buys: defaults.default_buys,
+        share_sales: defaults.default_sales,
+        share_profit: defaults.default_profit && defaults.default_sales,
+      },
+    });
+    return true;
+  } catch (err) {
+    if (err?.code === 'P2002') return false; // already following (two taps at once)
+    throw err;
+  }
+}
+
+async function notifyNewFollower(follower, followeeId) {
+  const prefs = await prisma.notificationSettings.findUnique({ where: { user_id: followeeId }, select: { new_follower: true } });
+  if (prefs?.new_follower === false) return;
+  Promise.resolve()
+    .then(() => sendToUser(followeeId, {
+      title: 'New follower',
+      body: `${follower.display_name} (@${follower.handle}) started following you`,
+      url: '/friends?sharing=1',
+      tag: `follow-${follower.id}`,
+    }))
+    .catch((err) => console.warn('[friends] new-follower push failed:', err?.message || err));
+}
+
+const followBody = z.object({ handle: z.string().max(100) }).strict();
+
+router.post('/follow', isAuthenticated, friendsLimiter, validateBody(followBody), async (req, res, next) => {
+  try {
+    const me = await prisma.user.findUnique({ where: { id: req.user.id }, select: { id: true, handle: true, display_name: true } });
+    if (!me?.handle) return fail(res, 400, NEEDS_SETUP);
+    const found = await findVisible(me.id, req.body.handle);
+    if (!found) return fail(res, 404, NOT_FOUND);
+    if (found.self) return fail(res, 400, "You can't follow yourself.");
+    const created = await createFollow(me.id, found.user.id);
+    if (created) {
+      try {
+        await notifyNewFollower(me, found.user.id);
+      } catch (err) {
+        console.warn('[friends] new-follower push skipped:', err?.message || err);
+      }
+    }
+    res.status(created ? 201 : 200).json({ handle: found.user.handle, display_name: found.user.display_name });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/follow/:handle', isAuthenticated, async (req, res, next) => {
+  try {
+    const handle = normalizeHandle(req.params.handle);
+    if (handle) await prisma.follow.deleteMany({ where: { follower_id: req.user.id, followee: { handle } } });
+    res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
+module.exports = router;
+module.exports.createFollow = createFollow;
+module.exports.notifyNewFollower = notifyNewFollower;

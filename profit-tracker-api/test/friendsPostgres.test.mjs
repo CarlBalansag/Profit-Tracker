@@ -2,7 +2,7 @@
 // the tables, what a follower is allowed to see, and the /api/friends routes.
 process.env.FRIENDS_RATE_LIMIT = '100000';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
@@ -19,6 +19,10 @@ const VIEWER = '00000000-0000-4000-8000-0000000000f2';
 const STRANGER = '00000000-0000-4000-8000-0000000000f3';
 let pg;
 let db;
+let server;
+let baseUrl;
+let currentUser = VIEWER;
+const sendToUser = vi.fn(async () => ({ sent: 1 }));
 
 const freePort = () => new Promise((resolve, reject) => {
   const probe = createServer();
@@ -46,14 +50,44 @@ beforeAll(async () => {
   db = new PrismaClient({ datasources: { db: { url } } });
   const prismaPath = require.resolve('../prisma.js');
   require.cache[prismaPath] = { id: prismaPath, filename: prismaPath, loaded: true, exports: db };
+  const pushPath = require.resolve('../services/push.js');
+  require.cache[pushPath] = { id: pushPath, filename: pushPath, loaded: true, exports: { sendToUser, pushConfig: () => ({ enabled: true }), setSender: () => {} } };
+
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.user = currentUser ? { id: currentUser } : null; next(); });
+  app.use('/api/friends', require('../routes/friends'));
+  app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
+  server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
 }, 180000);
 
+const request = async (method, path, body, as = currentUser) => {
+  const previous = currentUser;
+  currentUser = as;
+  try {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  } finally {
+    currentUser = previous;
+  }
+};
+
 afterAll(async () => {
+  if (server) await new Promise((resolve) => server.close(resolve));
   if (db) await db.$disconnect();
   if (pg) await pg.stop();
 });
 
 beforeEach(async () => {
+  currentUser = VIEWER;
+  sendToUser.mockClear();
   await db.$executeRaw`TRUNCATE "User" CASCADE`;
   await db.user.create({ data: { id: OWNER, username: 'owner-private', email: 'owner@example.invalid', handle: 'maya', display_name: 'Maya Chen' } });
   await db.user.create({ data: { id: VIEWER, username: 'viewer-private', email: 'viewer@example.invalid', handle: 'jordan', display_name: 'Jordan Reyes' } });
@@ -291,5 +325,144 @@ describe('friendsView', () => {
     const listed = ids(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' }));
     expect(listed).not.toContain(old.id);
     expect(listed).toContain(recent.id);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// /api/friends: your identity, lookup and follow
+// ---------------------------------------------------------------------------
+describe('friends routes: identity and follow', () => {
+  const NEWBIE = '00000000-0000-4000-8000-0000000000f4';
+  let HANDLE_MESSAGES;
+  let DEFAULT_SETTINGS;
+
+  beforeAll(() => {
+    ({ HANDLE_MESSAGES } = require('../services/friendsHandle'));
+    ({ DEFAULT_SETTINGS } = require('../services/friendsView'));
+  });
+
+  beforeEach(async () => {
+    await db.user.create({ data: { id: NEWBIE, username: 'newbie-private', email: 'newbie@example.invalid' } });
+  });
+
+  it('GET /me before setup', async () => {
+    const res = await request('GET', '/api/friends/me', undefined, NEWBIE);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ handle: null, display_name: null, settings: DEFAULT_SETTINGS, followers: [], removed: [], following_count: 0 });
+  });
+
+  it('PUT /me sets up a handle and name', async () => {
+    const res = await request('PUT', '/api/friends/me', { handle: '@Newbie', display_name: ' Sam Lee ' }, NEWBIE);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ handle: 'newbie', display_name: 'Sam Lee', settings: DEFAULT_SETTINGS });
+  });
+
+  it('PUT /me needs both the first time', async () => {
+    const res = await request('PUT', '/api/friends/me', { handle: 'newbie' }, NEWBIE);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Pick a username and a name first.' });
+  });
+
+  it('PUT /me refuses a taken handle', async () => {
+    const taken = await request('PUT', '/api/friends/me', { handle: 'MAYA', display_name: 'Sam' }, NEWBIE);
+    expect(taken.status).toBe(409);
+    expect(taken.body).toEqual({ error: 'That username is taken.' });
+    const bad = await request('PUT', '/api/friends/me', { handle: 'no spaces', display_name: 'Sam' }, NEWBIE);
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ error: HANDLE_MESSAGES.shape });
+  });
+
+  it('PUT /me refuses Profit without Sales', async () => {
+    const res = await request('PUT', '/api/friends/me', { default_sales: false, default_profit: true }, OWNER);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Profit can only be shared when Sales is.' });
+  });
+
+  it("PUT /me refuses a delay that isn't a choice", async () => {
+    expect((await request('PUT', '/api/friends/me', { buy_delay_minutes: 45 }, OWNER)).status).toBe(400);
+    const ok = await request('PUT', '/api/friends/me', { buy_delay_minutes: 360, paused: true }, OWNER);
+    expect(ok.status).toBe(200);
+    expect(ok.body.settings).toMatchObject({ buy_delay_minutes: 360, paused: true });
+  });
+
+  it('PUT /me refuses an empty or too-long name', async () => {
+    for (const name of ['   ', 'x'.repeat(41)]) {
+      const res = await request('PUT', '/api/friends/me', { display_name: name }, OWNER);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'Use a name of 1 to 40 characters.' });
+    }
+  });
+
+  it('PUT /me refuses fields it does not know', async () => {
+    expect((await request('PUT', '/api/friends/me', { email: 'x@example.invalid' }, OWNER)).status).toBe(400);
+  });
+
+  it('lookup is exact and ignores case', async () => {
+    const found = await request('GET', '/api/friends/lookup?handle=MAYA');
+    expect(found.status).toBe(200);
+    expect(found.body).toEqual({ handle: 'maya', display_name: 'Maya Chen', following: false });
+    const partial = await request('GET', '/api/friends/lookup?handle=may');
+    expect(partial.status).toBe(404);
+    expect(partial.body).toEqual({ error: 'No one has that username.' });
+  });
+
+  it('lookup of yourself', async () => {
+    const res = await request('GET', '/api/friends/lookup?handle=jordan');
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "That's you." });
+  });
+
+  it('lookup by someone the owner blocked is 404', async () => {
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
+    const res = await request('GET', '/api/friends/lookup?handle=maya');
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'No one has that username.' });
+  });
+
+  it('follow needs your own setup first', async () => {
+    const res = await request('POST', '/api/friends/follow', { handle: 'maya' }, NEWBIE);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Pick your username first.' });
+  });
+
+  it("follow uses the followee's defaults and is harmless twice", async () => {
+    await db.friendSettings.create({ data: { user_id: OWNER, default_buys: true, default_sales: false, default_profit: false } });
+    const first = await request('POST', '/api/friends/follow', { handle: '@Maya' });
+    expect(first.status).toBe(201);
+    expect(first.body).toEqual({ handle: 'maya', display_name: 'Maya Chen' });
+    const row = await db.follow.findUnique({ where: { follower_id_followee_id: { follower_id: VIEWER, followee_id: OWNER } } });
+    expect(row).toMatchObject({ share_buys: true, share_sales: false, share_profit: false });
+    const again = await request('POST', '/api/friends/follow', { handle: 'maya' });
+    expect(again.status).toBe(200);
+    expect(await db.follow.count({ where: { follower_id: VIEWER } })).toBe(1);
+    expect((await request('GET', '/api/friends/lookup?handle=maya')).body.following).toBe(true);
+  });
+
+  it('follow notifies unless new_follower is off', async () => {
+    await request('POST', '/api/friends/follow', { handle: 'maya' });
+    expect(sendToUser).toHaveBeenCalledTimes(1);
+    expect(sendToUser).toHaveBeenCalledWith(OWNER, { title: 'New follower', body: 'Jordan Reyes (@jordan) started following you', url: '/friends?sharing=1', tag: `follow-${VIEWER}` });
+
+    sendToUser.mockClear();
+    await db.notificationSettings.upsert({ where: { user_id: OWNER }, create: { user_id: OWNER, new_follower: false }, update: { new_follower: false } });
+    await request('DELETE', '/api/friends/follow/maya');
+    await request('POST', '/api/friends/follow', { handle: 'maya' });
+    expect(sendToUser).not.toHaveBeenCalled();
+  });
+
+  it('a push failure never fails the follow', async () => {
+    sendToUser.mockRejectedValueOnce(new Error('push down'));
+    expect((await request('POST', '/api/friends/follow', { handle: 'maya' })).status).toBe(201);
+  });
+
+  it('unfollow', async () => {
+    await request('POST', '/api/friends/follow', { handle: 'maya' });
+    const res = await request('DELETE', '/api/friends/follow/maya');
+    expect(res.status).toBe(204);
+    expect(await db.follow.count({ where: { follower_id: VIEWER } })).toBe(0);
+  });
+
+  it('signed out is 401', async () => {
+    expect((await request('GET', '/api/friends/me', undefined, null)).status).toBe(401);
   });
 });

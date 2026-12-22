@@ -47,4 +47,12 @@ const mcpLimiter = makeLimiter({
   message: 'Too many requests from this API key. Please wait a few minutes and try again.',
 });
 
-module.exports = { makeLimiter, apiLimiter, mcpLimiter, userKey, apiKeyKey, positiveInt };
+// Friends: username lookups, follows and invite links. Low, so nobody can
+// walk the list of usernames.
+const friendsLimiter = makeLimiter({
+  limit: positiveInt(process.env.FRIENDS_RATE_LIMIT, 30),
+  key: userKey,
+  message: 'Too many tries. Please wait a few minutes and try again.',
+});
+
+module.exports = { makeLimiter, apiLimiter, mcpLimiter, friendsLimiter, userKey, apiKeyKey, positiveInt };
