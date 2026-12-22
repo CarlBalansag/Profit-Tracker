@@ -204,4 +204,4 @@ async function goalsWithProgress(goals, userId, today, db = prisma) {
   return Promise.all(goals.map((goal) => withProgress(goal, userId, today, db)));
 }
 
-module.exports = { METRICS, REPEATS, COUNT_METRICS, UNIT, goalWindow, standing, withProgress, goalsWithProgress, measure };
+module.exports = { METRICS, REPEATS, COUNT_METRICS, UNIT, goalWindow, standing, withProgress, goalsWithProgress, measure, salesIn };
