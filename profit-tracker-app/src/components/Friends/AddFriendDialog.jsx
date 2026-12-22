@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { AtSign, Copy, Link2, Share2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useFriendsActions, useFriendsMe } from '../../hooks/useFriends';
@@ -27,19 +27,23 @@ export default function AddFriendDialog({ onClose }) {
   const [inviteError, setInviteError] = useState('');
 
   const q = normalize(query);
-  // Exact usernames only, looked up once typing pauses.
-  useEffect(() => {
-    if (q.length < 3) return undefined;
-    let live = true;
-    const timer = setTimeout(() => {
-      lookup(q).then(
-        (person) => { if (live) setResult({ q, person }); },
-        (error) => { if (live) setResult({ q, error: error.message }); },
-      );
-    }, 300);
-    return () => { live = false; clearTimeout(timer); };
-  }, [q, lookup]);
-  const shown = q.length >= 3 && result?.q === q ? result : null;
+  const [looking, setLooking] = useState(false);
+  // Exact usernames only, looked up on Find (or Enter), never while typing:
+  // each lookup counts against a small limit, and a lookup per pause would
+  // turn the field into a prefix-by-prefix "does this name exist?" check.
+  const find = async (event) => {
+    event.preventDefault();
+    if (q.length < 3 || looking) return;
+    setLooking(true);
+    try {
+      setResult({ q, person: await lookup(q) });
+    } catch (error) {
+      setResult({ q, error: error.message });
+    } finally {
+      setLooking(false);
+    }
+  };
+  const shown = result?.q === q ? result : null;
 
   const doFollow = async (handle) => {
     setBusy(true);
@@ -89,27 +93,32 @@ export default function AddFriendDialog({ onClose }) {
     const isFollowing = person && (person.following || followed[person.handle]);
     body = (
       <div className="space-y-3">
-        <div className="space-y-1.5">
+        <form onSubmit={find} className="space-y-1.5">
           <label htmlFor="friend-lookup" className="block text-xs font-semibold text-[var(--dp-field-label)]">Their username</label>
-          <div className="relative">
-            <AtSign className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--dp-text-label)]" aria-hidden="true" />
-            <input
-              id="friend-lookup"
-              ref={inputRef}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              maxLength={21}
-              placeholder="username"
-              className="w-full min-w-0 rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] py-2 pl-9 pr-3 text-base text-[var(--dp-text-primary)] placeholder:text-[var(--dp-text-label)] sm:text-sm"
-            />
+          <div className="flex gap-2">
+            <div className="relative min-w-0 flex-1">
+              <AtSign className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--dp-text-label)]" aria-hidden="true" />
+              <input
+                id="friend-lookup"
+                ref={inputRef}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="search"
+                maxLength={21}
+                placeholder="username"
+                className="w-full min-w-0 rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] py-2 pl-9 pr-3 text-base text-[var(--dp-text-primary)] placeholder:text-[var(--dp-text-label)] sm:text-sm"
+              />
+            </div>
+            <button type="submit" disabled={q.length < 3 || looking} className="page-btn page-btn-secondary shrink-0">
+              {looking ? 'Finding…' : 'Find'}
+            </button>
           </div>
-          <p className={NOTE}>Type their exact username. There's no browsing or searching by name.</p>
-        </div>
-        {q.length >= 3 && !shown && <p className={NOTE} aria-live="polite">Looking…</p>}
+          <p className={NOTE}>Type their exact username, then Find. There&apos;s no browsing or searching by name.</p>
+        </form>
         {shown?.error && (
           <p className="text-sm text-[var(--dp-text-secondary)]" aria-live="polite">
             {shown.error}{' '}

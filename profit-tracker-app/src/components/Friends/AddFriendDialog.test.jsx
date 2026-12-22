@@ -31,27 +31,53 @@ afterEach(cleanup);
 const mount = (onClose = vi.fn()) => mountAt(<AddFriendDialog open onClose={onClose} />);
 
 describe('AddFriendDialog', () => {
-  it('finds an exact username and follows', async () => {
+  const lookups = () => apiFetch.mock.calls.filter(([p]) => p.startsWith('/api/friends/lookup'));
+
+  it('looks no one up while typing, then finds the exact username on Find and follows', async () => {
     mount();
     fireEvent.change(screen.getByLabelText('Their username'), { target: { value: '@MayaFlips' } });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(lookups()).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Find' }));
     expect(await screen.findByText('Maya Chen')).toBeInTheDocument();
+    expect(lookups()).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Follow' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Following' })).toBeDisabled());
     expect(sentBody(apiFetch, 'POST', '/api/friends/follow')).toEqual({ handle: 'mayaflips' });
   });
 
-  it('waits for 3 characters before looking anyone up', async () => {
+  it('Enter finds them too', async () => {
+    mount();
+    const input = screen.getByLabelText('Their username');
+    fireEvent.change(input, { target: { value: 'mayaflips' } });
+    fireEvent.submit(input);
+    expect(await screen.findByText('Maya Chen')).toBeInTheDocument();
+  });
+
+  it('Find needs 3 characters', () => {
     mount();
     fireEvent.change(screen.getByLabelText('Their username'), { target: { value: 'ma' } });
-    await new Promise((r) => setTimeout(r, 400));
-    expect(apiFetch.mock.calls.some(([p]) => p.startsWith('/api/friends/lookup'))).toBe(false);
+    expect(screen.getByRole('button', { name: 'Find' })).toBeDisabled();
+    fireEvent.submit(screen.getByLabelText('Their username'));
+    expect(lookups()).toHaveLength(0);
   });
 
   it('says when no one has that username', async () => {
     mount();
     fireEvent.change(screen.getByLabelText('Their username'), { target: { value: 'nobody' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Find' }));
     expect(await screen.findByText('No one has that username.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /invite link instead/ })).toBeInTheDocument();
+  });
+
+  it('changing the username hides the last result', async () => {
+    mount();
+    const input = screen.getByLabelText('Their username');
+    fireEvent.change(input, { target: { value: 'mayaflips' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Find' }));
+    expect(await screen.findByText('Maya Chen')).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'mayaflip' } });
+    expect(screen.queryByText('Maya Chen')).toBeNull();
   });
 
   it('invite link copies the full URL', async () => {
