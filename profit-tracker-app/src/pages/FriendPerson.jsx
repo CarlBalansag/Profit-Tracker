@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { ArrowLeft, Eye, Lock } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { toast } from 'sonner';
 import StatCard from '../components/UI/StatCard';
 import FriendItems from '../components/Friends/FriendItems';
 import { NotShared } from '../components/Friends/FriendBits';
 import { firstName, monthShort, signedMoney } from '../components/Friends/friendsFormat';
-import { useFriendPerson, useFriendPreview, useFriendsMe } from '../hooks/useFriends';
+import { useFriendPerson, useFriendPreview, useFriendsActions, useFriendsMe } from '../hooks/useFriends';
 import { useMatchMedia } from '../hooks/useMatchMedia';
 
 const PANEL = 'rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)]';
@@ -33,6 +34,22 @@ const FriendPerson = () => {
   const listLoading = list.isLoading || list.isPlaceholderData;
 
   const me = useFriendsMe();
+  const { unfollow } = useFriendsActions();
+  const [confirming, setConfirming] = useState(false);
+  const [unfollowing, setUnfollowing] = useState(false);
+  const [unfollowError, setUnfollowError] = useState('');
+  const doUnfollow = async () => {
+    setUnfollowing(true);
+    setUnfollowError('');
+    try {
+      await unfollow(person.handle);
+      toast.success(`You unfollowed ${person.display_name}`);
+      navigate('/friends', { replace: true });
+    } catch (err) {
+      setUnfollowError(err.message);
+      setUnfollowing(false);
+    }
+  };
   const follower = preview ? me.data?.followers?.find((f) => f.user_id === followerId) : null;
 
   const pages = list.data?.pages || [];
@@ -129,11 +146,32 @@ const FriendPerson = () => {
               <h1 className="break-words text-2xl font-bold tracking-tight text-[var(--dp-text-primary)]">{person.display_name}</h1>
               <p className="mt-1 text-sm text-[var(--dp-text-label)]">@{person.handle}</p>
             </div>
-            {!preview && person.follows_you && (
-              <Link to={`/friends?sharing=1&follower=${encodeURIComponent(person.user_id)}`} className="page-btn page-btn-secondary">
-                What {firstName(person.display_name)} sees of you
-              </Link>
+            {!preview && (
+              <div className="flex flex-wrap gap-2">
+                {person.follows_you && (
+                  <Link to={`/friends?sharing=1&follower=${encodeURIComponent(person.user_id)}`} className="page-btn page-btn-secondary">
+                    What {firstName(person.display_name)} sees of you
+                  </Link>
+                )}
+                {!confirming && (
+                  <button type="button" onClick={() => setConfirming(true)} className="page-btn page-btn-secondary">Unfollow</button>
+                )}
+              </div>
             )}
+          </div>
+        )}
+        {person && !preview && confirming && (
+          <div className={`${PANEL} space-y-3 p-4`}>
+            <p className="text-sm text-[var(--dp-text-primary)]">
+              Stop following {firstName(person.display_name)}? You&apos;ll stop seeing what {firstName(person.display_name)} shares.
+            </p>
+            {unfollowError && <p role="alert" className="text-sm text-[var(--dp-red-text)]">{unfollowError}</p>}
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={doUnfollow} disabled={unfollowing} className="page-btn page-btn-primary">
+                {unfollowing ? 'Unfollowing…' : `Unfollow ${firstName(person.display_name)}`}
+              </button>
+              <button type="button" onClick={() => { setConfirming(false); setUnfollowError(''); }} disabled={unfollowing} className="page-btn page-btn-secondary">Cancel</button>
+            </div>
           </div>
         )}
         {body}

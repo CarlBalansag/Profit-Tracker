@@ -83,7 +83,12 @@ export function useFriendsActions() {
       saveMe: (body) => write('/api/friends/me', { method: 'PUT', body }),
       lookup: (handle) => call(`/api/friends/lookup?handle=${encodeURIComponent(handle)}`),
       follow: (handle) => write('/api/friends/follow', { method: 'POST', body: { handle } }),
-      unfollow: (handle) => write(`/api/friends/follow/${encodeURIComponent(handle)}`, { method: 'DELETE' }),
+      // Marks everything stale without refetching: the person page that asked
+      // is about to leave, and refetching it now would only flash a 404.
+      unfollow: async (handle) => {
+        await call(`/api/friends/follow/${encodeURIComponent(handle)}`, { method: 'DELETE' });
+        await client.invalidateQueries({ queryKey: ['friends'], refetchType: 'none' });
+      },
       setFollowerShares: (id, shares) => write(`/api/friends/followers/${encodeURIComponent(id)}`, { method: 'PUT', body: shares }),
       removeFollower: (id) => write(`/api/friends/followers/${encodeURIComponent(id)}/remove`, { method: 'POST' }),
       allowAgain: (id) => write(`/api/friends/blocks/${encodeURIComponent(id)}`, { method: 'DELETE' }),

@@ -107,8 +107,38 @@ describe('FriendPerson', () => {
     mount('/friends/preview/u-jordan');
     expect(await screen.findByText('Preview: this is what Jordan sees of you')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Carl B' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Unfollow' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/friends?sharing=1'));
+  });
+
+  it('Unfollow asks first, then stops following and goes back to Friends', async () => {
+    routes['/api/friends/follow/mayaflips'] = null;
+    mount('/friends/mayaflips');
+    fireEvent.click(await screen.findByRole('button', { name: 'Unfollow' }));
+    expect(screen.getByText(/Stop following Maya\? You'll stop seeing what Maya shares\./)).toBeInTheDocument();
+    const deletes = () => apiFetch.mock.calls.filter(([, options]) => options?.method === 'DELETE');
+    expect(deletes()).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Unfollow Maya' }));
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/friends$/));
+    expect(deletes().map(([path]) => path)).toEqual(['/api/friends/follow/mayaflips']);
+  });
+
+  it('Cancel keeps following', async () => {
+    mount('/friends/mayaflips');
+    fireEvent.click(await screen.findByRole('button', { name: 'Unfollow' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText(/Stop following Maya/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Unfollow' })).toBeInTheDocument();
+    expect(apiFetch.mock.calls.some(([, options]) => options?.method === 'DELETE')).toBe(false);
+  });
+
+  it('a failed unfollow says so and stays', async () => {
+    mount('/friends/mayaflips');
+    fireEvent.click(await screen.findByRole('button', { name: 'Unfollow' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Unfollow Maya' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No one has that username.');
+    expect(screen.getByRole('heading', { name: 'Maya Chen' })).toBeInTheDocument();
   });
 
   it('opens on Sales when they share sales but not buys', async () => {
