@@ -564,3 +564,90 @@ describe('friends routes: pages and followers', () => {
     expect((await request('GET', `/api/friends/preview/${STRANGER}`, undefined, OWNER)).status).toBe(404);
   });
 });
+
+// ---------------------------------------------------------------------------
+// /api/friends/invites: one-use links that make two people follow each other
+// ---------------------------------------------------------------------------
+describe('friend invites', () => {
+  const NEWBIE = '00000000-0000-4000-8000-0000000000f5';
+  const tokenOf = (res) => res.body.path.split('/').pop();
+  const makeLink = (as = OWNER) => request('POST', '/api/friends/invites', {}, as);
+  const accept = (token, as = VIEWER) => request('POST', '/api/friends/invites/accept', { token }, as);
+
+  beforeEach(async () => {
+    await db.user.create({ data: { id: NEWBIE, username: 'newbie2-private', email: 'newbie2@example.invalid' } });
+  });
+
+  it('makes a one-use link and voids the previous one', async () => {
+    const first = await makeLink();
+    expect(first.status).toBe(201);
+    expect(first.body.path).toMatch(/^\/friends\/join\/[A-Za-z0-9_-]{32}$/);
+    expect(new Date(first.body.expires_at).getTime()).toBeGreaterThan(Date.now() + 6 * DAY);
+    const second = await makeLink();
+    expect(tokenOf(second)).not.toBe(tokenOf(first));
+    const res = await accept(tokenOf(first));
+    expect(res.status).toBe(410);
+    expect(res.body).toEqual({ error: 'This link has been used or has expired.' });
+    expect((await accept(tokenOf(second))).status).toBe(200);
+    expect(JSON.stringify(await db.friendInvite.findMany())).not.toContain(tokenOf(second));
+  });
+
+  it("accepting follows both ways with each side's defaults", async () => {
+    await db.friendSettings.create({ data: { user_id: OWNER, default_buys: true, default_sales: false, default_profit: false } });
+    await db.friendSettings.create({ data: { user_id: VIEWER, default_buys: false, default_sales: true, default_profit: true } });
+    const res = await accept(tokenOf(await makeLink()));
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ handle: 'maya', display_name: 'Maya Chen' });
+    const pair = (follower, followee) => db.follow.findUnique({ where: { follower_id_followee_id: { follower_id: follower, followee_id: followee } } });
+    expect(await pair(VIEWER, OWNER)).toMatchObject({ share_buys: true, share_sales: false, share_profit: false });
+    expect(await pair(OWNER, VIEWER)).toMatchObject({ share_buys: false, share_sales: true, share_profit: true });
+    expect(sendToUser).toHaveBeenCalledWith(OWNER, expect.objectContaining({ body: 'Jordan Reyes (@jordan) started following you' }));
+  });
+
+  it('a used link is 410', async () => {
+    const token = tokenOf(await makeLink());
+    expect((await accept(token)).status).toBe(200);
+    expect((await accept(token, STRANGER)).status).toBe(410);
+  });
+
+  it('an expired link is 410', async () => {
+    const token = tokenOf(await makeLink());
+    await db.friendInvite.updateMany({ data: { expires_at: new Date(Date.now() - MINUTE) } });
+    expect((await accept(token)).status).toBe(410);
+    expect(await db.follow.count()).toBe(0);
+  });
+
+  it('an unknown link is 410', async () => {
+    expect((await accept('x'.repeat(32))).status).toBe(410);
+  });
+
+  it('your own link is 400', async () => {
+    const token = tokenOf(await makeLink());
+    const res = await accept(token, OWNER);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "That's your own link." });
+    expect((await accept(token)).status).toBe(200);
+  });
+
+  it('accept needs your setup first', async () => {
+    const token = tokenOf(await makeLink());
+    const res = await accept(token, NEWBIE);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Pick your username first.' });
+    expect((await makeLink(NEWBIE)).status).toBe(400);
+  });
+
+  it('a link from someone who blocked you is 410', async () => {
+    const token = tokenOf(await makeLink());
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
+    expect((await accept(token)).status).toBe(410);
+    expect(await db.follow.count()).toBe(0);
+  });
+
+  it('accepting lifts your own block of the inviter', async () => {
+    await db.followBlock.create({ data: { blocker_id: VIEWER, blocked_id: OWNER } });
+    expect((await accept(tokenOf(await makeLink()))).status).toBe(200);
+    expect(await db.followBlock.count()).toBe(0);
+    expect(await db.follow.count()).toBe(2);
+  });
+});

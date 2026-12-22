@@ -1,4 +1,5 @@
 const express = require('express');
+const { createHash, randomBytes } = require('node:crypto');
 const { z } = require('zod');
 const router = express.Router();
 const prisma = require('../prisma');
@@ -322,6 +323,102 @@ router.delete('/blocks/:userId', isAuthenticated, async (req, res, next) => {
   try {
     await prisma.followBlock.deleteMany({ where: { blocker_id: req.user.id, blocked_id: req.params.userId } });
     res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
+// --- Invite links -----------------------------------------------------------
+// A one-use link: whoever opens it (signed in, username set up) and the
+// person who made it end up following each other. It never creates an
+// account. Only the sha256 of the token is stored, as for sign-up invites.
+
+const INVITE_DAYS = 7;
+const LINK_GONE = 'This link has been used or has expired.';
+const hashToken = (token) => createHash('sha256').update(token).digest('hex');
+
+router.post('/invites', isAuthenticated, async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const me = await prisma.user.findUnique({ where: { id: userId }, select: { handle: true } });
+    if (!me?.handle) return fail(res, 400, NEEDS_SETUP);
+    const now = new Date();
+    const token = randomBytes(24).toString('base64url');
+    const expiresAt = new Date(now.getTime() + INVITE_DAYS * 24 * 60 * 60 * 1000);
+    await prisma.$transaction([
+      prisma.friendInvite.updateMany({ where: { user_id: userId, consumed_at: null }, data: { consumed_at: now } }),
+      prisma.friendInvite.create({ data: { user_id: userId, token_hash: hashToken(token), expires_at: expiresAt } }),
+    ]);
+    res.status(201).json({ path: `/friends/join/${token}`, expires_at: expiresAt.toISOString() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+class LinkGone extends Error {}
+
+// Inside a transaction: a follow from follower to followee, with followee's
+// defaults, unless there already is one. True when it was created.
+async function ensureFollow(tx, followerId, followeeId) {
+  const existing = await tx.follow.findUnique({ where: { follower_id_followee_id: { follower_id: followerId, followee_id: followeeId } }, select: { id: true } });
+  if (existing) return false;
+  const defaults = await loadSettings(tx, followeeId);
+  await tx.follow.create({
+    data: {
+      follower_id: followerId,
+      followee_id: followeeId,
+      share_buys: defaults.default_buys,
+      share_sales: defaults.default_sales,
+      share_profit: defaults.default_profit && defaults.default_sales,
+    },
+  });
+  return true;
+}
+
+const acceptBody = z.object({ token: z.string().min(1).max(200) }).strict();
+
+router.post('/invites/accept', isAuthenticated, friendsLimiter, validateBody(acceptBody), async (req, res, next) => {
+  try {
+    const me = await prisma.user.findUnique({ where: { id: req.user.id }, select: { id: true, handle: true, display_name: true } });
+    if (!me?.handle) return fail(res, 400, NEEDS_SETUP);
+    const tokenHash = hashToken(req.body.token);
+    const invite = await prisma.friendInvite.findUnique({
+      where: { token_hash: tokenHash },
+      include: { user: { select: { id: true, handle: true, display_name: true } } },
+    });
+    if (!invite) return fail(res, 410, LINK_GONE);
+    if (invite.user_id === me.id) return fail(res, 400, "That's your own link.");
+    const inviter = invite.user;
+    const blocked = await prisma.followBlock.findUnique({ where: { blocker_id_blocked_id: { blocker_id: inviter.id, blocked_id: me.id } } });
+    if (blocked) return fail(res, 410, LINK_GONE);
+
+    const now = new Date();
+    let followedThem;
+    try {
+      followedThem = await prisma.$transaction(async (tx) => {
+        const used = await tx.friendInvite.updateMany({
+          where: { token_hash: tokenHash, consumed_at: null, expires_at: { gt: now } },
+          data: { consumed_at: now, consumed_by_id: me.id },
+        });
+        if (used.count !== 1) throw new LinkGone();
+        // Opening their link is asking to be connected: lift your own block.
+        await tx.followBlock.deleteMany({ where: { blocker_id: me.id, blocked_id: inviter.id } });
+        const created = await ensureFollow(tx, me.id, inviter.id);
+        await ensureFollow(tx, inviter.id, me.id);
+        return created;
+      });
+    } catch (err) {
+      if (err instanceof LinkGone) return fail(res, 410, LINK_GONE);
+      throw err;
+    }
+    if (followedThem) {
+      try {
+        await notifyNewFollower(me, inviter.id);
+      } catch (err) {
+        console.warn('[friends] new-follower push skipped:', err?.message || err);
+      }
+    }
+    res.json({ handle: inviter.handle, display_name: inviter.display_name });
   } catch (err) {
     next(err);
   }
