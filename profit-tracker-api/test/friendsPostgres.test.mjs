@@ -301,22 +301,49 @@ describe('friendsView', () => {
     expect(ids(await view.itemsFor(db, VIEWER, STRANGER, { type: 'buys' }))).toEqual([seed.strangerBuy.id]);
   });
 
-  it('pages by date then id without repeats', async () => {
+  const walk = async (type) => {
+    const pages = [];
+    let cursor = null;
+    do {
+      const page = await view.itemsFor(db, VIEWER, OWNER, { type, cursor });
+      pages.push(page);
+      cursor = page.next_cursor;
+    } while (cursor && pages.length < 6);
+    return pages;
+  };
+  const newestFirst = (items, dateOf) => {
+    const key = (item) => `${dateOf(item)}|${item.id}`;
+    return [...items].sort((a, b) => (key(a) < key(b) ? 1 : -1)).map((item) => item.id);
+  };
+
+  it('pages buys by date then id without repeats when the break falls inside one day', async () => {
     await db.inventory.deleteMany({ where: { user_id: OWNER } });
-    const sameDay = noonDaysAgo(10);
-    for (let i = 0; i < 20; i += 1) await addBuy(OWNER, `Same day ${i}`, { date: sameDay });
-    for (let i = 0; i < 35; i += 1) await addBuy(OWNER, `Day ${i}`, { date: noonDaysAgo(11 + i) });
-    const first = await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' });
-    expect(first.items).toHaveLength(50);
-    expect(first.next_cursor).toEqual(expect.any(String));
-    const second = await view.itemsFor(db, VIEWER, OWNER, { type: 'buys', cursor: first.next_cursor });
-    expect(second.items).toHaveLength(5);
-    expect(second.next_cursor).toBeNull();
-    const all = [...first.items, ...second.items];
-    expect(new Set(all.map((item) => item.id)).size).toBe(55);
-    const key = (item) => `${item.date}|${item.id}`;
-    const sorted = [...all].sort((a, b) => (key(a) < key(b) ? 1 : -1));
-    expect(all.map(key)).toEqual(sorted.map(key));
+    for (let i = 0; i < 40; i += 1) await addBuy(OWNER, `Day ${i}`, { date: noonDaysAgo(1 + i) });
+    for (let i = 0; i < 20; i += 1) await addBuy(OWNER, `Same day ${i}`, { date: noonDaysAgo(45) });
+    const pages = await walk('buys');
+    expect(pages.map((page) => page.items.length)).toEqual([50, 10]);
+    // The break splits the same-day group: 10 of its 20 on each page.
+    expect(pages[0].items.filter((item) => item.product_name.startsWith('Same day'))).toHaveLength(10);
+    const all = pages.flatMap((page) => page.items);
+    expect(new Set(all.map((item) => item.id)).size).toBe(60);
+    expect(all.map((item) => item.id)).toEqual(newestFirst(all, (item) => item.date));
+  });
+
+  it('pages sales across 100-row batches on one day, skipping cancelled ones, without repeats', async () => {
+    await db.inventory.deleteMany({ where: { user_id: OWNER } });
+    const buy = await addBuy(OWNER, 'Bulk item', { qty: 200 });
+    const sameDay = noonDaysAgo(3);
+    await db.sales.createMany({
+      data: Array.from({ length: 120 }, (_, i) => ({ inventory_id: buy.id, quantity: 1, unit_price: 70, sale_date: sameDay, status: i % 10 === 3 ? 'CANCELLED' : 'SOLD' })),
+    });
+    const cancelled = new Set((await db.sales.findMany({ where: { status: 'CANCELLED' }, select: { id: true } })).map((row) => row.id));
+    expect(cancelled.size).toBe(12);
+    const pages = await walk('sales');
+    expect(pages.map((page) => page.items.length)).toEqual([50, 50, 8]);
+    const all = pages.flatMap((page) => page.items);
+    expect(new Set(all.map((item) => item.id)).size).toBe(108);
+    expect(all.filter((item) => cancelled.has(item.id))).toEqual([]);
+    expect(all.map((item) => item.id)).toEqual(newestFirst(all, (item) => item.date));
   });
 
   it('lists only the last 60 days', async () => {
