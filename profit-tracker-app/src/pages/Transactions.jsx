@@ -25,6 +25,7 @@ import { isValidRange, rangeLabel } from '../utils/dateRange';
 import { anyStatusLabel, correctableSaleStatuses, INVENTORY_RECEIVING_STATUSES, SALE_EXCEPTION_STATUSES, SALE_STATUSES_BY_WORKFLOW } from '../data/statusWorkflow';
 import { statusKey } from '../utils/purchaseSold';
 import { purchaseRow, saleRow } from '../utils/transactionRow';
+import { buildSearchIndex, matchHint, matchRow, parseSearch } from '../utils/transactionSearch';
 import { formatMoney, formatDollars, formatSignedDollars } from '../utils/money';
 import { csvText, downloadFile } from '../utils/downloads';
 import LoadError from '../components/UI/LoadError';
@@ -728,6 +729,10 @@ const Transactions = () => {
   return rows;
   }, [transactions]);
 
+  // What the search box looks through: built once per data load, not per keystroke.
+  const searchIndex = useMemo(() => new Map(rows.map(row => [row.id, buildSearchIndex(row)])), [rows]);
+  const parsedSearch = useMemo(() => parseSearch(search), [search]);
+
   // ─── Filtered rows: only when the data or a filter changes ───────────────────
   const filteredRows = useMemo(() => {
   // ─── Dashboard date cutoff ───────────────────────────────────────────────────
@@ -753,11 +758,7 @@ const Transactions = () => {
   // ─── Apply filters ───────────────────────────────────────────────────────────
   return rows.filter(row => {
     if (receiptFilter && row.receipt?.key !== receiptFilter.key) return false;
-    if (search) {
-      const q = search.toLowerCase();
-      if (!row.product.toLowerCase().includes(q) && !row.vendor.toLowerCase().includes(q) && !row.platform.toLowerCase().includes(q))
-        return false;
-    }
+    if (parsedSearch && !matchRow(searchIndex.get(row.id) || [], parsedSearch)) return false;
     if (filterStatus) {
       const { type, status } = parseStatusFilter(filterStatus);
       if (!rowMatchesGroup(row, type)) return false;
@@ -792,8 +793,17 @@ const Transactions = () => {
     }
     return true;
   });
-  }, [rows, receiptFilter, search, filterStatus, filterVendorId, filterPlatformId, filterPaymentId,
+  }, [rows, receiptFilter, searchIndex, parsedSearch, filterStatus, filterVendorId, filterPlatformId, filterPaymentId,
     filterDateRange, customRange, dashCardScope, filterTxnType, txnMode, platforms]);
+
+  // "Matched: Tracking 1Z…" when nothing shown on the row explains why it's
+  // listed: a hidden column, or a sale's purchase tracking number. A phone card
+  // always shows its built-in fields whatever the column picks.
+  const searchHint = (row) => {
+    if (!parsedSearch) return null;
+    const matched = matchRow(searchIndex.get(row.id) || [], parsedSearch);
+    return matchHint(matched, col => Boolean(visibleCols[col]) || (isPhone && CARD_BUILT_IN.includes(col)));
+  };
 
   // ─── Desktop paging ──────────────────────────────────────────────────────────
   // The table shows a page at a time. A filter change starts again at page 1;
@@ -1060,7 +1070,7 @@ const Transactions = () => {
                 type="text"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                aria-label="Search products, stores, platforms" placeholder="Search products, stores, platforms..."
+                aria-label="Search transactions" placeholder="Search store, product, tracking #, order #…"
                 className="w-full bg-[#16181d] border border-white/5 rounded-lg pl-9 pr-4 py-2 text-sm text-white focus:outline-none focus:border-white/20 transition-colors"
               />
             </div>
@@ -1233,7 +1243,9 @@ const Transactions = () => {
             {isLoading ? 'Loading transactions...' : rows.length === 0 ? 'No transactions recorded yet.' : 'No results match your filters.'}
           </div>
         )}
-        {phoneRows.visible.map(row => (
+        {phoneRows.visible.map(row => {
+          const hint = searchHint(row);
+          return (
           <div
             key={row.id}
             className="card bg-[#0f1115] p-4 rounded-xl border border-white/[0.06] flex flex-col gap-2"
@@ -1257,6 +1269,7 @@ const Transactions = () => {
                 <Maximize2 className="w-3.5 h-3.5" />
               </button>
             </div>
+            {hint && <p className="text-xs text-gray-500 [overflow-wrap:anywhere]">Matched: {hint}</p>}
 
             {/* Middle row: date · vendor · platform · status */}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
@@ -1346,7 +1359,8 @@ const Transactions = () => {
               </button>
             </div>
           </div>
-        ))}
+          );
+        })}
         <ShowMoreButton hiddenCount={phoneRows.hiddenCount} onClick={phoneRows.showMore} />
       </div>
       )}
@@ -1435,6 +1449,7 @@ const Transactions = () => {
             )}
             {pagedRows.map((row) => {
               const isEditing = editingId === row.id;
+              const hint = searchHint(row);
               return (
                 <tr
                   key={row.id}
@@ -1498,6 +1513,7 @@ const Transactions = () => {
                               {row.restoredUnits > 0 ? <BackInStockBadge units={row.restoredUnits} /> : null}
                               <RecordNoteButton {...noteProps(row)} />
                             </div>
+                            {hint && <p className="mt-0.5 text-[11px] text-gray-500 truncate" title={hint}>Matched: {hint}</p>}
                             {row.receipt && <div className="mt-1"><ReceiptTag receipt={row.receipt} onPick={pickReceipt} /></div>}
                             </>
                           )}
