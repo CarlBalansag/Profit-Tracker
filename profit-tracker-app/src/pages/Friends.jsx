@@ -1,7 +1,11 @@
+import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { DollarSign, ShoppingBag, SlidersHorizontal, Tag, UserPlus, Users } from 'lucide-react';
 import StatCard from '../components/UI/StatCard';
 import FriendSetupCard from '../components/Friends/FriendSetupCard';
 import FriendsList from '../components/Friends/FriendsList';
+import AddFriendDialog from '../components/Friends/AddFriendDialog';
+import SharingDialog from '../components/Friends/SharingDialog';
 import { monthShort, signedMoney } from '../components/Friends/friendsFormat';
 import { useFriends, useFriendsMe } from '../hooks/useFriends';
 import { useMatchMedia } from '../hooks/useMatchMedia';
@@ -17,9 +21,15 @@ const Friends = () => {
   const needsSetup = me.data && !me.data.handle;
   const people = list.data?.people || [];
   const totals = list.data?.totals;
+  const [adding, setAdding] = useState(false);
+  // Sharing lives in the address (?sharing=1&follower=<id>) so a push about a
+  // new follower and the person page can open it at that follower.
+  const [params, setParams] = useSearchParams();
+  const sharingOpen = params.get('sharing') === '1' && Boolean(me.data?.handle);
+  const closeSharing = () => setParams({}, { replace: true });
 
   const addFriend = (label = 'Add friend', primary = true) => (
-    <button type="button" disabled className={`page-btn ${primary ? 'page-btn-primary' : 'page-btn-secondary'}`}>
+    <button type="button" onClick={() => setAdding(true)} className={`page-btn ${primary ? 'page-btn-primary' : 'page-btn-secondary'}`}>
       <UserPlus className="h-4 w-4" aria-hidden="true" /> {label}
     </button>
   );
@@ -64,7 +74,7 @@ const Friends = () => {
           </div>
           {!needsSetup && (
             <div className="flex flex-wrap items-center gap-2">
-              <button type="button" disabled className="page-btn page-btn-secondary">
+              <button type="button" onClick={() => setParams({ sharing: '1' })} className="page-btn page-btn-secondary">
                 <SlidersHorizontal className="h-4 w-4" aria-hidden="true" /> Sharing
               </button>
               {addFriend('Add friend')}
@@ -73,6 +83,8 @@ const Friends = () => {
         </div>
         {body}
       </div>
+      {adding && <AddFriendDialog open onClose={() => setAdding(false)} />}
+      {sharingOpen && <SharingDialog open onClose={closeSharing} focusFollowerId={params.get('follower')} />}
     </div>
   );
 };

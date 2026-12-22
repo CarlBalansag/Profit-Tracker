@@ -43,9 +43,9 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const mount = () => render(
+const mount = (path = '/friends') => render(
   <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter initialEntries={['/friends']}><Friends /></MemoryRouter>
+    <MemoryRouter initialEntries={[path]}><Friends /></MemoryRouter>
   </QueryClientProvider>,
 );
 
@@ -100,5 +100,30 @@ describe('Friends page', () => {
     mount();
     expect(await screen.findByText("You're not following anyone yet")).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Add friend/ }).length).toBeGreaterThan(0);
+  });
+
+  it('Add friend opens the dialog', async () => {
+    mount();
+    await screen.findByText('Maya Chen');
+    fireEvent.click(screen.getByRole('button', { name: /Add friend/ }));
+    expect(screen.getByRole('dialog', { name: 'Add friend' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('?sharing=1 opens Sharing, at the asked-for follower', async () => {
+    routes['GET /api/friends/me'] = { ...ME_DONE, followers: [{ user_id: 'u-maya', handle: 'mayaflips', display_name: 'Maya Chen', shares: { buys: true, sales: true, profit: false }, followed_at: '2026-12-01T00:00:00.000Z' }] };
+    mount('/friends?sharing=1&follower=u-maya');
+    expect(await screen.findByRole('dialog', { name: 'Sharing' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'See what Maya sees' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('the Sharing button opens Sharing', async () => {
+    mount();
+    await screen.findByText('Maya Chen');
+    fireEvent.click(screen.getByRole('button', { name: /Sharing/ }));
+    expect(await screen.findByRole('dialog', { name: 'Sharing' })).toBeInTheDocument();
   });
 });
