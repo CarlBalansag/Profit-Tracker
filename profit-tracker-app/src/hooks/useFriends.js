@@ -43,6 +43,9 @@ const infinite = (queryKey, base, type, enabled) => ({
   staleTime: STALE,
   enabled,
   retry: (count, error) => error?.status !== 404 && count < 2,
+  // Switching Buys/Sales keeps the same person on screen while the other list
+  // loads (isPlaceholderData); a different person never borrows this one's.
+  placeholderData: (previous, previousQuery) => (previousQuery?.queryKey?.[2] === queryKey[2] ? previous : undefined),
 });
 
 export const useFriendPerson = (handle, type = 'buys') => useInfiniteQuery(

@@ -12,7 +12,7 @@ import TransactionDetailsProvider from './components/TransactionDetails/Transact
 import {
   Dashboard, AddTransaction, Inventory, Expenses, Receipts, Invoices, Transactions, Analytics,
   CashFlow, CreditCard, Settings, AddSale, TaxExempt, Guide, Login, Goals, Calendar, Cashout,
-  Shipping, Statuses, ScheduleC, Landing, Activity, Automation, Todos, ReportIssue, Friends,
+  Shipping, Statuses, ScheduleC, Landing, Activity, Automation, Todos, ReportIssue, Friends, FriendPerson,
 } from './pages/lazyPages';
 import { notePage } from './utils/errorReporter';
 import { AuthProvider } from './context/AuthContext';
@@ -140,6 +140,8 @@ function AppPages() {
           <Route path="/goals" element={<Goals />} />
           <Route path="/calendar" element={<Calendar />} />
           <Route path="/friends" element={<Friends />} />
+          <Route path="/friends/preview/:followerId" element={<FriendPerson />} />
+          <Route path="/friends/:handle" element={<FriendPerson />} />
           <Route path="/cashout" element={<Cashout />} />
           <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
