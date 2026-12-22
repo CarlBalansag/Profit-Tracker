@@ -14,9 +14,12 @@ async function call(path, { method = 'GET', body } = {}) {
     method,
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
-  const data = response.status === 204 ? null : await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = new Error(data?.error || `Something went wrong (${response.status}). Please try again.`);
+  const NOT_JSON = Symbol('not json');
+  const data = response.status === 204 ? null : await response.json().catch(() => NOT_JSON);
+  // An answer that isn't JSON (a proxy or error page) is a failure even when
+  // it says 200: the screens expect the API's own shapes.
+  if (!response.ok || data === NOT_JSON) {
+    const error = new Error((data !== NOT_JSON && data?.error) || `Something went wrong (${response.status}). Please try again.`);
     error.status = response.status;
     throw error;
   }
@@ -42,7 +45,8 @@ const infinite = (queryKey, base, type, enabled) => ({
   getNextPageParam: (last) => last?.next_cursor || undefined,
   staleTime: STALE,
   enabled,
-  retry: (count, error) => error?.status !== 404 && count < 2,
+  // Only a dropped connection or a server error (500+) is worth asking again.
+  retry: (count, error) => (!error?.status || error.status >= 500) && count < 2,
   // Switching Buys/Sales keeps the same person on screen while the other list
   // loads (isPlaceholderData); a different person never borrows this one's.
   placeholderData: (previous, previousQuery) => (previousQuery?.queryKey?.[2] === queryKey[2] ? previous : undefined),

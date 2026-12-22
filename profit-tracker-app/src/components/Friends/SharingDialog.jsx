@@ -158,9 +158,9 @@ export default function SharingDialog({ onClose, focusFollowerId }) {
           <h3 className={H3}>What each follower sees</h3>
           <table className="w-full table-fixed border-collapse text-sm">
             <thead>
-              <tr className="text-[11px] font-semibold uppercase tracking-wider text-[var(--dp-text-label)]">
+              <tr className="text-[10px] font-semibold uppercase tracking-normal text-[var(--dp-text-label)]">
                 <th className="py-1 text-left font-semibold"><span className="sr-only">Who</span></th>
-                {KEYS.map(([, label]) => <th key={label} className="w-11 py-1 font-semibold">{label}</th>)}
+                {KEYS.map(([, label]) => <th key={label} className="w-14 py-1 font-semibold">{label}</th>)}
               </tr>
             </thead>
             <tbody className="divide-y divide-[color:var(--dp-border)]">
@@ -221,7 +221,7 @@ export default function SharingDialog({ onClose, focusFollowerId }) {
             </span>
           </button>
           <div className="space-y-1">
-            <label htmlFor="sharing-delay" className="block font-semibold text-[var(--dp-text-primary)]">Followers see your buys</label>
+            <label htmlFor="sharing-delay" className={`block ${H3}`}>Followers see your buys</label>
             <select id="sharing-delay" value={delay} onChange={(e) => save('delay', Number(e.target.value), () => actions.saveMe({ buy_delay_minutes: Number(e.target.value) }))} className={INPUT}>
               {DELAY_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>

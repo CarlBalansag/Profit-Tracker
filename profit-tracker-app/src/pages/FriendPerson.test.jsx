@@ -123,6 +123,12 @@ describe('FriendPerson', () => {
     expect(screen.getByText('+$45')).toBeInTheDocument();
   });
 
+  it("an OK answer that isn't JSON shows an error instead of crashing", async () => {
+    apiFetch.mockImplementation(() => Promise.resolve({ ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } }));
+    mount('/friends/mayaflips');
+    expect(await screen.findByText(/Something went wrong/)).toBeInTheDocument();
+  });
+
   it('a username nobody has', async () => {
     mount('/friends/nobody');
     expect(await screen.findByText('No one has that username.')).toBeInTheDocument();

@@ -55,9 +55,9 @@ export default function FriendSetupCard({ intro, onSaved }) {
         </div>
         <div className="space-y-1.5">
           <label htmlFor="friend-handle" className={LABEL}>Username</label>
-          <div className="flex items-center rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] pl-3 focus-within:border-[color:var(--dp-border-hover)]">
-            <AtSign className="h-4 w-4 shrink-0 text-[var(--dp-text-label)]" aria-hidden="true" />
-            <input id="friend-handle" className={`${INPUT} border-0 bg-transparent pl-1.5 focus:outline-none`} value={handle} maxLength={20} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => setHandle(e.target.value)} placeholder="carlflips" />
+          <div className="relative">
+            <AtSign className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--dp-text-label)]" aria-hidden="true" />
+            <input id="friend-handle" className={`${INPUT} pl-9`} value={handle} maxLength={20} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => setHandle(e.target.value)} placeholder="carlflips" />
           </div>
           <p className="text-[11px] text-[var(--dp-text-label)]">3 to 20 letters, numbers, dots or underscores.</p>
         </div>

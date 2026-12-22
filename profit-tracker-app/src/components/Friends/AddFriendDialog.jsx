@@ -91,8 +91,8 @@ export default function AddFriendDialog({ onClose }) {
       <div className="space-y-3">
         <div className="space-y-1.5">
           <label htmlFor="friend-lookup" className="block text-xs font-semibold text-[var(--dp-field-label)]">Their username</label>
-          <div className="flex items-center rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] pl-3 focus-within:border-[color:var(--dp-border-hover)]">
-            <AtSign className="h-4 w-4 shrink-0 text-[var(--dp-text-label)]" aria-hidden="true" />
+          <div className="relative">
+            <AtSign className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--dp-text-label)]" aria-hidden="true" />
             <input
               id="friend-lookup"
               ref={inputRef}
@@ -104,7 +104,7 @@ export default function AddFriendDialog({ onClose }) {
               spellCheck={false}
               maxLength={21}
               placeholder="username"
-              className="w-full min-w-0 bg-transparent px-1.5 py-2 text-base text-[var(--dp-text-primary)] placeholder:text-[var(--dp-text-label)] focus:outline-none sm:text-sm"
+              className="w-full min-w-0 rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] py-2 pl-9 pr-3 text-base text-[var(--dp-text-primary)] placeholder:text-[var(--dp-text-label)] sm:text-sm"
             />
           </div>
           <p className={NOTE}>Type their exact username. There's no browsing or searching by name.</p>
