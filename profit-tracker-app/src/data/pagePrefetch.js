@@ -19,6 +19,7 @@ import {
   salesQuery,
   todosQuery,
 } from '../hooks/useApi';
+import { friendsMeQuery, friendsQuery } from '../hooks/useFriends';
 import * as Pages from '../pages/lazyPages';
 
 // Hover prefetching: when the pointer rests on a nav link (or it gets focus
@@ -51,6 +52,7 @@ const PAGES = {
   '/shipping': { code: Pages.Shipping.preload, data: () => [inventoryQuery(), salesQuery()] },
   '/statuses': { code: Pages.Statuses.preload, data: () => [inventoryQuery(), salesQuery()] },
   '/todos': { code: Pages.Todos.preload, data: () => [todosQuery()] },
+  '/friends': { code: Pages.Friends.preload, data: () => [friendsQuery(), friendsMeQuery()] },
   '/expenses': { code: Pages.Expenses.preload, data: () => [expensesPageQuery(), paymentMethodsQuery()] },
   '/schedule-c': { code: Pages.ScheduleC.preload, data: () => [] },
   '/receipts': { code: Pages.Receipts.preload, data: () => [receiptsPageQuery()] },

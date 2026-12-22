@@ -1,0 +1,76 @@
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo } from 'react';
+import { apiFetch } from './useApi';
+
+// Friends (routes/friends.js on the API): the people you follow, what they
+// share with you, and your own sharing settings.
+
+const STALE = 60_000;
+
+// GET or write; resolves to the JSON body, or throws an Error with the
+// server's own message (e.g. "That username is taken.").
+async function call(path, { method = 'GET', body } = {}) {
+  const response = await apiFetch(path, {
+    method,
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  const data = response.status === 204 ? null : await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error(data?.error || `Something went wrong (${response.status}). Please try again.`);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+export const friendsQuery = () => ({ queryKey: ['friends'], queryFn: () => call('/api/friends'), staleTime: STALE });
+export const friendsMeQuery = () => ({ queryKey: ['friends', 'me'], queryFn: () => call('/api/friends/me'), staleTime: STALE });
+
+export const useFriends = () => useQuery(friendsQuery());
+export const useFriendsMe = () => useQuery(friendsMeQuery());
+
+const pageParams = (type, cursor) => {
+  const params = new URLSearchParams({ type });
+  if (cursor) params.set('cursor', cursor);
+  return params.toString();
+};
+
+const infinite = (queryKey, base, type, enabled) => ({
+  queryKey,
+  queryFn: ({ pageParam }) => call(`${base}?${pageParams(type, pageParam)}`),
+  initialPageParam: null,
+  getNextPageParam: (last) => last?.next_cursor || undefined,
+  staleTime: STALE,
+  enabled,
+  retry: (count, error) => error?.status !== 404 && count < 2,
+});
+
+export const useFriendPerson = (handle, type = 'buys') => useInfiniteQuery(
+  infinite(['friends', 'person', handle, type], `/api/friends/people/${encodeURIComponent(handle || '')}`, type, Boolean(handle)),
+);
+
+export const useFriendPreview = (followerId, type = 'buys') => useInfiniteQuery(
+  infinite(['friends', 'preview', followerId, type], `/api/friends/preview/${encodeURIComponent(followerId || '')}`, type, Boolean(followerId)),
+);
+
+export function useFriendsActions() {
+  const client = useQueryClient();
+  return useMemo(() => {
+    const write = async (path, options) => {
+      const data = await call(path, options);
+      await client.invalidateQueries({ queryKey: ['friends'] });
+      return data;
+    };
+    return {
+      saveMe: (body) => write('/api/friends/me', { method: 'PUT', body }),
+      lookup: (handle) => call(`/api/friends/lookup?handle=${encodeURIComponent(handle)}`),
+      follow: (handle) => write('/api/friends/follow', { method: 'POST', body: { handle } }),
+      unfollow: (handle) => write(`/api/friends/follow/${encodeURIComponent(handle)}`, { method: 'DELETE' }),
+      setFollowerShares: (id, shares) => write(`/api/friends/followers/${encodeURIComponent(id)}`, { method: 'PUT', body: shares }),
+      removeFollower: (id) => write(`/api/friends/followers/${encodeURIComponent(id)}/remove`, { method: 'POST' }),
+      allowAgain: (id) => write(`/api/friends/blocks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+      makeInvite: () => call('/api/friends/invites', { method: 'POST', body: {} }),
+      acceptInvite: (token) => write('/api/friends/invites/accept', { method: 'POST', body: { token } }),
+    };
+  }, [client]);
+}

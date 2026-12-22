@@ -1,0 +1,80 @@
+import { DollarSign, ShoppingBag, SlidersHorizontal, Tag, UserPlus, Users } from 'lucide-react';
+import StatCard from '../components/UI/StatCard';
+import FriendSetupCard from '../components/Friends/FriendSetupCard';
+import FriendsList from '../components/Friends/FriendsList';
+import { monthShort, signedMoney } from '../components/Friends/friendsFormat';
+import { useFriends, useFriendsMe } from '../hooks/useFriends';
+import { useMatchMedia } from '../hooks/useMatchMedia';
+
+const PANEL = 'rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)]';
+
+// Friends: the people you follow and what they share with you (layout B).
+const Friends = () => {
+  const wide = useMatchMedia('(min-width: 768px)');
+  const me = useFriendsMe();
+  const list = useFriends();
+  const month = monthShort();
+  const needsSetup = me.data && !me.data.handle;
+  const people = list.data?.people || [];
+  const totals = list.data?.totals;
+
+  const addFriend = (label = 'Add friend', primary = true) => (
+    <button type="button" disabled className={`page-btn ${primary ? 'page-btn-primary' : 'page-btn-secondary'}`}>
+      <UserPlus className="h-4 w-4" aria-hidden="true" /> {label}
+    </button>
+  );
+
+  let body;
+  if (me.isLoading || list.isLoading) {
+    body = <div className={`${PANEL} p-8 text-center text-xs text-[var(--dp-text-secondary)]`}>Loading friends…</div>;
+  } else if (me.isError || list.isError) {
+    body = <div className={`${PANEL} p-8 text-center text-sm text-[var(--dp-red-text)]`}>Friends couldn&apos;t load. Check your connection and try again.</div>;
+  } else if (needsSetup) {
+    body = <FriendSetupCard />;
+  } else {
+    body = (
+      <>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StatCard label="Following" value={totals.following} sub={`${totals.followers} follow you`} icon={Users} iconColor="var(--dp-text-secondary)" compact />
+          <StatCard label="Bought this week" value={totals.units_bought_week} sub="units, from people who share buys" icon={ShoppingBag} iconColor="var(--dp-red-text)" compact />
+          <StatCard label="Sold this week" value={totals.units_sold_week} sub="units, from people who share sales" icon={Tag} iconColor="var(--dp-green-text)" compact />
+          <StatCard label={`Their profit · ${month}`} value={signedMoney(totals.profit_month)} sub={`${totals.sharing_profit} of ${totals.following} share profit`} icon={DollarSign} tone="green" compact />
+        </div>
+        {people.length ? (
+          <FriendsList people={people} wide={wide} month={month} />
+        ) : (
+          <div className={`${PANEL} p-10 text-center`}>
+            <Users className="mx-auto mb-3 h-10 w-10 text-[var(--dp-text-label)]" aria-hidden="true" />
+            <p className="text-sm font-semibold text-[var(--dp-text-primary)]">You&apos;re not following anyone yet</p>
+            <p className="mx-auto mt-1 max-w-sm text-xs text-[var(--dp-text-secondary)]">Add someone by their exact username, or send them an invite link.</p>
+            <div className="mt-4 flex justify-center">{addFriend()}</div>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="h-full overflow-auto">
+      <div className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6 pb-10 sm:px-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold tracking-tight text-[var(--dp-text-primary)]">Friends</h1>
+            <p className="mt-1 text-sm text-[var(--dp-text-secondary)]">What the people you follow are buying and selling</p>
+          </div>
+          {!needsSetup && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" disabled className="page-btn page-btn-secondary">
+                <SlidersHorizontal className="h-4 w-4" aria-hidden="true" /> Sharing
+              </button>
+              {addFriend('Add friend')}
+            </div>
+          )}
+        </div>
+        {body}
+      </div>
+    </div>
+  );
+};
+
+export default Friends;

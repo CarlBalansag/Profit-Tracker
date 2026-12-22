@@ -39,6 +39,7 @@ export const Login = lazyWithPreload(() => import('./Login'));
 export const Landing = lazyWithPreload(() => import('./Landing'));
 export const Goals = lazyWithPreload(() => import('./Goals'));
 export const Calendar = lazyWithPreload(() => import('./Calendar'));
+export const Friends = lazyWithPreload(() => import('./Friends'));
 export const Cashout = lazyWithPreload(() => import('./Cashout'));
 export const Shipping = lazyWithPreload(() => import('./Shipping'));
 export const Statuses = lazyWithPreload(() => import('./Statuses'));
