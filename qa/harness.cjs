@@ -189,6 +189,42 @@ function seedFriends() {
   const sold=db.inventory.find(x=>x.user_id===ids.other&&x.qty_purchased===6);
   sold.qty_on_hand=2;
   db.sales.push({id:randomUUID(),inventory_id:sold.id,platform_id:market,buyer_id:null,quantity:4,unit_price:89.99,commission_fee:46.79,sale_shipping:0,sale_tax_collected:0,taxable:false,customer_tax_exempt:false,status:'SOLD',sale_date:ago(0.25),payout_date:null,paid_at:null,paid_amount:null,paid_reference:'PRIVATE',payout_account:null,payout_short_amount:null,refunded_amount:0,refunded_qty:0});
+  seedMorePeople(ago);
+}
+
+// Five more people the QA user doesn't follow yet, each sharing differently,
+// so following them by username shows every case: all shared, buys only with
+// a 1-hour delay, sales only, paused, and nothing shared. Jordan and Riley
+// already follow the QA user, so Sharing lists three followers.
+function seedMorePeople(ago){
+  const hex=(n)=>String(n).padStart(12,'0');
+  const buy=(user_id,vendor_id,product_name,qty,cost,days)=>{
+    const row={id:randomUUID(),user_id,product_name,vendor_id,payment_method_id:null,unit_purchase_cost:cost,qty_purchased:qty,qty_on_hand:qty,sales_tax:0,shipping_cost_inbound:0,fees:0,gift_card_amount:0,cashback_earned:0,status:'PURCHASED',category:'Electronics',purchase_date:ago(days),created_at:ago(days),tracking_number:'PRIVATE-TRACKING',receipt_url:null,notes:'PRIVATE',tax_exempt:false,refunded_amount:0,refunded_qty:0};
+    db.inventory.push(row);
+    return row;
+  };
+  const sell=(inv,platform_id,quantity,unit_price,commission_fee,days)=>{
+    inv.qty_on_hand-=quantity;
+    db.sales.push({id:randomUUID(),inventory_id:inv.id,platform_id,buyer_id:null,quantity,unit_price,commission_fee,sale_shipping:0,sale_tax_collected:0,taxable:false,customer_tax_exempt:false,status:'SOLD',sale_date:ago(days),payout_date:null,paid_at:null,paid_amount:null,paid_reference:'PRIVATE',payout_account:null,payout_short_amount:null,refunded_amount:0,refunded_qty:0});
+  };
+  const people=[
+    {handle:'jordan',name:'Jordan Reyes',store:'Walmart',shares:{buys:true,sales:true,profit:true},followsYou:true,stock:[['Pokemon 151 Booster Bundle',10,26.99,2,[6,44.99,35.10,1]],['Apple AirPods Pro 2',3,169,5,[2,219,56.94,3]]]},
+    {handle:'devpatel',name:'Dev Patel',store:'Best Buy',shares:{buys:true,sales:false,profit:false},delay:60,stock:[['Nintendo Switch 2 Mario Kart Bundle',2,499.99,4,[1,579.99,75.40,2]],['Steam Deck OLED 1TB',1,649,9],['Meta Quest 3S (logged 20 minutes ago, hidden by the 1-hour delay)',2,299.99,20/1440]]},
+    {handle:'samflips',name:'Sam Ortiz',store:'Costco',shares:{buys:false,sales:true,profit:true},stock:[['Dyson Airwrap',2,499.99,14,[2,599,155.74,2]],['KitchenAid Stand Mixer',3,279.99,20,[2,349.99,91,6]]]},
+    {handle:'alexkim',name:'Alex Kim',store:'Target',shares:{buys:true,sales:true,profit:false},paused:true,stock:[['Stanley Quencher 40oz',8,45,3,[5,65,42.25,1]]]},
+    {handle:'riley',name:'Riley Brooks',store:'GameStop',shares:{buys:false,sales:false,profit:false},followsYou:true,stock:[['PS5 Pro',1,699.99,7]]},
+  ];
+  people.forEach((p,i)=>{
+    const id=`aaaaaaaa-0000-4000-8000-${hex(i+1)}`, vendor=`aaaaaaaa-0000-4000-8000-${hex(101+i)}`, market=`aaaaaaaa-0000-4000-8000-${hex(201+i)}`;
+    db.user.push({id,username:`QA friend ${i+1}`,handle:p.handle,display_name:p.name,tutorial_seen:true});
+    db.platform.push({id:vendor,user_id:id,name:p.store,type:'Vendor',fee_pct:0},{id:market,user_id:id,name:'eBay',type:'Marketplace',fee_pct:13,notes:'PRIVATE'});
+    db.friendSettings.push({user_id:id,default_buys:p.shares.buys,default_sales:p.shares.sales,default_profit:p.shares.profit,buy_delay_minutes:p.delay||0,paused:Boolean(p.paused),updated_at:ago(30)});
+    for(const [product,qty,cost,days,sale] of p.stock){
+      const inv=buy(id,vendor,product,qty,cost,days);
+      if(sale)sell(inv,market,...sale);
+    }
+    if(p.followsYou)db.follow.push({id:randomUUID(),follower_id:id,followee_id:ids.user,share_buys:true,share_sales:true,share_profit:false,created_at:ago(10+i)});
+  });
 }
 module.exports={app,reset,seedFriends,ids,prisma,get db(){return db;},get calls(){return calls;},get faults(){return faults;}};
 if(require.main===module)(async()=>{
