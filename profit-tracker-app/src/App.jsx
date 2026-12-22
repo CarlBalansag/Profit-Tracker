@@ -12,12 +12,13 @@ import TransactionDetailsProvider from './components/TransactionDetails/Transact
 import {
   Dashboard, AddTransaction, Inventory, Expenses, Receipts, Invoices, Transactions, Analytics,
   CashFlow, CreditCard, Settings, AddSale, TaxExempt, Guide, Login, Goals, Calendar, Cashout,
-  Shipping, Statuses, ScheduleC, Landing, Activity, Automation, Todos, ReportIssue, Friends, FriendPerson,
+  Shipping, Statuses, ScheduleC, Landing, Activity, Automation, Todos, ReportIssue, Friends, FriendPerson, FriendJoin,
 } from './pages/lazyPages';
 import { notePage } from './utils/errorReporter';
 import { AuthProvider } from './context/AuthContext';
 import { TutorialProvider } from './context/TutorialContext';
 import ProtectedRoute from './components/Auth/ProtectedRoute';
+import { usePendingFriendInvite } from './hooks/usePendingFriendInvite';
 import { SCHEDULE_C_ENABLED } from './config/features';
 import ThemeSwitch from './components/UI/ThemeSwitch';
 import { PageLoader } from './components/PageLoader';
@@ -87,6 +88,8 @@ function AppPages() {
   const shift = reduceMotion ? 0 : 1;
   // "Report an issue" names the page the person was on before it.
   useEffect(() => { notePage(location.pathname); }, [location.pathname]);
+  // An invite link opened before signing in opens now.
+  usePendingFriendInvite();
 
   // Once the first page is up and the browser is idle, load every other
   // page's code, then (a little later, so the first page's own data goes
@@ -140,6 +143,7 @@ function AppPages() {
           <Route path="/goals" element={<Goals />} />
           <Route path="/calendar" element={<Calendar />} />
           <Route path="/friends" element={<Friends />} />
+          <Route path="/friends/join/:token" element={<FriendJoin />} />
           <Route path="/friends/preview/:followerId" element={<FriendPerson />} />
           <Route path="/friends/:handle" element={<FriendPerson />} />
           <Route path="/cashout" element={<Cashout />} />

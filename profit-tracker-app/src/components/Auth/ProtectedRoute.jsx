@@ -1,6 +1,7 @@
 import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { rememberFriendInvite } from '../../hooks/usePendingFriendInvite';
 
 // publicHome: what a signed-out visitor sees at "/" (the landing page).
 // Every other app URL still sends them to /login.
@@ -22,6 +23,8 @@ const ProtectedRoute = ({ children, publicHome = null }) => {
 
   if (!user) {
     if (publicHome && pathname === '/') return publicHome;
+    // A friend invite link still opens after signing in (usePendingFriendInvite).
+    rememberFriendInvite(pathname);
     return <Navigate to="/login" replace />;
   }
 
