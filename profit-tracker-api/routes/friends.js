@@ -79,7 +79,11 @@ const meBody = z.object({
   paused: z.boolean().optional(),
 }).strict();
 
-router.put('/me', isAuthenticated, validateBody(meBody), async (req, res, next) => {
+// A username in the body counts against the friends limit like a lookup:
+// "taken" or not would otherwise be a faster way to walk the usernames.
+const limitUsernames = (req, res, next) => (req.body?.handle !== undefined ? friendsLimiter(req, res, next) : next());
+
+router.put('/me', isAuthenticated, limitUsernames, validateBody(meBody), async (req, res, next) => {
   try {
     const userId = req.user.id;
     const body = req.body;
