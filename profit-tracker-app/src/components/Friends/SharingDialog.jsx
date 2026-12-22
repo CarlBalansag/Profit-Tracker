@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AtSign, ChevronRight, Eye, Lock, UserMinus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -36,11 +36,16 @@ export default function SharingDialog({ onClose, focusFollowerId }) {
     if (focusFollowerId && data) document.getElementById(`follower-${focusFollowerId}`)?.scrollIntoView?.({ block: 'center' });
   }, [focusFollowerId, data]);
 
-  // Shown at once; put back if the save fails.
+  // Shown at once; put back if the save fails. Saves for one setting go one
+  // at a time in the order made, so two quick taps can't land reversed and
+  // leave the server sharing more than the screen shows.
+  const queues = useRef({});
   const save = (key, value, request) => {
     setError('');
     setDraft((prev) => ({ ...prev, [key]: value }));
-    request().catch((err) => {
+    const run = (queues.current[key] || Promise.resolve()).then(request);
+    queues.current[key] = run.catch(() => {});
+    run.catch((err) => {
       setError(err.message);
       setDraft((prev) => {
         const next = { ...prev };

@@ -43,6 +43,30 @@ afterEach(cleanup);
 const mount = (props = {}) => mountAt(<SharingDialog open onClose={vi.fn()} {...props} />);
 
 describe('SharingDialog', () => {
+  it('saves one change at a time per follower, in the order made', async () => {
+    const answer = apiFetch.getMockImplementation();
+    const held = [];
+    apiFetch.mockImplementation((path, options = {}) => (options.method === 'PUT' && path === '/api/friends/followers/u-jordan'
+      ? new Promise((resolve) => held.push(() => resolve(answer(path, options))))
+      : answer(path, options)));
+    const puts = () => apiFetch.mock.calls.filter(([p, o]) => o?.method === 'PUT' && p === '/api/friends/followers/u-jordan');
+    mount();
+    const buys = await screen.findByLabelText('Jordan Reyes: Buys');
+    fireEvent.click(buys);
+    fireEvent.click(buys);
+    expect(buys).toBeChecked();
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(puts()).toHaveLength(1);
+    expect(JSON.parse(puts()[0][1].body)).toMatchObject({ buys: false });
+    held.shift()();
+    await waitFor(() => expect(puts()).toHaveLength(2));
+    expect(JSON.parse(puts()[1][1].body)).toMatchObject({ buys: true });
+    held.shift()();
+    await waitFor(() => expect(me.followers[0].shares.buys).toBe(true));
+    expect(screen.getByLabelText('Jordan Reyes: Buys')).toBeChecked();
+  });
+
   it('Profit is disabled until Sales is on', async () => {
     mount();
     fireEvent.click(await screen.findByRole('checkbox', { name: 'New followers: Sales' }));
