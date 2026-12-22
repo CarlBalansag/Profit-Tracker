@@ -6,7 +6,7 @@ const { validateBody, validateQuery } = require('../middleware/validate');
 const { friendsLimiter } = require('../middleware/rateLimiters');
 const { sendToUser } = require('../services/push');
 const { normalizeHandle, handleProblem, HANDLE_MESSAGES } = require('../services/friendsHandle');
-const { DELAY_CHOICES, loadSettings } = require('../services/friendsView');
+const { DELAY_CHOICES, loadSettings, summaryFor, itemsFor } = require('../services/friendsView');
 
 // Friends (docs/superpowers/specs/2026-12-21-friends-design.md): follow people
 // by their exact username and see what they share with you. Everything a
@@ -197,6 +197,130 @@ router.delete('/follow/:handle', isAuthenticated, async (req, res, next) => {
   try {
     const handle = normalizeHandle(req.params.handle);
     if (handle) await prisma.follow.deleteMany({ where: { follower_id: req.user.id, followee: { handle } } });
+    res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
+// --- The Friends page and person pages --------------------------------------
+
+const addUp = (people, pick) => people.reduce((sum, p) => (pick(p) === null ? sum : sum + pick(p)), 0);
+
+router.get('/', isAuthenticated, async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const [me, follows, followers] = await Promise.all([
+      prisma.user.findUnique({ where: { id: userId }, select: { handle: true } }),
+      prisma.follow.findMany({ where: { follower_id: userId }, select: { followee_id: true } }),
+      prisma.follow.count({ where: { followee_id: userId } }),
+    ]);
+    const now = new Date();
+    const people = (await Promise.all(follows.map((f) => summaryFor(prisma, userId, f.followee_id, now))))
+      .filter(Boolean)
+      .sort(byName);
+    res.json({
+      set_up: Boolean(me?.handle),
+      people,
+      totals: {
+        following: people.length,
+        followers,
+        units_bought_week: addUp(people, (p) => p.week.units_bought),
+        units_sold_week: addUp(people, (p) => p.week.units_sold),
+        profit_month: Math.round(addUp(people, (p) => p.month.profit) * 100) / 100,
+        sharing_profit: people.filter((p) => p.shares.profit).length,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const pageQuery = z.object({
+  type: z.enum(['buys', 'sales']).optional(),
+  cursor: z.string().max(500).optional(),
+}).strict();
+
+async function personPage(viewerId, ownerId, query) {
+  const now = new Date();
+  const person = await summaryFor(prisma, viewerId, ownerId, now);
+  if (!person) return null;
+  const page = await itemsFor(prisma, viewerId, ownerId, { type: query.type || 'buys', cursor: query.cursor || null, now });
+  return { person, items: page.items, next_cursor: page.next_cursor };
+}
+
+router.get('/people/:handle', isAuthenticated, validateQuery(pageQuery), async (req, res, next) => {
+  try {
+    const found = await findVisible(req.user.id, req.params.handle);
+    const page = found && !found.self ? await personPage(req.user.id, found.user.id, req.query) : null;
+    if (!page) return fail(res, 404, NOT_FOUND);
+    res.json(page);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// --- Your followers -----------------------------------------------------------
+
+const NOT_A_FOLLOWER = "They don't follow you.";
+const followerOf = (followerId, followeeId) => prisma.follow.findUnique({
+  where: { follower_id_followee_id: { follower_id: followerId, followee_id: followeeId } },
+});
+
+// What you see as one of your followers.
+router.get('/preview/:followerId', isAuthenticated, validateQuery(pageQuery), async (req, res, next) => {
+  try {
+    const follow = await followerOf(req.params.followerId, req.user.id);
+    const page = follow ? await personPage(req.params.followerId, req.user.id, req.query) : null;
+    if (!page) return fail(res, 404, NOT_A_FOLLOWER);
+    res.json(page);
+  } catch (err) {
+    next(err);
+  }
+});
+
+const sharesBody = z.object({ buys: z.boolean(), sales: z.boolean(), profit: z.boolean() }).strict();
+
+router.put('/followers/:followerId', isAuthenticated, validateBody(sharesBody), async (req, res, next) => {
+  try {
+    const { buys, sales, profit } = req.body;
+    if (profit && !sales) return fail(res, 400, PROFIT_NEEDS_SALES);
+    const follow = await followerOf(req.params.followerId, req.user.id);
+    if (!follow) return fail(res, 404, NOT_A_FOLLOWER);
+    const row = await prisma.follow.update({
+      where: { id: follow.id },
+      data: { share_buys: buys, share_sales: sales, share_profit: profit },
+    });
+    res.json({ shares: { buys: row.share_buys, sales: row.share_sales, profit: row.share_profit && row.share_sales } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Remove a follower: their follow of you goes, and they can't follow you
+// again until you allow them. Your own follow of them is left alone.
+router.post('/followers/:followerId/remove', isAuthenticated, async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const follow = await followerOf(req.params.followerId, userId);
+    if (!follow) return fail(res, 404, NOT_A_FOLLOWER);
+    await prisma.$transaction([
+      prisma.follow.deleteMany({ where: { follower_id: follow.follower_id, followee_id: userId } }),
+      prisma.followBlock.upsert({
+        where: { blocker_id_blocked_id: { blocker_id: userId, blocked_id: follow.follower_id } },
+        create: { blocker_id: userId, blocked_id: follow.follower_id },
+        update: {},
+      }),
+    ]);
+    res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/blocks/:userId', isAuthenticated, async (req, res, next) => {
+  try {
+    await prisma.followBlock.deleteMany({ where: { blocker_id: req.user.id, blocked_id: req.params.userId } });
     res.status(204).end();
   } catch (err) {
     next(err);

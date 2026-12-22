@@ -466,3 +466,101 @@ describe('friends routes: identity and follow', () => {
     expect((await request('GET', '/api/friends/me', undefined, null)).status).toBe(401);
   });
 });
+
+// ---------------------------------------------------------------------------
+// /api/friends: the list, person pages, follower controls and preview
+// ---------------------------------------------------------------------------
+describe('friends routes: pages and followers', () => {
+  let buy;
+  let sale;
+
+  beforeEach(async () => {
+    const shop = await db.platform.create({ data: { user_id: OWNER, name: 'Target', type: 'Vendor' } });
+    buy = await addBuy(OWNER, 'Lego Set', { qty: 2, cost: 80, vendor_id: shop.id });
+    sale = await addSaleFor(buy, { qty: 1, price: 120 });
+    const strangerBuy = await addBuy(STRANGER, 'Stranger Thing', { qty: 1, cost: 10 });
+    await addSaleFor(strangerBuy, { qty: 1, price: 30 });
+    await db.follow.create({ data: { follower_id: VIEWER, followee_id: OWNER, share_buys: true, share_sales: false, share_profit: false } });
+    await db.follow.create({ data: { follower_id: VIEWER, followee_id: STRANGER, share_buys: true, share_sales: true, share_profit: true } });
+  });
+
+  it('lists people you follow with locked numbers as null', async () => {
+    const res = await request('GET', '/api/friends');
+    expect(res.status).toBe(200);
+    expect(res.body.set_up).toBe(true);
+    expect(res.body.people.map((p) => p.handle)).toEqual(['dev', 'maya']);
+    const maya = res.body.people.find((p) => p.handle === 'maya');
+    expect(maya.month.sales).toBeNull();
+    expect(maya.month.profit).toBeNull();
+    expect(maya.month.buys).toBe(2);
+    expect(res.body.totals).toEqual({ following: 2, followers: 0, units_bought_week: 3, units_sold_week: 1, profit_month: 20, sharing_profit: 1 });
+  });
+
+  it('opens a person page', async () => {
+    await db.follow.update({ where: { follower_id_followee_id: { follower_id: VIEWER, followee_id: OWNER } }, data: { share_sales: true } });
+    const res = await request('GET', '/api/friends/people/maya?type=sales');
+    expect(res.status).toBe(200);
+    expect(res.body.person).toMatchObject({ handle: 'maya', display_name: 'Maya Chen' });
+    expect(res.body.items.map((i) => i.id)).toEqual([sale.id]);
+    expect(res.body.next_cursor).toBeNull();
+    const buys = await request('GET', '/api/friends/people/maya');
+    expect(buys.body.items.map((i) => i.id)).toEqual([buy.id]);
+  });
+
+  it("a person you don't follow is 404", async () => {
+    const res = await request('GET', '/api/friends/people/jordan', undefined, OWNER);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'No one has that username.' });
+    expect((await request('GET', '/api/friends/people/maya?type=nonsense')).status).toBe(400);
+  });
+
+  it('a renamed handle is 404, the new one works', async () => {
+    expect((await request('PUT', '/api/friends/me', { handle: 'mayaflips' }, OWNER)).status).toBe(200);
+    expect((await request('GET', '/api/friends/people/maya')).status).toBe(404);
+    expect((await request('GET', '/api/friends/people/mayaflips')).status).toBe(200);
+    const taken = await request('PUT', '/api/friends/me', { handle: 'maya' }, STRANGER);
+    expect(taken.status).toBe(200);
+    expect(taken.body.handle).toBe('maya');
+  });
+
+  it('changing what a follower sees', async () => {
+    const res = await request('PUT', `/api/friends/followers/${VIEWER}`, { buys: false, sales: true, profit: true }, OWNER);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ shares: { buys: false, sales: true, profit: true } });
+    expect((await request('GET', '/api/friends/people/maya')).body.person.shares.buys).toBe(false);
+    const bad = await request('PUT', `/api/friends/followers/${VIEWER}`, { buys: true, sales: false, profit: true }, OWNER);
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ error: 'Profit can only be shared when Sales is.' });
+    expect((await request('PUT', `/api/friends/followers/${STRANGER}`, { buys: true, sales: true, profit: false }, OWNER)).status).toBe(404);
+  });
+
+  it('remove blocks them, and your follow of them stays', async () => {
+    await db.follow.create({ data: { follower_id: OWNER, followee_id: VIEWER } });
+    expect((await request('POST', `/api/friends/followers/${VIEWER}/remove`, undefined, OWNER)).status).toBe(204);
+    expect(await db.follow.count({ where: { follower_id: VIEWER, followee_id: OWNER } })).toBe(0);
+    expect((await request('POST', '/api/friends/follow', { handle: 'maya' })).status).toBe(404);
+    expect((await request('GET', '/api/friends/people/maya')).status).toBe(404);
+    expect((await request('GET', '/api/friends/people/jordan', undefined, OWNER)).status).toBe(200);
+    const me = await request('GET', '/api/friends/me', undefined, OWNER);
+    expect(me.body.removed).toEqual([{ user_id: VIEWER, handle: 'jordan', display_name: 'Jordan Reyes' }]);
+    expect(me.body.followers).toEqual([]);
+    expect((await request('POST', `/api/friends/followers/${STRANGER}/remove`, undefined, OWNER)).status).toBe(404);
+  });
+
+  it('allow again removes the block without restoring the follow', async () => {
+    await request('POST', `/api/friends/followers/${VIEWER}/remove`, undefined, OWNER);
+    expect((await request('DELETE', `/api/friends/blocks/${VIEWER}`, undefined, OWNER)).status).toBe(204);
+    const me = await request('GET', '/api/friends/me', undefined, OWNER);
+    expect(me.body.removed).toEqual([]);
+    expect(me.body.followers).toEqual([]);
+    expect((await request('POST', '/api/friends/follow', { handle: 'maya' })).status).toBe(201);
+  });
+
+  it('preview equals what the follower gets', async () => {
+    const preview = await request('GET', `/api/friends/preview/${VIEWER}?type=buys`, undefined, OWNER);
+    const real = await request('GET', '/api/friends/people/maya?type=buys');
+    expect(preview.status).toBe(200);
+    expect(preview.body).toEqual(real.body);
+    expect((await request('GET', `/api/friends/preview/${STRANGER}`, undefined, OWNER)).status).toBe(404);
+  });
+});
