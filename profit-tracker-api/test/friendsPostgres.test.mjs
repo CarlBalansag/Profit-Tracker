@@ -573,6 +573,7 @@ describe('friend invites', () => {
   const tokenOf = (res) => res.body.path.split('/').pop();
   const makeLink = (as = OWNER) => request('POST', '/api/friends/invites', {}, as);
   const accept = (token, as = VIEWER) => request('POST', '/api/friends/invites/accept', { token }, as);
+  const peek = (token, as = VIEWER) => request('POST', '/api/friends/invites/peek', { token }, as);
 
   beforeEach(async () => {
     await db.user.create({ data: { id: NEWBIE, username: 'newbie2-private', email: 'newbie2@example.invalid' } });
@@ -644,10 +645,52 @@ describe('friend invites', () => {
     expect(await db.follow.count()).toBe(0);
   });
 
-  it('accepting lifts your own block of the inviter', async () => {
+  it('peek names who sent the link and uses up nothing', async () => {
+    const token = tokenOf(await makeLink());
+    const res = await peek(token);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ handle: 'maya', display_name: 'Maya Chen', removed_by_you: false });
+    expect(await db.friendInvite.findFirst()).toMatchObject({ consumed_at: null, consumed_by_id: null });
+    expect(await db.follow.count()).toBe(0);
+    expect((await accept(token)).status).toBe(200);
+  });
+
+  it('peek works before your setup, so the setup screen can name the sender', async () => {
+    const res = await peek(tokenOf(await makeLink()), NEWBIE);
+    expect(res.status).toBe(200);
+    expect(res.body.display_name).toBe('Maya Chen');
+  });
+
+  it('peek of a used, expired, unknown or blocked link is 410, and your own is 400', async () => {
+    const used = tokenOf(await makeLink());
+    expect((await accept(used)).status).toBe(200);
+    expect((await peek(used, STRANGER)).status).toBe(410);
+    expect((await peek('x'.repeat(32))).status).toBe(410);
+    const expired = tokenOf(await makeLink());
+    await db.friendInvite.updateMany({ where: { consumed_at: null }, data: { expires_at: new Date(Date.now() - MINUTE) } });
+    expect((await peek(expired, STRANGER)).status).toBe(410);
+    const blocked = tokenOf(await makeLink());
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: STRANGER } });
+    const res = await peek(blocked, STRANGER);
+    expect(res.status).toBe(410);
+    expect(res.body).toEqual({ error: 'This link has been used or has expired.' });
+    const own = await peek(blocked, OWNER);
+    expect(own.status).toBe(400);
+    expect(own.body).toEqual({ error: "That's your own link." });
+  });
+
+  it('a link from someone you removed is refused, keeps your block and stays unused', async () => {
     await db.followBlock.create({ data: { blocker_id: VIEWER, blocked_id: OWNER } });
-    expect((await accept(tokenOf(await makeLink()))).status).toBe(200);
-    expect(await db.followBlock.count()).toBe(0);
+    const token = tokenOf(await makeLink());
+    expect((await peek(token)).body).toMatchObject({ display_name: 'Maya Chen', removed_by_you: true });
+    const res = await accept(token);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: 'You removed Maya Chen. Allow them again under Sharing first.' });
+    expect(await db.followBlock.count()).toBe(1);
+    expect(await db.follow.count()).toBe(0);
+    expect(await db.friendInvite.findFirst()).toMatchObject({ consumed_at: null });
+    await db.followBlock.deleteMany();
+    expect((await accept(token)).status).toBe(200);
     expect(await db.follow.count()).toBe(2);
   });
 });

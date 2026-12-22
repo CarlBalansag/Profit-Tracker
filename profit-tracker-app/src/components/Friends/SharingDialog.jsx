@@ -4,13 +4,12 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useFriendsActions, useFriendsMe } from '../../hooks/useFriends';
 import FriendDialog from './FriendDialog';
-import { DELAY_OPTIONS } from './friendsFormat';
+import { DELAY_OPTIONS, firstName } from './friendsFormat';
 
 const KEYS = [['buys', 'Buys'], ['sales', 'Sales'], ['profit', 'Profit']];
 const H3 = 'text-xs font-semibold uppercase tracking-wider text-[var(--dp-text-label)]';
 const NOTE = 'text-xs text-[var(--dp-text-label)]';
 const INPUT = 'w-full min-w-0 rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] px-3 py-2 text-base text-[var(--dp-text-primary)] sm:text-sm';
-const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || name;
 const withRule = (shares, key) => {
   const next = { ...shares, [key]: !shares[key] };
   if (!next.sales) next.profit = false;

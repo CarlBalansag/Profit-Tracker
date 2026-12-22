@@ -375,34 +375,55 @@ async function ensureFollow(tx, followerId, followeeId) {
   return true;
 }
 
-const acceptBody = z.object({ token: z.string().min(1).max(200) }).strict();
+const tokenBody = z.object({ token: z.string().min(1).max(200) }).strict();
 
-router.post('/invites/accept', isAuthenticated, friendsLimiter, validateBody(acceptBody), async (req, res, next) => {
+// A link the person opening it may use: 410 when it's used, expired, unknown
+// or from someone who removed them, 400 when it's their own. removedByYou
+// means they removed the sender, which only "Allow again" undoes.
+async function liveInvite(token, viewerId) {
+  const invite = await prisma.friendInvite.findUnique({
+    where: { token_hash: hashToken(token) },
+    include: { user: { select: { id: true, handle: true, display_name: true } } },
+  });
+  if (!invite || invite.consumed_at || invite.expires_at <= new Date()) return { status: 410, error: LINK_GONE };
+  if (invite.user_id === viewerId) return { status: 400, error: "That's your own link." };
+  const blockBetween = (blocker, blocked) => prisma.followBlock.findUnique({
+    where: { blocker_id_blocked_id: { blocker_id: blocker, blocked_id: blocked } },
+  });
+  if (await blockBetween(invite.user_id, viewerId)) return { status: 410, error: LINK_GONE };
+  return { inviter: invite.user, removedByYou: Boolean(await blockBetween(viewerId, invite.user_id)) };
+}
+
+// Who sent this link, so the join page can ask before anything is shared.
+// Uses nothing up and works before setup. POST keeps the token out of URLs.
+router.post('/invites/peek', isAuthenticated, friendsLimiter, validateBody(tokenBody), async (req, res, next) => {
+  try {
+    const found = await liveInvite(req.body.token, req.user.id);
+    if (found.error) return fail(res, found.status, found.error);
+    res.json({ handle: found.inviter.handle, display_name: found.inviter.display_name, removed_by_you: found.removedByYou });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/invites/accept', isAuthenticated, friendsLimiter, validateBody(tokenBody), async (req, res, next) => {
   try {
     const me = await prisma.user.findUnique({ where: { id: req.user.id }, select: { id: true, handle: true, display_name: true } });
     if (!me?.handle) return fail(res, 400, NEEDS_SETUP);
-    const tokenHash = hashToken(req.body.token);
-    const invite = await prisma.friendInvite.findUnique({
-      where: { token_hash: tokenHash },
-      include: { user: { select: { id: true, handle: true, display_name: true } } },
-    });
-    if (!invite) return fail(res, 410, LINK_GONE);
-    if (invite.user_id === me.id) return fail(res, 400, "That's your own link.");
-    const inviter = invite.user;
-    const blocked = await prisma.followBlock.findUnique({ where: { blocker_id_blocked_id: { blocker_id: inviter.id, blocked_id: me.id } } });
-    if (blocked) return fail(res, 410, LINK_GONE);
+    const found = await liveInvite(req.body.token, me.id);
+    if (found.error) return fail(res, found.status, found.error);
+    const inviter = found.inviter;
+    if (found.removedByYou) return fail(res, 409, `You removed ${inviter.display_name}. Allow them again under Sharing first.`);
 
     const now = new Date();
     let followedThem;
     try {
       followedThem = await prisma.$transaction(async (tx) => {
         const used = await tx.friendInvite.updateMany({
-          where: { token_hash: tokenHash, consumed_at: null, expires_at: { gt: now } },
+          where: { token_hash: hashToken(req.body.token), consumed_at: null, expires_at: { gt: now } },
           data: { consumed_at: now, consumed_by_id: me.id },
         });
         if (used.count !== 1) throw new LinkGone();
-        // Opening their link is asking to be connected: lift your own block.
-        await tx.followBlock.deleteMany({ where: { blocker_id: me.id, blocked_id: inviter.id } });
         const created = await ensureFollow(tx, me.id, inviter.id);
         await ensureFollow(tx, inviter.id, me.id);
         return created;

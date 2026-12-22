@@ -4,12 +4,11 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import StatCard from '../components/UI/StatCard';
 import FriendItems from '../components/Friends/FriendItems';
 import { NotShared } from '../components/Friends/FriendBits';
-import { monthShort, signedMoney } from '../components/Friends/friendsFormat';
+import { firstName, monthShort, signedMoney } from '../components/Friends/friendsFormat';
 import { useFriendPerson, useFriendPreview, useFriendsMe } from '../hooks/useFriends';
 import { useMatchMedia } from '../hooks/useMatchMedia';
 
 const PANEL = 'rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)]';
-const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || name;
 const tileValue = (value, render = (v) => v) => (value === null || value === undefined ? <NotShared className="text-sm" /> : render(value));
 
 // A person you follow (/friends/:handle), or the preview of what one of your

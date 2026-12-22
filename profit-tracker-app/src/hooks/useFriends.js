@@ -60,6 +60,17 @@ export const useFriendPreview = (followerId, type = 'buys') => useInfiniteQuery(
   infinite(['friends', 'preview', followerId, type], `/api/friends/preview/${encodeURIComponent(followerId || '')}`, type, Boolean(followerId)),
 );
 
+// Who sent an invite link, before anything is shared. Kept apart from the
+// ['friends'] keys so accepting doesn't ask again about a link now used up.
+export const useFriendInvite = (token) => useQuery({
+  queryKey: ['friend-invite', token],
+  queryFn: () => call('/api/friends/invites/peek', { method: 'POST', body: { token } }),
+  enabled: Boolean(token),
+  staleTime: Infinity,
+  refetchOnWindowFocus: false,
+  retry: (count, error) => (!error?.status || error.status >= 500) && count < 2,
+});
+
 export function useFriendsActions() {
   const client = useQueryClient();
   return useMemo(() => {

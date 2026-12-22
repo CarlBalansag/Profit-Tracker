@@ -19,6 +19,9 @@ const amount = (value) => {
 export const money = (value) => `${Number(value) < 0 ? '-' : ''}$${amount(value)}`;
 export const signedMoney = (value) => `${Number(value) < 0 ? '-' : '+'}$${amount(value)}`;
 
+// "Maya Chen" -> "Maya", for short buttons and messages.
+export const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || name;
+
 export function sharesText(shares, paused) {
   if (paused) return 'Paused';
   const parts = [shares?.buys && 'buys', shares?.sales && 'sales', shares?.profit && 'profit'].filter(Boolean);
