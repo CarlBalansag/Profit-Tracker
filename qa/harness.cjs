@@ -15,7 +15,7 @@ function reset() {
     paymentMethod:[{id:ids.card,user_id:ids.user,name:'QA Credit Card',type:'Credit',default_cashback_rate:2,category_rates:'[]',statement_close_day:15,due_day:10,credit_limit:5000,min_payment_pct:2}],
     inventory:[{id:ids.inventory,user_id:ids.user,product_name:'QA Multi-unit Sneaker',vendor_id:ids.vendor,payment_method_id:ids.card,unit_purchase_cost:100,qty_purchased:5,qty_on_hand:3,sales_tax:40,shipping_cost_inbound:20,fees:10,gift_card_amount:50,cashback_earned:10.4,status:'PURCHASED',category:'Shoes',purchase_date:new Date('2026-09-01T12:00:00Z'),created_at:new Date(),tracking_number:'9400111899223856928499',receipt_url:null,tax_exempt:false,refunded_amount:0,refunded_qty:0}],
     sales:[{id:ids.sale,inventory_id:ids.inventory,platform_id:ids.platform,buyer_id:null,quantity:2,unit_price:150,commission_fee:15,sale_shipping:12,sale_tax_collected:8,taxable:true,customer_tax_exempt:false,status:'SOLD',sale_date:new Date('2026-09-03T12:00:00Z'),payout_date:null,paid_at:null,paid_amount:null,paid_reference:null,payout_account:null,payout_short_amount:null,refunded_amount:0,refunded_qty:0}],
-    expense:[{id:randomUUID(),user_id:ids.user,name:'QA Storage',amount:25,tax_version:0,date:new Date('2026-09-01T12:00:00Z'),category:'Storage'}],recurringExpense:[],taxYearSetting:[],taxForm1099K:[],taxProfile:[],taxReserveEntry:[],taxPayment:[],taxMileageTrip:[],taxAsset:[],taxReportSnapshot:[],emailAccount:[],emailMessage:[],emailFolderCursor:[],emailOrder:[],emailMatch:[],emailMerchantRule:[],emailStoreCandidate:[],reminder:[],todoState:[],pushSubscription:[],notificationSettings:[],notificationSent:[],cardCatalog:[],refund:[],account:[],goal:[],calendarEvent:[],productNote:[],authAttemptBucket:[],buyer:[],invoice:[],invoiceLine:[],apiKey:[],mcpWriteLog:[],changeLog:[],activityLog:[],transactionNote:[],attachment:[],cashoutConnection:[],cashoutDealSnapshot:[],cashoutItemMatch:[],cashoutCommitment:[],cashoutReceivedItem:[],clientRequest:[],cashoutWriteLog:[],importBatch:[],cashoutDeal:[],cashoutDealAlert:[],discordDealCursor:[],errorReport:[],dashboardNote:[]};
+    expense:[{id:randomUUID(),user_id:ids.user,name:'QA Storage',amount:25,tax_version:0,date:new Date('2026-09-01T12:00:00Z'),category:'Storage'}],recurringExpense:[],taxYearSetting:[],taxForm1099K:[],taxProfile:[],taxReserveEntry:[],taxPayment:[],taxMileageTrip:[],taxAsset:[],taxReportSnapshot:[],emailAccount:[],emailMessage:[],emailFolderCursor:[],emailOrder:[],emailMatch:[],emailMerchantRule:[],emailStoreCandidate:[],reminder:[],todoState:[],pushSubscription:[],notificationSettings:[],notificationSent:[],cardCatalog:[],refund:[],account:[],goal:[],calendarEvent:[],productNote:[],authAttemptBucket:[],buyer:[],invoice:[],invoiceLine:[],apiKey:[],mcpWriteLog:[],changeLog:[],activityLog:[],transactionNote:[],attachment:[],cashoutConnection:[],cashoutDealSnapshot:[],cashoutItemMatch:[],cashoutCommitment:[],cashoutReceivedItem:[],clientRequest:[],cashoutWriteLog:[],importBatch:[],cashoutDeal:[],cashoutDealAlert:[],discordDealCursor:[],errorReport:[],dashboardNote:[],friendSettings:[],follow:[],followBlock:[],friendInvite:[]};
 }
 reset();
 function relations(model,row,key) {
@@ -43,6 +43,9 @@ function relations(model,row,key) {
   if(model==='invoiceLine'&&key==='invoice') return ['invoice',db.invoice.find(x=>x.id===row.invoice_id)||null];
   if(model==='cashoutDealAlert'&&key==='deal') return ['cashoutDeal',db.cashoutDeal.find(x=>x.id===row.deal_id)||null];
   if(model==='cashoutCommitment'&&key==='sale') return ['sales',row.sale_id?(db.sales.find(x=>x.id===row.sale_id)||null):null];
+  if(model==='follow'&&(key==='follower'||key==='followee')) return ['user',db.user.find(x=>x.id===row[key+'_id'])||null];
+  if(model==='followBlock'&&(key==='blocker'||key==='blocked')) return ['user',db.user.find(x=>x.id===row[key+'_id'])||null];
+  if(model==='friendInvite'&&key==='user') return ['user',db.user.find(x=>x.id===row.user_id)||null];
   return null;
 }
 function matches(model,row,where={}) {
@@ -100,7 +103,7 @@ for(const model of Object.keys(db)) {
     if(op==='create'&&model==='clientRequest'&&db.clientRequest.some(x=>x.user_id===args.data.user_id&&x.request_id===args.data.request_id))throw Object.assign(new Error('Unique constraint failed on the fields: (`user_id`,`request_id`)'),{code:'P2002'});
     if(op==='create'||op==='createMany'||(op==='upsert'&&!rows.length)) {
       const data=op==='upsert'?args.create:args.data;
-      const created=(Array.isArray(data)?data:[data]).map(x=>({id:randomUUID(),...(model==='inventory'?{status:'PURCHASED',created_at:new Date(),refunded_amount:0,refunded_qty:0}:{}),...(model==='sales'?{refunded_amount:0,refunded_qty:0}:{}),...(model==='refund'?{quantity:0,created_at:new Date()}:{}),...(model==='activityLog'?{source:'web',reverts_id:null,undone_at:null,undone_by:null,created_at:new Date()}:{}),...(model==='authAttemptBucket'?{count:1}:{}),...(model==='expense'?{tax_version:0}:{}),...(model==='clientRequest'?{result:null,created_at:new Date()}:{}),...(model==='pushSubscription'?{created_at:new Date(),last_success_at:null,device:null}:{}),...(model==='reminder'?{notes:null,due_time:null,repeat:'none',repeat_from:null,payment_method_id:null,done_at:null,created_at:new Date(),updated_at:new Date()}:{}),...(model==='attachment'?{label:null,kind:null,created_at:new Date()}:{}),...(model==='transactionNote'?{author:'carl',pinned:false,created_at:new Date(),updated_at:new Date(),deleted_at:null}:{}),...(model==='cashoutReceivedItem'?{verified:false,void:false,paid:false,tracking_numbers:[],sale_id:null,match_state:'unmatched',problem:null,score:null,baseline:false,first_seen_at:new Date(),updated_at:new Date()}:{}),...(model==='cashoutCommitment'?{status:'active',tracking_codes:[],sale_id:null,tracking_submitted_at:null,tracking_error:null,created_at:new Date(),updated_at:new Date()}:{}),...x}));
+      const created=(Array.isArray(data)?data:[data]).map(x=>({id:randomUUID(),...(model==='inventory'?{status:'PURCHASED',created_at:new Date(),refunded_amount:0,refunded_qty:0}:{}),...(model==='sales'?{refunded_amount:0,refunded_qty:0}:{}),...(model==='refund'?{quantity:0,created_at:new Date()}:{}),...(model==='activityLog'?{source:'web',reverts_id:null,undone_at:null,undone_by:null,created_at:new Date()}:{}),...(model==='authAttemptBucket'?{count:1}:{}),...(model==='expense'?{tax_version:0}:{}),...(model==='clientRequest'?{result:null,created_at:new Date()}:{}),...(model==='pushSubscription'?{created_at:new Date(),last_success_at:null,device:null}:{}),...(model==='follow'||model==='followBlock'?{created_at:new Date()}:{}),...(model==='friendInvite'?{consumed_at:null,consumed_by_id:null,created_at:new Date()}:{}),...(model==='reminder'?{notes:null,due_time:null,repeat:'none',repeat_from:null,payment_method_id:null,done_at:null,created_at:new Date(),updated_at:new Date()}:{}),...(model==='attachment'?{label:null,kind:null,created_at:new Date()}:{}),...(model==='transactionNote'?{author:'carl',pinned:false,created_at:new Date(),updated_at:new Date(),deleted_at:null}:{}),...(model==='cashoutReceivedItem'?{verified:false,void:false,paid:false,tracking_numbers:[],sale_id:null,match_state:'unmatched',problem:null,score:null,baseline:false,first_seen_at:new Date(),updated_at:new Date()}:{}),...(model==='cashoutCommitment'?{status:'active',tracking_codes:[],sale_id:null,tracking_submitted_at:null,tracking_error:null,created_at:new Date(),updated_at:new Date()}:{}),...x}));
       db[model].push(...created);return op==='createMany'?{count:created.length}:project(model,created[0],args);
     }
     if(op==='update'||op==='updateMany'||op==='upsert'){
@@ -164,16 +167,36 @@ function app() {
       res.status(500).json({ error: err.message });
     }
   });
-  for(const [url,file]of Object.entries({'inventory':'inventory','sales':'sales','platforms':'platforms','payment-methods':'paymentMethods','card-catalog':'cardCatalog','accounts':'accounts','analytics':'analytics','creditcard':'creditcard','expenses':'expenses','recurring-expenses':'recurringExpenses','receipts':'receipts','goals':'goals','calendar-events':'calendarEvents','product-notes':'productNotes','transaction-notes':'transactionNotes','refunds':'refunds','preferences':'preferences','buyers':'buyers','invoices':'invoices','api-keys':'apiKeys','cashouts':'cashouts','data-reset':'dataReset','activity':'activity','automation':'automation','todos':'todos','reminders':'reminders','push':'push','error-reports':'errorReports','dashboard-note':'dashboardNote'}))app.use('/api/'+url,requireApi('./routes/'+file+'.js'));
+  for(const [url,file]of Object.entries({'inventory':'inventory','sales':'sales','platforms':'platforms','payment-methods':'paymentMethods','card-catalog':'cardCatalog','accounts':'accounts','analytics':'analytics','creditcard':'creditcard','expenses':'expenses','recurring-expenses':'recurringExpenses','receipts':'receipts','goals':'goals','calendar-events':'calendarEvents','product-notes':'productNotes','transaction-notes':'transactionNotes','refunds':'refunds','preferences':'preferences','buyers':'buyers','invoices':'invoices','api-keys':'apiKeys','cashouts':'cashouts','data-reset':'dataReset','activity':'activity','automation':'automation','todos':'todos','reminders':'reminders','push':'push','error-reports':'errorReports','dashboard-note':'dashboardNote','friends':'friends'}))app.use('/api/'+url,requireApi('./routes/'+file+'.js'));
   app.use((err,req,res,next)=>res.status(err.status||500).json({error:err.message}));
   return app;
 }
-module.exports={app,reset,ids,prisma,get db(){return db;},get calls(){return calls;},get faults(){return faults;}};
+// Friends for the fixture website (/friends, /friends/maya): the QA user
+// follows Maya (who shares everything) and Maya follows back. Kept out of
+// reset() so the API tests that share it keep their exact rows.
+function seedFriends() {
+  const day=86400000, ago=(days)=>new Date(Date.now()-days*day);
+  const vendor='99999999-9999-4999-8999-999999999991', market='99999999-9999-4999-8999-999999999992';
+  Object.assign(db.user[0],{handle:'qa.fixture',display_name:'QA Fixture'});
+  db.user.push({id:ids.other,username:'QA other user',handle:'maya',display_name:'Maya Chen',tutorial_seen:true});
+  db.platform.push({id:vendor,user_id:ids.other,name:'Target',type:'Vendor',fee_pct:0},{id:market,user_id:ids.other,name:'eBay',type:'Marketplace',fee_pct:13,notes:'PRIVATE'});
+  const settings=(user_id,profit)=>({user_id,default_buys:true,default_sales:true,default_profit:profit,buy_delay_minutes:0,paused:false,updated_at:ago(30)});
+  db.friendSettings.push(settings(ids.user,false),settings(ids.other,true));
+  db.follow.push({id:randomUUID(),follower_id:ids.user,followee_id:ids.other,share_buys:true,share_sales:true,share_profit:true,created_at:ago(30)},
+    {id:randomUUID(),follower_id:ids.other,followee_id:ids.user,share_buys:true,share_sales:true,share_profit:false,created_at:ago(29)});
+  const buys=[['Pokemon Prismatic Evolutions Elite Trainer Box',6,54.99,1],['LEGO Icons Orchid with a long name that has to wrap on a small phone screen',2,49.99,3],['Nintendo Switch 2',1,449.99,12]];
+  for(const [product_name,qty,cost,days] of buys)db.inventory.push({id:randomUUID(),user_id:ids.other,product_name,vendor_id:vendor,payment_method_id:null,unit_purchase_cost:cost,qty_purchased:qty,qty_on_hand:qty,sales_tax:0,shipping_cost_inbound:0,fees:0,gift_card_amount:0,cashback_earned:0,status:'PURCHASED',category:'Collectibles',purchase_date:ago(days),created_at:ago(days),tracking_number:'PRIVATE-TRACKING',receipt_url:null,notes:'PRIVATE',tax_exempt:false,refunded_amount:0,refunded_qty:0});
+  const sold=db.inventory.find(x=>x.user_id===ids.other&&x.qty_purchased===6);
+  sold.qty_on_hand=2;
+  db.sales.push({id:randomUUID(),inventory_id:sold.id,platform_id:market,buyer_id:null,quantity:4,unit_price:89.99,commission_fee:46.79,sale_shipping:0,sale_tax_collected:0,taxable:false,customer_tax_exempt:false,status:'SOLD',sale_date:ago(0.25),payout_date:null,paid_at:null,paid_amount:null,paid_reference:'PRIVATE',payout_account:null,payout_short_amount:null,refunded_amount:0,refunded_qty:0});
+}
+module.exports={app,reset,seedFriends,ids,prisma,get db(){return db;},get calls(){return calls;},get faults(){return faults;}};
 if(require.main===module)(async()=>{
   const {pathToFileURL}=require('node:url');
   const {createServer}=await import(pathToFileURL(path.resolve(__dirname,'../profit-tracker-app/node_modules/vite/dist/node/index.js')));
   // Empty API base and Sentry DSNs prevent accidental calls to production services.
   process.env.VITE_API_URL='';process.env.VITE_SENTRY_DSN='';
+  seedFriends();
   const server=app();
   // A second fixture site also needs its own live-reload port (QA_HMR_PORT);
   // sharing one makes both pages reload themselves over and over.

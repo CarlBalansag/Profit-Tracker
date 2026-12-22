@@ -3,7 +3,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, ShoppingCart, ArrowLeftRight, Boxes,
   ReceiptText, FileText, ChartLine, Wallet, CreditCard as CreditCardIcon,
-  Settings, History, ChevronDown, PanelLeftClose, PanelLeft, Database, LogOut, Search, Plus, DollarSign, RefreshCw, X, BadgeDollarSign, BadgePercent, BookOpen, Target, CalendarDays, Truck, Sparkles, ClipboardList, BanknoteArrowDown, Landmark, HandCoins, ListChecks, Zap, MessageSquareWarning
+  Settings, History, ChevronDown, PanelLeftClose, PanelLeft, Database, LogOut, Search, Plus, DollarSign, RefreshCw, X, BadgeDollarSign, BadgePercent, BookOpen, Target, CalendarDays, Truck, Sparkles, ClipboardList, BanknoteArrowDown, Landmark, HandCoins, ListChecks, Zap, MessageSquareWarning, Users
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
@@ -125,6 +125,7 @@ const Sidebar = ({ isOpen, setIsOpen, isCollapsed: collapsedPref, setIsCollapsed
             <GlassNavItem icon={LayoutDashboard} label="Dashboard" to="/" />
             <GlassNavItem icon={ListChecks} label="To-Do" to="/todos" badge={todoCount} />
             <GlassNavItem icon={CalendarDays} label="Calendar" to="/calendar" />
+            <GlassNavItem icon={Users} label="Friends" to="/friends" />
             <GlassNavItem icon={ShoppingCart} label="Add Transaction" to="/add-transaction" />
             <GlassNavItem icon={BadgeDollarSign} label="Record Sale" to="/add-sale" />
             <GlassNavItem icon={ArrowLeftRight} label="Transactions" to="/transactions" />
@@ -273,6 +274,7 @@ const Sidebar = ({ isOpen, setIsOpen, isCollapsed: collapsedPref, setIsCollapsed
             {!inBar && <NavItem icon={LayoutDashboard} label="Dashboard" to="/" isCollapsed={isCollapsed} />}
             <NavItem icon={ListChecks} label="To-Do" to="/todos" isCollapsed={isCollapsed} figure={fig('/todos')} />
             <NavItem icon={CalendarDays} label="Calendar" to="/calendar" isCollapsed={isCollapsed} />
+            <NavItem icon={Users} label="Friends" to="/friends" isCollapsed={isCollapsed} />
           </SidebarSection>
 
           <SidebarSection title="Stock" isCollapsed={isCollapsed}>

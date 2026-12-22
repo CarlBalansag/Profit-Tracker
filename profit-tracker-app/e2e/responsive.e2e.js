@@ -34,6 +34,8 @@ const PAGES = [
   ['/report-issue', 'Report Issue'],
   ['/goals', 'Goals'],
   ['/calendar', 'Calendar'],
+  ['/friends', 'Friends'],
+  ['/friends/maya', 'Maya Chen'],
   ['/cashout', 'Cashout'],
 ]
 

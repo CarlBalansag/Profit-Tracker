@@ -186,8 +186,11 @@ export function Notifications() {
           <div className="py-2">
             <Toggle id="notif-reminders" label="Reminder alerts" hint="At the time you set on a reminder" checked={settings.reminder_alerts} disabled={busy} onChange={(on) => change({ reminder_alerts: on })} />
           </div>
-          <div className="pt-2">
+          <div className="py-2">
             <Toggle id="notif-urgent" label="Urgent alerts" hint="A card due, a return window closing, a cash-out to reconnect, a dispute… when it comes up after the summary" checked={settings.urgent_alerts} disabled={busy} onChange={(on) => change({ urgent_alerts: on })} />
+          </div>
+          <div className="pt-2">
+            <Toggle id="notif-follower" label="New followers" hint="When someone starts following you on Friends" checked={settings.new_follower !== false} disabled={busy} onChange={(on) => change({ new_follower: on })} />
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3 text-xs text-gray-500">

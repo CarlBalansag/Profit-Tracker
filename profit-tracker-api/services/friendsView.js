@@ -1,0 +1,272 @@
+// Friends: what one person (the viewer) may see of another (the owner).
+//
+// This is the only code that reads another user's records. It reads them live
+// and builds every object it returns field by field from the allowlist below,
+// so nothing private (notes, order or tracking numbers, receipts, cards,
+// accounts, buyers, payouts, email) can reach a follower. Rules, in order:
+//   1. The viewer must follow the owner, and the owner must not have blocked
+//      the viewer. Otherwise the answer is null ("not found").
+//   2. Paused: name and username only.
+//   3. Buys: counting purchases only. A buy logged less than the owner's
+//      delay ago is hidden from lists and counts, and so is any sale of it.
+//   4. Sales: realized sales only.
+//   5. Profit only when both Sales and Profit are shared, worked out the way
+//      Goals and the Dashboard do (saleEconomics, Decimal).
+// Months and weeks are UTC, from goalWindow. Lists cover the last 60 days.
+const {
+  Decimal, decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, saleEconomics, effectiveCashbackRate, heldSaleQuantity,
+} = require('./decimalFinance');
+const { withExactFields, MAPPINGS } = require('./decimalRead');
+const { goalWindow, salesIn } = require('./goalProgress');
+
+const DEFAULT_SETTINGS = Object.freeze({ default_buys: true, default_sales: true, default_profit: false, buy_delay_minutes: 0, paused: false });
+const DELAY_CHOICES = Object.freeze([0, 60, 360, 1440]);
+const PAGE_SIZE = 50;
+const LIST_DAYS = 60;
+const DAY = 24 * 60 * 60 * 1000;
+const SALE_BATCH = 100;
+
+const dayKey = (date) => new Date(date).toISOString().slice(0, 10);
+const cents = (value) => decimal(value || 0).toDecimalPlaces(2).toNumber();
+const iso = (date) => (date ? new Date(date).toISOString() : null);
+
+async function loadSettings(db, userId) {
+  const row = await db.friendSettings.findUnique({ where: { user_id: userId } });
+  if (!row) return { ...DEFAULT_SETTINGS };
+  return {
+    default_buys: row.default_buys,
+    default_sales: row.default_sales,
+    default_profit: row.default_profit,
+    buy_delay_minutes: row.buy_delay_minutes,
+    paused: row.paused,
+  };
+}
+
+// The follow that lets viewer see owner, or null.
+async function accessFor(db, viewerId, ownerId) {
+  if (!viewerId || !ownerId || viewerId === ownerId) return null;
+  const [follow, block] = await Promise.all([
+    db.follow.findUnique({ where: { follower_id_followee_id: { follower_id: viewerId, followee_id: ownerId } } }),
+    db.followBlock.findUnique({ where: { blocker_id_blocked_id: { blocker_id: ownerId, blocked_id: viewerId } } }),
+  ]);
+  if (!follow || block) return null;
+  return follow;
+}
+
+function effectiveShares(follow, settings) {
+  if (settings.paused) return { buys: false, sales: false, profit: false };
+  return {
+    buys: Boolean(follow.share_buys),
+    sales: Boolean(follow.share_sales),
+    profit: Boolean(follow.share_profit && follow.share_sales),
+  };
+}
+
+const delayCutoff = (settings, now) => new Date(now.getTime() - (settings.buy_delay_minutes || 0) * 60 * 1000);
+
+const exactSale = (sale) => {
+  const result = withExactFields(sale, MAPPINGS.sales);
+  if (result.inventory) {
+    result.inventory = withExactFields(result.inventory, MAPPINGS.inventory);
+    if (result.inventory.payment_method) result.inventory.payment_method = withExactFields(result.inventory.payment_method, MAPPINGS.paymentMethod);
+  }
+  return result;
+};
+
+const saleProfit = (sale) => {
+  const e = saleEconomics(sale.inventory, sale, effectiveCashbackRate(sale.inventory));
+  return { revenue: e.revenue, cost: e.cost, profit: e.revenue.minus(e.cost).plus(e.cashback) };
+};
+
+// --- Lists -----------------------------------------------------------------
+
+const encodeCursor = (date, id) => Buffer.from(JSON.stringify({ t: new Date(date).toISOString(), id })).toString('base64url');
+function decodeCursor(cursor) {
+  if (!cursor) return null;
+  try {
+    const { t, id } = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'));
+    const date = new Date(t);
+    if (typeof id !== 'string' || Number.isNaN(date.getTime())) return null;
+    return { date, id };
+  } catch {
+    return null;
+  }
+}
+const afterCursor = (field, cursor) => (cursor
+  ? [{ OR: [{ [field]: { lt: cursor.date } }, { [field]: cursor.date, id: { lt: cursor.id } }] }]
+  : []);
+
+function buyItem(row) {
+  const inv = withExactFields(row, MAPPINGS.inventory);
+  const unit = decimal(inv.unit_purchase_cost || 0);
+  return {
+    id: inv.id,
+    kind: 'buy',
+    product_name: inv.product_name,
+    quantity: inv.qty_purchased,
+    unit_price: cents(unit),
+    total: cents(unit.times(inv.qty_purchased || 0)),
+    where: inv.vendor?.name ?? null,
+    date: dayKey(inv.purchase_date),
+    logged_at: iso(inv.created_at),
+  };
+}
+
+function saleItem(sale, showProfit) {
+  const unit = decimal(sale.unit_price || 0);
+  return {
+    id: sale.id,
+    kind: 'sale',
+    product_name: sale.inventory?.product_name ?? '',
+    quantity: sale.quantity,
+    unit_price: cents(unit),
+    total: cents(unit.times(sale.quantity || 0)),
+    where: sale.platform?.name ?? null,
+    date: dayKey(sale.sale_date),
+    profit: showProfit ? cents(saleProfit(sale).profit) : null,
+  };
+}
+
+async function buyPage(db, ownerId, settings, now, cursor) {
+  const rows = await db.inventory.findMany({
+    where: {
+      user_id: ownerId,
+      purchase_date: { gte: new Date(now.getTime() - LIST_DAYS * DAY) },
+      created_at: { lte: delayCutoff(settings, now) },
+      AND: [COUNTING_PURCHASE_WHERE, ...afterCursor('purchase_date', cursor)],
+    },
+    orderBy: [{ purchase_date: 'desc' }, { id: 'desc' }],
+    take: PAGE_SIZE + 1,
+    select: {
+      id: true, product_name: true, qty_purchased: true, unit_purchase_cost: true, unit_purchase_cost_decimal: true,
+      purchase_date: true, created_at: true, vendor: { select: { name: true } },
+    },
+  });
+  const page = rows.slice(0, PAGE_SIZE);
+  const last = page[page.length - 1];
+  return { items: page.map(buyItem), next_cursor: rows.length > PAGE_SIZE ? encodeCursor(last.purchase_date, last.id) : null };
+}
+
+// Realized sales are filtered after reading, so read in batches until a full
+// page (plus one, to know there is more) is found or the window runs out.
+async function salePage(db, ownerId, settings, now, cursor, showProfit) {
+  const found = [];
+  let from = cursor;
+  for (;;) {
+    const rows = await db.sales.findMany({
+      where: {
+        inventory: { user_id: ownerId, created_at: { lte: delayCutoff(settings, now) } },
+        sale_date: { gte: new Date(now.getTime() - LIST_DAYS * DAY) },
+        AND: afterCursor('sale_date', from),
+      },
+      orderBy: [{ sale_date: 'desc' }, { id: 'desc' }],
+      take: SALE_BATCH,
+      include: { inventory: { include: { payment_method: true, vendor: true } }, platform: true },
+    });
+    for (const row of rows) if (isRealizedSale(row)) found.push(exactSale(row));
+    if (found.length > PAGE_SIZE || rows.length < SALE_BATCH) break;
+    const last = rows[rows.length - 1];
+    from = { date: last.sale_date, id: last.id };
+  }
+  const page = found.slice(0, PAGE_SIZE);
+  const last = page[page.length - 1];
+  return {
+    items: page.map((sale) => saleItem(sale, showProfit)),
+    next_cursor: found.length > PAGE_SIZE ? encodeCursor(last.sale_date, last.id) : null,
+  };
+}
+
+async function itemsFor(db, viewerId, ownerId, { type = 'buys', cursor = null, now = new Date() } = {}) {
+  const follow = await accessFor(db, viewerId, ownerId);
+  if (!follow) return null;
+  const settings = await loadSettings(db, ownerId);
+  const shares = effectiveShares(follow, settings);
+  const after = decodeCursor(cursor);
+  if (type === 'sales') return shares.sales ? salePage(db, ownerId, settings, now, after, shares.profit) : { items: [], next_cursor: null };
+  return shares.buys ? buyPage(db, ownerId, settings, now, after) : { items: [], next_cursor: null };
+}
+
+// --- Summary ---------------------------------------------------------------
+
+const inWindow = (date, w) => date >= w.from && date < w.toExclusive;
+
+async function summaryFor(db, viewerId, ownerId, now = new Date()) {
+  const follow = await accessFor(db, viewerId, ownerId);
+  if (!follow) return null;
+  const [owner, settings, back] = await Promise.all([
+    db.user.findUnique({ where: { id: ownerId }, select: { id: true, handle: true, display_name: true } }),
+    loadSettings(db, ownerId),
+    db.follow.findUnique({ where: { follower_id_followee_id: { follower_id: ownerId, followee_id: viewerId } }, select: { id: true } }),
+  ]);
+  if (!owner) return null;
+  const shares = effectiveShares(follow, settings);
+  const summary = {
+    user_id: owner.id,
+    handle: owner.handle,
+    display_name: owner.display_name,
+    follows_you: Boolean(back),
+    paused: settings.paused,
+    shares,
+    month: { buys: null, sales: null, profit: null, roi: null },
+    week: { units_bought: null, units_sold: null },
+    last_active_at: null,
+  };
+  if (!shares.buys && !shares.sales) return summary;
+
+  const today = dayKey(now);
+  const month = goalWindow({ repeat: 'month' }, today);
+  const week = goalWindow({ repeat: 'week' }, today);
+  const from = new Date(Math.min(month.from, week.from));
+  const toExclusive = new Date(Math.max(month.toExclusive, week.toExclusive));
+  const cutoff = delayCutoff(settings, now);
+  let lastActive = null;
+  const seen = (date) => { if (date && (!lastActive || date > lastActive)) lastActive = new Date(date); };
+
+  if (shares.buys) {
+    const buys = await db.inventory.findMany({
+      where: { user_id: ownerId, purchase_date: { gte: from, lt: toExclusive }, created_at: { lte: cutoff }, AND: [COUNTING_PURCHASE_WHERE] },
+      select: { qty_purchased: true, purchase_date: true },
+    });
+    summary.month.buys = buys.filter((b) => inWindow(b.purchase_date, month)).reduce((n, b) => n + (b.qty_purchased || 0), 0);
+    summary.week.units_bought = buys.filter((b) => inWindow(b.purchase_date, week)).reduce((n, b) => n + (b.qty_purchased || 0), 0);
+    const latest = await db.inventory.findFirst({
+      where: { user_id: ownerId, created_at: { lte: cutoff }, AND: [COUNTING_PURCHASE_WHERE] },
+      orderBy: { created_at: 'desc' },
+      select: { created_at: true },
+    });
+    seen(latest?.created_at);
+  }
+
+  if (shares.sales) {
+    const sales = (await salesIn(db, ownerId, from, toExclusive)).filter((s) => new Date(s.inventory.created_at) <= cutoff);
+    const monthSales = sales.filter((s) => inWindow(s.sale_date, month));
+    summary.month.sales = monthSales.reduce((n, s) => n + heldSaleQuantity(s), 0);
+    summary.week.units_sold = sales.filter((s) => inWindow(s.sale_date, week)).reduce((n, s) => n + heldSaleQuantity(s), 0);
+    if (shares.profit) {
+      let profit = new Decimal(0);
+      let cost = new Decimal(0);
+      for (const sale of monthSales) {
+        const e = saleProfit(sale);
+        profit = profit.plus(e.profit);
+        cost = cost.plus(e.cost);
+      }
+      summary.month.profit = cents(profit);
+      summary.month.roi = cost.greaterThan(0) ? profit.div(cost).times(100).toDecimalPlaces(1).toNumber() : 0;
+    }
+    const recent = await db.sales.findMany({
+      where: { inventory: { user_id: ownerId, created_at: { lte: cutoff } } },
+      orderBy: { sale_date: 'desc' },
+      take: 20,
+      select: { sale_date: true, status: true, workflow_status: true },
+    });
+    seen(recent.find(isRealizedSale)?.sale_date);
+  }
+
+  summary.last_active_at = iso(lastActive);
+  return summary;
+}
+
+module.exports = {
+  DEFAULT_SETTINGS, DELAY_CHOICES, PAGE_SIZE, LIST_DAYS,
+  loadSettings, accessFor, effectiveShares, summaryFor, itemsFor,
+};

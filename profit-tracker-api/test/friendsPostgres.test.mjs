@@ -1,0 +1,723 @@
+// Friends against a real (throwaway) Postgres with every migration applied:
+// the tables, what a follower is allowed to see, and the /api/friends routes.
+process.env.FRIENDS_RATE_LIMIT = '100000';
+
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from 'node:net';
+import EmbeddedPostgres from 'embedded-postgres';
+
+const require = createRequire(import.meta.url);
+const { PrismaClient } = require('@prisma/client');
+
+const OWNER = '00000000-0000-4000-8000-0000000000f1';
+const VIEWER = '00000000-0000-4000-8000-0000000000f2';
+const STRANGER = '00000000-0000-4000-8000-0000000000f3';
+let pg;
+let db;
+let server;
+let baseUrl;
+let currentUser = VIEWER;
+const sendToUser = vi.fn(async () => ({ sent: 1 }));
+
+const freePort = () => new Promise((resolve, reject) => {
+  const probe = createServer();
+  probe.once('error', reject);
+  probe.listen(0, '127.0.0.1', () => {
+    const { port } = probe.address();
+    probe.close(() => resolve(port));
+  });
+});
+
+beforeAll(async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'profittracker-friends-'));
+  const port = await freePort();
+  pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: false, onLog: () => {}, onError: () => {} });
+  await pg.initialise();
+  await pg.start();
+  await pg.createDatabase('friends_qa');
+  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/friends_qa`;
+  expect(new URL(url).hostname).toBe('127.0.0.1');
+  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
+    cwd: join(import.meta.dirname, '..'),
+    env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url },
+    stdio: 'pipe',
+  });
+  db = new PrismaClient({ datasources: { db: { url } } });
+  const prismaPath = require.resolve('../prisma.js');
+  require.cache[prismaPath] = { id: prismaPath, filename: prismaPath, loaded: true, exports: db };
+  const pushPath = require.resolve('../services/push.js');
+  require.cache[pushPath] = { id: pushPath, filename: pushPath, loaded: true, exports: { sendToUser, pushConfig: () => ({ enabled: true }), setSender: () => {} } };
+
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.user = currentUser ? { id: currentUser } : null; next(); });
+  app.use('/api/friends', require('../routes/friends'));
+  app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
+  server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+}, 180000);
+
+const request = async (method, path, body, as = currentUser) => {
+  const previous = currentUser;
+  currentUser = as;
+  try {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  } finally {
+    currentUser = previous;
+  }
+};
+
+afterAll(async () => {
+  if (server) await new Promise((resolve) => server.close(resolve));
+  if (db) await db.$disconnect();
+  if (pg) await pg.stop();
+});
+
+beforeEach(async () => {
+  currentUser = VIEWER;
+  sendToUser.mockClear();
+  await db.$executeRaw`TRUNCATE "User" CASCADE`;
+  await db.user.create({ data: { id: OWNER, username: 'owner-private', email: 'owner@example.invalid', handle: 'maya', display_name: 'Maya Chen' } });
+  await db.user.create({ data: { id: VIEWER, username: 'viewer-private', email: 'viewer@example.invalid', handle: 'jordan', display_name: 'Jordan Reyes' } });
+  await db.user.create({ data: { id: STRANGER, username: 'stranger-private', email: 'stranger@example.invalid', handle: 'dev', display_name: 'Dev Patel' } });
+});
+
+describe('friends schema', () => {
+  it('stores each handle once', async () => {
+    await expect(db.user.create({ data: { email: 'dupe@example.invalid', handle: 'maya', display_name: 'Other Maya' } }))
+      .rejects.toMatchObject({ code: 'P2002' });
+  });
+
+  it('allows one follow per pair', async () => {
+    await db.follow.create({ data: { follower_id: VIEWER, followee_id: OWNER } });
+    await expect(db.follow.create({ data: { follower_id: VIEWER, followee_id: OWNER } }))
+      .rejects.toMatchObject({ code: 'P2002' });
+  });
+
+  it('removes follows, blocks, settings and invites with the user', async () => {
+    await db.follow.create({ data: { follower_id: STRANGER, followee_id: OWNER } });
+    await db.follow.create({ data: { follower_id: OWNER, followee_id: STRANGER } });
+    await db.followBlock.create({ data: { blocker_id: STRANGER, blocked_id: OWNER } });
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: STRANGER } });
+    await db.friendSettings.create({ data: { user_id: STRANGER } });
+    await db.friendInvite.create({ data: { user_id: STRANGER, token_hash: 'hash-1', expires_at: new Date(Date.now() + 86400000) } });
+
+    await db.user.delete({ where: { id: STRANGER } });
+
+    expect(await db.follow.count({ where: { OR: [{ follower_id: STRANGER }, { followee_id: STRANGER }] } })).toBe(0);
+    expect(await db.followBlock.count({ where: { OR: [{ blocker_id: STRANGER }, { blocked_id: STRANGER }] } })).toBe(0);
+    expect(await db.friendSettings.count({ where: { user_id: STRANGER } })).toBe(0);
+    expect(await db.friendInvite.count({ where: { user_id: STRANGER } })).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// What a follower sees (services/friendsView.js)
+// ---------------------------------------------------------------------------
+const MINUTE = 60 * 1000;
+const DAY = 24 * 60 * MINUTE;
+const MARKERS = ['SECRET-NOTE', 'ORDER-123', '1Z999SECRET', 'receipt.example', 'Buyer Secret', 'SALE-SECRET', 'PAYOUT-SECRET', 'Secret Card', 'secret-account', 'owner@example.invalid', 'owner-private'];
+const noonDaysAgo = (n) => { const d = new Date(Date.now() - n * DAY); d.setUTCHours(12, 0, 0, 0); return d; };
+
+async function addBuy(userId, name, { qty = 2, cost = 40, date = new Date(), created = new Date(Date.now() - 2 * DAY), ...extra } = {}) {
+  return db.inventory.create({
+    data: { user_id: userId, product_name: name, purchase_date: date, created_at: created, unit_purchase_cost: cost, qty_purchased: qty, qty_on_hand: qty, ...extra },
+  });
+}
+async function addSaleFor(purchase, { qty = 1, price = 70, date = new Date(), ...extra } = {}) {
+  return db.sales.create({ data: { inventory_id: purchase.id, quantity: qty, unit_price: price, sale_date: date, status: 'SOLD', ...extra } });
+}
+const setSettings = (userId, data) => db.friendSettings.upsert({ where: { user_id: userId }, create: { user_id: userId, ...data }, update: data });
+const setFollow = (data) => db.follow.update({ where: { follower_id_followee_id: { follower_id: VIEWER, followee_id: OWNER } }, data });
+const ids = (page) => page.items.map((item) => item.id);
+
+describe('friendsView', () => {
+  let view;
+  let seed;
+
+  beforeAll(() => { view = require('../services/friendsView'); });
+
+  beforeEach(async () => {
+    const walmart = await db.platform.create({ data: { user_id: OWNER, name: 'Walmart', type: 'Vendor' } });
+    const ebay = await db.platform.create({ data: { user_id: OWNER, name: 'eBay', type: 'Marketplace' } });
+    const card = await db.paymentMethod.create({ data: { user_id: OWNER, name: 'Secret Card 1234', type: 'Credit' } });
+    const account = await db.account.create({ data: { user_id: OWNER, platform_id: walmart.id, name: 'secret-account' } });
+    const buyer = await db.buyer.create({ data: { user_id: OWNER, name: 'Buyer Secret' } });
+    const secrets = { notes: 'SECRET-NOTE', order_number: 'ORDER-123', tracking_number: '1Z999SECRET', receipt_url: 'https://receipt.example/x', payment_method_id: card.id, account_id: account.id, vendor_id: walmart.id };
+    const ps5 = await addBuy(OWNER, 'PS5 Pro', { qty: 2, cost: 450, ...secrets });
+    const sw = await addBuy(OWNER, 'Switch OLED', { qty: 3, cost: 300, vendor_id: walmart.id });
+    const ps5Sale = await addSaleFor(ps5, { qty: 1, price: 560, platform_id: ebay.id, buyer_id: buyer.id, notes: 'SALE-SECRET', payout_account: 'PAYOUT-SECRET', paid_at: new Date() });
+    const strangerShop = await db.platform.create({ data: { user_id: STRANGER, name: 'StrangerMart', type: 'Vendor' } });
+    const strangerBuy = await addBuy(STRANGER, 'Stranger Item', { vendor_id: strangerShop.id });
+    const strangerSale = await addSaleFor(strangerBuy);
+    await db.follow.create({ data: { follower_id: VIEWER, followee_id: OWNER, share_buys: true, share_sales: true, share_profit: true } });
+    seed = { walmart, ebay, ps5, sw, ps5Sale, strangerBuy, strangerSale };
+  });
+
+  it('returns null without a follow', async () => {
+    expect(await view.summaryFor(db, STRANGER, OWNER)).toBeNull();
+    expect(await view.itemsFor(db, STRANGER, OWNER, { type: 'buys' })).toBeNull();
+  });
+
+  it('returns null when the owner blocked the viewer', async () => {
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
+    expect(await view.summaryFor(db, VIEWER, OWNER)).toBeNull();
+    expect(await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' })).toBeNull();
+  });
+
+  it('still lets a blocker see the person they blocked', async () => {
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
+    await db.follow.create({ data: { follower_id: OWNER, followee_id: VIEWER } });
+    const summary = await view.summaryFor(db, OWNER, VIEWER);
+    expect(summary).not.toBeNull();
+    expect(summary.handle).toBe('jordan');
+  });
+
+  it('sends only allowlisted buy keys', async () => {
+    const page = await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' });
+    const ps5 = page.items.find((item) => item.id === seed.ps5.id);
+    expect(Object.keys(ps5).sort()).toEqual(['date', 'id', 'kind', 'logged_at', 'product_name', 'quantity', 'total', 'unit_price', 'where']);
+    expect(ps5).toMatchObject({ kind: 'buy', product_name: 'PS5 Pro', quantity: 2, unit_price: 450, total: 900, where: 'Walmart' });
+    const text = JSON.stringify([page, await view.summaryFor(db, VIEWER, OWNER)]);
+    for (const marker of MARKERS) expect(text).not.toContain(marker);
+  });
+
+  it('sends only allowlisted sale keys', async () => {
+    const page = await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' });
+    expect(page.items).toHaveLength(1);
+    const [sale] = page.items;
+    expect(Object.keys(sale).sort()).toEqual(['date', 'id', 'kind', 'product_name', 'profit', 'quantity', 'total', 'unit_price', 'where']);
+    expect(sale).toMatchObject({ id: seed.ps5Sale.id, kind: 'sale', product_name: 'PS5 Pro', quantity: 1, unit_price: 560, total: 560, where: 'eBay', profit: 110 });
+    const text = JSON.stringify(page);
+    for (const marker of MARKERS) expect(text).not.toContain(marker);
+  });
+
+  it('hides an unshared type', async () => {
+    await setFollow({ share_buys: false });
+    expect(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' })).toEqual({ items: [], next_cursor: null });
+    const summary = await view.summaryFor(db, VIEWER, OWNER);
+    expect(summary.shares.buys).toBe(false);
+    expect(summary.month.buys).toBeNull();
+    expect(summary.week.units_bought).toBeNull();
+    expect(summary.month.sales).toBe(1);
+  });
+
+  it('profit is null unless sales and profit are both shared', async () => {
+    await setFollow({ share_sales: false, share_profit: true });
+    let summary = await view.summaryFor(db, VIEWER, OWNER);
+    expect(summary.month.profit).toBeNull();
+    expect(summary.month.roi).toBeNull();
+    expect(summary.shares.profit).toBe(false);
+    expect((await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' })).items).toEqual([]);
+
+    await setFollow({ share_sales: true, share_profit: false });
+    expect((await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' })).items[0].profit).toBeNull();
+    expect((await view.summaryFor(db, VIEWER, OWNER)).month.profit).toBeNull();
+
+    await setFollow({ share_sales: true, share_profit: true });
+    summary = await view.summaryFor(db, VIEWER, OWNER);
+    expect(summary.month.profit).toBe(110);
+    expect(summary.month.roi).toBe(24.4);
+  });
+
+  it('leaves out cancelled, returned and disputed rows', async () => {
+    const cancelled = await addBuy(OWNER, 'Never Charged', { qty: 5, cancel_kind: 'not_charged', cancelled_at: new Date() });
+    const bad = [
+      await addSaleFor(seed.sw, { workflow_status: 'CANCELLED' }),
+      await addSaleFor(seed.sw, { status: 'RETURNED' }),
+      await addSaleFor(seed.sw, { status: 'DISPUTED' }),
+    ];
+    const buys = await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' });
+    const sales = await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' });
+    expect(ids(buys)).not.toContain(cancelled.id);
+    for (const sale of bad) expect(ids(sales)).not.toContain(sale.id);
+    const summary = await view.summaryFor(db, VIEWER, OWNER);
+    expect(summary.month).toMatchObject({ buys: 5, sales: 1, profit: 110 });
+    expect(summary.week).toEqual({ units_bought: 5, units_sold: 1 });
+  });
+
+  it('delay hides fresh buys and their sales', async () => {
+    await setSettings(OWNER, { buy_delay_minutes: 60 });
+    const fresh = await addBuy(OWNER, 'Fresh Buy', { qty: 4, created: new Date(Date.now() - 30 * MINUTE) });
+    const freshSale = await addSaleFor(fresh, { qty: 1, price: 999 });
+    expect(ids(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' }))).not.toContain(fresh.id);
+    expect(ids(await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' }))).not.toContain(freshSale.id);
+    const summary = await view.summaryFor(db, VIEWER, OWNER);
+    expect(summary.month).toMatchObject({ buys: 5, sales: 1, profit: 110 });
+    expect(summary.week).toEqual({ units_bought: 5, units_sold: 1 });
+  });
+
+  it('shows a buy logged exactly at the delay cutoff', async () => {
+    await setSettings(OWNER, { buy_delay_minutes: 60 });
+    const now = new Date();
+    const edge = await addBuy(OWNER, 'Edge Buy', { created: new Date(now.getTime() - 60 * MINUTE) });
+    expect(ids(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys', now }))).toContain(edge.id);
+  });
+
+  it('pause shows only who they are', async () => {
+    await setSettings(OWNER, { paused: true });
+    const summary = await view.summaryFor(db, VIEWER, OWNER);
+    expect(summary).toMatchObject({ handle: 'maya', display_name: 'Maya Chen', paused: true });
+    expect(summary.shares).toEqual({ buys: false, sales: false, profit: false });
+    expect(summary.month).toEqual({ buys: null, sales: null, profit: null, roi: null });
+    expect(summary.week).toEqual({ units_bought: null, units_sold: null });
+    expect(summary.last_active_at).toBeNull();
+    expect(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' })).toEqual({ items: [], next_cursor: null });
+    expect(await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' })).toEqual({ items: [], next_cursor: null });
+  });
+
+  it('month profit matches Goals', async () => {
+    await addSaleFor(seed.sw, { qty: 2, price: 355.55, commission_fee: 31.17, sale_shipping: 12.4 });
+    await addSaleFor(seed.ps5, { qty: 1, price: 541.99 });
+    const { goalWindow, measure } = require('../services/goalProgress');
+    const { roundCents } = await import('../../shared/finance.mjs');
+    const { from, toExclusive } = goalWindow({ repeat: 'month' }, new Date().toISOString().slice(0, 10));
+    const goals = roundCents(Number(await measure(db, OWNER, { metric: 'netProfit' }, from, toExclusive)));
+    const summary = await view.summaryFor(db, VIEWER, OWNER);
+    expect(summary.month.profit).toBe(goals);
+    expect(summary.month.sales).toBe(4);
+  });
+
+  it("never shows another user's records", async () => {
+    await db.follow.create({ data: { follower_id: VIEWER, followee_id: STRANGER } });
+    const all = [
+      ...ids(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' })),
+      ...ids(await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' })),
+    ];
+    expect(all).not.toContain(seed.strangerBuy.id);
+    expect(all).not.toContain(seed.strangerSale.id);
+    expect(ids(await view.itemsFor(db, VIEWER, STRANGER, { type: 'buys' }))).toEqual([seed.strangerBuy.id]);
+  });
+
+  const walk = async (type) => {
+    const pages = [];
+    let cursor = null;
+    do {
+      const page = await view.itemsFor(db, VIEWER, OWNER, { type, cursor });
+      pages.push(page);
+      cursor = page.next_cursor;
+    } while (cursor && pages.length < 6);
+    return pages;
+  };
+  const newestFirst = (items, dateOf) => {
+    const key = (item) => `${dateOf(item)}|${item.id}`;
+    return [...items].sort((a, b) => (key(a) < key(b) ? 1 : -1)).map((item) => item.id);
+  };
+
+  it('pages buys by date then id without repeats when the break falls inside one day', async () => {
+    await db.inventory.deleteMany({ where: { user_id: OWNER } });
+    for (let i = 0; i < 40; i += 1) await addBuy(OWNER, `Day ${i}`, { date: noonDaysAgo(1 + i) });
+    for (let i = 0; i < 20; i += 1) await addBuy(OWNER, `Same day ${i}`, { date: noonDaysAgo(45) });
+    const pages = await walk('buys');
+    expect(pages.map((page) => page.items.length)).toEqual([50, 10]);
+    // The break splits the same-day group: 10 of its 20 on each page.
+    expect(pages[0].items.filter((item) => item.product_name.startsWith('Same day'))).toHaveLength(10);
+    const all = pages.flatMap((page) => page.items);
+    expect(new Set(all.map((item) => item.id)).size).toBe(60);
+    expect(all.map((item) => item.id)).toEqual(newestFirst(all, (item) => item.date));
+  });
+
+  it('pages sales across 100-row batches on one day, skipping cancelled ones, without repeats', async () => {
+    await db.inventory.deleteMany({ where: { user_id: OWNER } });
+    const buy = await addBuy(OWNER, 'Bulk item', { qty: 200 });
+    const sameDay = noonDaysAgo(3);
+    await db.sales.createMany({
+      data: Array.from({ length: 120 }, (_, i) => ({ inventory_id: buy.id, quantity: 1, unit_price: 70, sale_date: sameDay, status: i % 10 === 3 ? 'CANCELLED' : 'SOLD' })),
+    });
+    const cancelled = new Set((await db.sales.findMany({ where: { status: 'CANCELLED' }, select: { id: true } })).map((row) => row.id));
+    expect(cancelled.size).toBe(12);
+    const pages = await walk('sales');
+    expect(pages.map((page) => page.items.length)).toEqual([50, 50, 8]);
+    const all = pages.flatMap((page) => page.items);
+    expect(new Set(all.map((item) => item.id)).size).toBe(108);
+    expect(all.filter((item) => cancelled.has(item.id))).toEqual([]);
+    expect(all.map((item) => item.id)).toEqual(newestFirst(all, (item) => item.date));
+  });
+
+  it('lists only the last 60 days', async () => {
+    const old = await addBuy(OWNER, 'Too Old', { date: noonDaysAgo(61) });
+    const recent = await addBuy(OWNER, 'Recent Enough', { date: noonDaysAgo(59) });
+    const listed = ids(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' }));
+    expect(listed).not.toContain(old.id);
+    expect(listed).toContain(recent.id);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// /api/friends: your identity, lookup and follow
+// ---------------------------------------------------------------------------
+describe('friends routes: identity and follow', () => {
+  const NEWBIE = '00000000-0000-4000-8000-0000000000f4';
+  let HANDLE_MESSAGES;
+  let DEFAULT_SETTINGS;
+
+  beforeAll(() => {
+    ({ HANDLE_MESSAGES } = require('../services/friendsHandle'));
+    ({ DEFAULT_SETTINGS } = require('../services/friendsView'));
+  });
+
+  beforeEach(async () => {
+    await db.user.create({ data: { id: NEWBIE, username: 'newbie-private', email: 'newbie@example.invalid' } });
+  });
+
+  it('GET /me before setup', async () => {
+    const res = await request('GET', '/api/friends/me', undefined, NEWBIE);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ handle: null, display_name: null, settings: DEFAULT_SETTINGS, followers: [], removed: [], following_count: 0 });
+  });
+
+  it('PUT /me sets up a handle and name', async () => {
+    const res = await request('PUT', '/api/friends/me', { handle: '@Newbie', display_name: ' Sam Lee ' }, NEWBIE);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ handle: 'newbie', display_name: 'Sam Lee', settings: DEFAULT_SETTINGS });
+  });
+
+  it('PUT /me needs both the first time', async () => {
+    const res = await request('PUT', '/api/friends/me', { handle: 'newbie' }, NEWBIE);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Pick a username and a name first.' });
+  });
+
+  it('PUT /me refuses a taken handle', async () => {
+    const taken = await request('PUT', '/api/friends/me', { handle: 'MAYA', display_name: 'Sam' }, NEWBIE);
+    expect(taken.status).toBe(409);
+    expect(taken.body).toEqual({ error: 'That username is taken.' });
+    const bad = await request('PUT', '/api/friends/me', { handle: 'no spaces', display_name: 'Sam' }, NEWBIE);
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ error: HANDLE_MESSAGES.shape });
+  });
+
+  it('PUT /me refuses Profit without Sales', async () => {
+    const res = await request('PUT', '/api/friends/me', { default_sales: false, default_profit: true }, OWNER);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Profit can only be shared when Sales is.' });
+  });
+
+  it("PUT /me refuses a delay that isn't a choice", async () => {
+    expect((await request('PUT', '/api/friends/me', { buy_delay_minutes: 45 }, OWNER)).status).toBe(400);
+    const ok = await request('PUT', '/api/friends/me', { buy_delay_minutes: 360, paused: true }, OWNER);
+    expect(ok.status).toBe(200);
+    expect(ok.body.settings).toMatchObject({ buy_delay_minutes: 360, paused: true });
+  });
+
+  it('PUT /me refuses an empty or too-long name', async () => {
+    for (const name of ['   ', 'x'.repeat(41)]) {
+      const res = await request('PUT', '/api/friends/me', { display_name: name }, OWNER);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'Use a name of 1 to 40 characters.' });
+    }
+  });
+
+  it('PUT /me refuses fields it does not know', async () => {
+    expect((await request('PUT', '/api/friends/me', { email: 'x@example.invalid' }, OWNER)).status).toBe(400);
+  });
+
+  it('lookup is exact and ignores case', async () => {
+    const found = await request('GET', '/api/friends/lookup?handle=MAYA');
+    expect(found.status).toBe(200);
+    expect(found.body).toEqual({ handle: 'maya', display_name: 'Maya Chen', following: false });
+    const partial = await request('GET', '/api/friends/lookup?handle=may');
+    expect(partial.status).toBe(404);
+    expect(partial.body).toEqual({ error: 'No one has that username.' });
+  });
+
+  it('lookup of yourself', async () => {
+    const res = await request('GET', '/api/friends/lookup?handle=jordan');
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "That's you." });
+  });
+
+  it('lookup by someone the owner blocked is 404', async () => {
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
+    const res = await request('GET', '/api/friends/lookup?handle=maya');
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'No one has that username.' });
+  });
+
+  it('follow needs your own setup first', async () => {
+    const res = await request('POST', '/api/friends/follow', { handle: 'maya' }, NEWBIE);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Pick your username first.' });
+  });
+
+  it("follow uses the followee's defaults and is harmless twice", async () => {
+    await db.friendSettings.create({ data: { user_id: OWNER, default_buys: true, default_sales: false, default_profit: false } });
+    const first = await request('POST', '/api/friends/follow', { handle: '@Maya' });
+    expect(first.status).toBe(201);
+    expect(first.body).toEqual({ handle: 'maya', display_name: 'Maya Chen' });
+    const row = await db.follow.findUnique({ where: { follower_id_followee_id: { follower_id: VIEWER, followee_id: OWNER } } });
+    expect(row).toMatchObject({ share_buys: true, share_sales: false, share_profit: false });
+    const again = await request('POST', '/api/friends/follow', { handle: 'maya' });
+    expect(again.status).toBe(200);
+    expect(await db.follow.count({ where: { follower_id: VIEWER } })).toBe(1);
+    expect((await request('GET', '/api/friends/lookup?handle=maya')).body.following).toBe(true);
+  });
+
+  it('follow notifies unless new_follower is off', async () => {
+    await request('POST', '/api/friends/follow', { handle: 'maya' });
+    expect(sendToUser).toHaveBeenCalledTimes(1);
+    expect(sendToUser).toHaveBeenCalledWith(OWNER, { title: 'New follower', body: 'Jordan Reyes (@jordan) started following you', url: '/friends?sharing=1', tag: `follow-${VIEWER}` });
+
+    sendToUser.mockClear();
+    await db.notificationSettings.upsert({ where: { user_id: OWNER }, create: { user_id: OWNER, new_follower: false }, update: { new_follower: false } });
+    await request('DELETE', '/api/friends/follow/maya');
+    await request('POST', '/api/friends/follow', { handle: 'maya' });
+    expect(sendToUser).not.toHaveBeenCalled();
+  });
+
+  it('a push failure never fails the follow', async () => {
+    sendToUser.mockRejectedValueOnce(new Error('push down'));
+    expect((await request('POST', '/api/friends/follow', { handle: 'maya' })).status).toBe(201);
+  });
+
+  it('unfollow', async () => {
+    await request('POST', '/api/friends/follow', { handle: 'maya' });
+    const res = await request('DELETE', '/api/friends/follow/maya');
+    expect(res.status).toBe(204);
+    expect(await db.follow.count({ where: { follower_id: VIEWER } })).toBe(0);
+  });
+
+  it('signed out is 401', async () => {
+    expect((await request('GET', '/api/friends/me', undefined, null)).status).toBe(401);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// /api/friends: the list, person pages, follower controls and preview
+// ---------------------------------------------------------------------------
+describe('friends routes: pages and followers', () => {
+  let buy;
+  let sale;
+
+  beforeEach(async () => {
+    const shop = await db.platform.create({ data: { user_id: OWNER, name: 'Target', type: 'Vendor' } });
+    buy = await addBuy(OWNER, 'Lego Set', { qty: 2, cost: 80, vendor_id: shop.id });
+    sale = await addSaleFor(buy, { qty: 1, price: 120 });
+    const strangerBuy = await addBuy(STRANGER, 'Stranger Thing', { qty: 1, cost: 10 });
+    await addSaleFor(strangerBuy, { qty: 1, price: 30 });
+    await db.follow.create({ data: { follower_id: VIEWER, followee_id: OWNER, share_buys: true, share_sales: false, share_profit: false } });
+    await db.follow.create({ data: { follower_id: VIEWER, followee_id: STRANGER, share_buys: true, share_sales: true, share_profit: true } });
+  });
+
+  it('lists people you follow with locked numbers as null', async () => {
+    const res = await request('GET', '/api/friends');
+    expect(res.status).toBe(200);
+    expect(res.body.set_up).toBe(true);
+    expect(res.body.people.map((p) => p.handle)).toEqual(['dev', 'maya']);
+    const maya = res.body.people.find((p) => p.handle === 'maya');
+    expect(maya.month.sales).toBeNull();
+    expect(maya.month.profit).toBeNull();
+    expect(maya.month.buys).toBe(2);
+    expect(res.body.totals).toEqual({ following: 2, followers: 0, units_bought_week: 3, units_sold_week: 1, profit_month: 20, sharing_profit: 1 });
+  });
+
+  it('opens a person page', async () => {
+    await db.follow.update({ where: { follower_id_followee_id: { follower_id: VIEWER, followee_id: OWNER } }, data: { share_sales: true } });
+    const res = await request('GET', '/api/friends/people/maya?type=sales');
+    expect(res.status).toBe(200);
+    expect(res.body.person).toMatchObject({ handle: 'maya', display_name: 'Maya Chen' });
+    expect(res.body.items.map((i) => i.id)).toEqual([sale.id]);
+    expect(res.body.next_cursor).toBeNull();
+    const buys = await request('GET', '/api/friends/people/maya');
+    expect(buys.body.items.map((i) => i.id)).toEqual([buy.id]);
+  });
+
+  it("a person you don't follow is 404", async () => {
+    const res = await request('GET', '/api/friends/people/jordan', undefined, OWNER);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'No one has that username.' });
+    expect((await request('GET', '/api/friends/people/maya?type=nonsense')).status).toBe(400);
+  });
+
+  it('a renamed handle is 404, the new one works', async () => {
+    expect((await request('PUT', '/api/friends/me', { handle: 'mayaflips' }, OWNER)).status).toBe(200);
+    expect((await request('GET', '/api/friends/people/maya')).status).toBe(404);
+    expect((await request('GET', '/api/friends/people/mayaflips')).status).toBe(200);
+    const taken = await request('PUT', '/api/friends/me', { handle: 'maya' }, STRANGER);
+    expect(taken.status).toBe(200);
+    expect(taken.body.handle).toBe('maya');
+  });
+
+  it('changing what a follower sees', async () => {
+    const res = await request('PUT', `/api/friends/followers/${VIEWER}`, { buys: false, sales: true, profit: true }, OWNER);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ shares: { buys: false, sales: true, profit: true } });
+    expect((await request('GET', '/api/friends/people/maya')).body.person.shares.buys).toBe(false);
+    const bad = await request('PUT', `/api/friends/followers/${VIEWER}`, { buys: true, sales: false, profit: true }, OWNER);
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ error: 'Profit can only be shared when Sales is.' });
+    expect((await request('PUT', `/api/friends/followers/${STRANGER}`, { buys: true, sales: true, profit: false }, OWNER)).status).toBe(404);
+  });
+
+  it('remove blocks them, and your follow of them stays', async () => {
+    await db.follow.create({ data: { follower_id: OWNER, followee_id: VIEWER } });
+    expect((await request('POST', `/api/friends/followers/${VIEWER}/remove`, undefined, OWNER)).status).toBe(204);
+    expect(await db.follow.count({ where: { follower_id: VIEWER, followee_id: OWNER } })).toBe(0);
+    expect((await request('POST', '/api/friends/follow', { handle: 'maya' })).status).toBe(404);
+    expect((await request('GET', '/api/friends/people/maya')).status).toBe(404);
+    expect((await request('GET', '/api/friends/people/jordan', undefined, OWNER)).status).toBe(200);
+    const me = await request('GET', '/api/friends/me', undefined, OWNER);
+    expect(me.body.removed).toEqual([{ user_id: VIEWER, handle: 'jordan', display_name: 'Jordan Reyes' }]);
+    expect(me.body.followers).toEqual([]);
+    expect((await request('POST', `/api/friends/followers/${STRANGER}/remove`, undefined, OWNER)).status).toBe(404);
+  });
+
+  it('allow again removes the block without restoring the follow', async () => {
+    await request('POST', `/api/friends/followers/${VIEWER}/remove`, undefined, OWNER);
+    expect((await request('DELETE', `/api/friends/blocks/${VIEWER}`, undefined, OWNER)).status).toBe(204);
+    const me = await request('GET', '/api/friends/me', undefined, OWNER);
+    expect(me.body.removed).toEqual([]);
+    expect(me.body.followers).toEqual([]);
+    expect((await request('POST', '/api/friends/follow', { handle: 'maya' })).status).toBe(201);
+  });
+
+  it('preview equals what the follower gets', async () => {
+    const preview = await request('GET', `/api/friends/preview/${VIEWER}?type=buys`, undefined, OWNER);
+    const real = await request('GET', '/api/friends/people/maya?type=buys');
+    expect(preview.status).toBe(200);
+    expect(preview.body).toEqual(real.body);
+    expect((await request('GET', `/api/friends/preview/${STRANGER}`, undefined, OWNER)).status).toBe(404);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// /api/friends/invites: one-use links that make two people follow each other
+// ---------------------------------------------------------------------------
+describe('friend invites', () => {
+  const NEWBIE = '00000000-0000-4000-8000-0000000000f5';
+  const tokenOf = (res) => res.body.path.split('/').pop();
+  const makeLink = (as = OWNER) => request('POST', '/api/friends/invites', {}, as);
+  const accept = (token, as = VIEWER) => request('POST', '/api/friends/invites/accept', { token }, as);
+  const peek = (token, as = VIEWER) => request('POST', '/api/friends/invites/peek', { token }, as);
+
+  beforeEach(async () => {
+    await db.user.create({ data: { id: NEWBIE, username: 'newbie2-private', email: 'newbie2@example.invalid' } });
+  });
+
+  it('makes a one-use link and voids the previous one', async () => {
+    const first = await makeLink();
+    expect(first.status).toBe(201);
+    expect(first.body.path).toMatch(/^\/friends\/join\/[A-Za-z0-9_-]{32}$/);
+    expect(new Date(first.body.expires_at).getTime()).toBeGreaterThan(Date.now() + 6 * DAY);
+    const second = await makeLink();
+    expect(tokenOf(second)).not.toBe(tokenOf(first));
+    const res = await accept(tokenOf(first));
+    expect(res.status).toBe(410);
+    expect(res.body).toEqual({ error: 'This link has been used or has expired.' });
+    expect((await accept(tokenOf(second))).status).toBe(200);
+    expect(JSON.stringify(await db.friendInvite.findMany())).not.toContain(tokenOf(second));
+  });
+
+  it("accepting follows both ways with each side's defaults", async () => {
+    await db.friendSettings.create({ data: { user_id: OWNER, default_buys: true, default_sales: false, default_profit: false } });
+    await db.friendSettings.create({ data: { user_id: VIEWER, default_buys: false, default_sales: true, default_profit: true } });
+    const res = await accept(tokenOf(await makeLink()));
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ handle: 'maya', display_name: 'Maya Chen' });
+    const pair = (follower, followee) => db.follow.findUnique({ where: { follower_id_followee_id: { follower_id: follower, followee_id: followee } } });
+    expect(await pair(VIEWER, OWNER)).toMatchObject({ share_buys: true, share_sales: false, share_profit: false });
+    expect(await pair(OWNER, VIEWER)).toMatchObject({ share_buys: false, share_sales: true, share_profit: true });
+    expect(sendToUser).toHaveBeenCalledWith(OWNER, expect.objectContaining({ body: 'Jordan Reyes (@jordan) started following you' }));
+  });
+
+  it('a used link is 410', async () => {
+    const token = tokenOf(await makeLink());
+    expect((await accept(token)).status).toBe(200);
+    expect((await accept(token, STRANGER)).status).toBe(410);
+  });
+
+  it('an expired link is 410', async () => {
+    const token = tokenOf(await makeLink());
+    await db.friendInvite.updateMany({ data: { expires_at: new Date(Date.now() - MINUTE) } });
+    expect((await accept(token)).status).toBe(410);
+    expect(await db.follow.count()).toBe(0);
+  });
+
+  it('an unknown link is 410', async () => {
+    expect((await accept('x'.repeat(32))).status).toBe(410);
+  });
+
+  it('your own link is 400', async () => {
+    const token = tokenOf(await makeLink());
+    const res = await accept(token, OWNER);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "That's your own link." });
+    expect((await accept(token)).status).toBe(200);
+  });
+
+  it('accept needs your setup first', async () => {
+    const token = tokenOf(await makeLink());
+    const res = await accept(token, NEWBIE);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Pick your username first.' });
+    expect((await makeLink(NEWBIE)).status).toBe(400);
+  });
+
+  it('a link from someone who blocked you is 410', async () => {
+    const token = tokenOf(await makeLink());
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
+    expect((await accept(token)).status).toBe(410);
+    expect(await db.follow.count()).toBe(0);
+  });
+
+  it('peek names who sent the link and uses up nothing', async () => {
+    const token = tokenOf(await makeLink());
+    const res = await peek(token);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ handle: 'maya', display_name: 'Maya Chen', removed_by_you: false });
+    expect(await db.friendInvite.findFirst()).toMatchObject({ consumed_at: null, consumed_by_id: null });
+    expect(await db.follow.count()).toBe(0);
+    expect((await accept(token)).status).toBe(200);
+  });
+
+  it('peek works before your setup, so the setup screen can name the sender', async () => {
+    const res = await peek(tokenOf(await makeLink()), NEWBIE);
+    expect(res.status).toBe(200);
+    expect(res.body.display_name).toBe('Maya Chen');
+  });
+
+  it('peek of a used, expired, unknown or blocked link is 410, and your own is 400', async () => {
+    const used = tokenOf(await makeLink());
+    expect((await accept(used)).status).toBe(200);
+    expect((await peek(used, STRANGER)).status).toBe(410);
+    expect((await peek('x'.repeat(32))).status).toBe(410);
+    const expired = tokenOf(await makeLink());
+    await db.friendInvite.updateMany({ where: { consumed_at: null }, data: { expires_at: new Date(Date.now() - MINUTE) } });
+    expect((await peek(expired, STRANGER)).status).toBe(410);
+    const blocked = tokenOf(await makeLink());
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: STRANGER } });
+    const res = await peek(blocked, STRANGER);
+    expect(res.status).toBe(410);
+    expect(res.body).toEqual({ error: 'This link has been used or has expired.' });
+    const own = await peek(blocked, OWNER);
+    expect(own.status).toBe(400);
+    expect(own.body).toEqual({ error: "That's your own link." });
+  });
+
+  it('a link from someone you removed is refused, keeps your block and stays unused', async () => {
+    await db.followBlock.create({ data: { blocker_id: VIEWER, blocked_id: OWNER } });
+    const token = tokenOf(await makeLink());
+    expect((await peek(token)).body).toMatchObject({ display_name: 'Maya Chen', removed_by_you: true });
+    const res = await accept(token);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: 'You removed Maya Chen. Allow them again under Sharing first.' });
+    expect(await db.followBlock.count()).toBe(1);
+    expect(await db.follow.count()).toBe(0);
+    expect(await db.friendInvite.findFirst()).toMatchObject({ consumed_at: null });
+    await db.followBlock.deleteMany();
+    expect((await accept(token)).status).toBe(200);
+    expect(await db.follow.count()).toBe(2);
+  });
+});

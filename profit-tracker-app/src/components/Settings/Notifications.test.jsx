@@ -41,7 +41,7 @@ function removePush() {
 
 beforeEach(() => {
   config = { enabled: true, public_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U' };
-  settings = { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, digest_enabled: true, digest_time: '08:00', reminder_alerts: true, urgent_alerts: true, saved: false, devices: [] };
+  settings = { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, digest_enabled: true, digest_time: '08:00', reminder_alerts: true, urgent_alerts: true, new_follower: true, saved: false, devices: [] };
   existingSub = null;
   Object.values(calls).forEach((fn) => fn.mockReset());
   pushManager.subscribe.mockClear();
@@ -121,6 +121,14 @@ describe('Notifications settings', () => {
     fireEvent.change(time, { target: { value: '07:15' } });
     fireEvent.blur(time);
     expect(calls.save).toHaveBeenLastCalledWith({ digest_time: '07:15' }, expect.any(Object));
+  });
+
+  it('shows the New followers switch and saves it', () => {
+    render(<Notifications />);
+    const toggle = screen.getByLabelText(/New followers/);
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(calls.save).toHaveBeenLastCalledWith({ new_follower: false }, expect.any(Object));
   });
 
   it('offers this device\'s time zone when the saved one differs', () => {

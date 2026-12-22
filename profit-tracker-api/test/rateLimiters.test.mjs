@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import express from 'express';
 
 const require = createRequire(import.meta.url);
-const { makeLimiter, userKey, apiKeyKey, positiveInt } = require('../middleware/rateLimiters');
+const { makeLimiter, userKey, apiKeyKey, positiveInt, friendsLimiter } = require('../middleware/rateLimiters');
 
 async function serve(limiter, identify) {
   const app = express();
@@ -61,6 +61,16 @@ describe('request limits', () => {
       expect((await hit()).status).toBe(429);
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect((await hit()).status).toBe(200);
+    } finally { await close(); }
+  });
+
+  it('friendsLimiter allows 30 per user then 429', async () => {
+    const { hit, close } = await serve(friendsLimiter, (req) => { req.user = { id: 'friend-tester' }; });
+    try {
+      for (let i = 0; i < 30; i += 1) expect((await hit()).status).toBe(200);
+      const blocked = await hit();
+      expect(blocked.status).toBe(429);
+      expect(blocked.body).toEqual({ error: 'Too many tries. Please wait a few minutes and try again.' });
     } finally { await close(); }
   });
 

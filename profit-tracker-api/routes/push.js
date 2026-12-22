@@ -39,6 +39,7 @@ const settingsBody = z.object({
   digest_time: z.string().regex(TIME_RE, 'Time must be HH:MM.').optional(),
   reminder_alerts: z.boolean().optional(),
   urgent_alerts: z.boolean().optional(),
+  new_follower: z.boolean().optional(),
   deal_alerts: z.boolean().optional(),
   deal_min_profit: z.number().finite().min(-100000).max(100000).optional(),
   deal_min_roi: z.number().finite().min(-100).max(1000).nullable().optional(),
@@ -49,12 +50,14 @@ const settingsBody = z.object({
 }).strict().refine((body) => Object.keys(body).length > 0, 'Nothing to change.')
   .refine((body) => (body.deal_quiet_from === undefined) === (body.deal_quiet_to === undefined), 'Send both quiet-hour times, or neither.');
 
-const SETTINGS_FIELDS = ['timezone', 'digest_enabled', 'digest_time', 'reminder_alerts', 'urgent_alerts'];
+const SETTINGS_FIELDS = ['timezone', 'digest_enabled', 'digest_time', 'reminder_alerts', 'urgent_alerts', 'new_follower'];
+// Friends: a push when someone starts following you (routes/friends.js).
+const FIELD_DEFAULTS = { ...DEFAULTS, new_follower: true };
 const DEAL_FIELDS = ['deal_alerts', 'deal_min_profit', 'deal_min_roi', 'deal_providers', 'deal_stores', 'deal_quiet_from', 'deal_quiet_to'];
 const pick = (row) => {
   const deal = dealSettings(row);
   return {
-    ...Object.fromEntries(SETTINGS_FIELDS.map((field) => [field, row?.[field] ?? DEFAULTS[field]])),
+    ...Object.fromEntries(SETTINGS_FIELDS.map((field) => [field, row?.[field] ?? FIELD_DEFAULTS[field]])),
     ...Object.fromEntries(DEAL_FIELDS.map((field) => [field, deal[field]])),
   };
 };

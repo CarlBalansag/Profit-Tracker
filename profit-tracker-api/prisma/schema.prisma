@@ -19,6 +19,10 @@ model User {
   auth_provider          String?
   accounting_preferences String?
   tutorial_seen          Boolean               @default(false)
+  // Friends: the public username (lowercase, unique) and the name followers
+  // see. Both stay null until the person sets them up on the Friends page.
+  handle                 String?               @unique
+  display_name           String?
   inventories            Inventory[]
   payment_methods        PaymentMethod[]
   expenses               Expense[]
@@ -74,6 +78,13 @@ model User {
   email_rules            EmailMerchantRule[]
   email_store_candidates EmailStoreCandidate[]
   dashboard_note         DashboardNote?
+  friend_settings        FriendSettings?
+  following              Follow[]              @relation("FollowFollower")
+  followers              Follow[]              @relation("FollowFollowee")
+  blocks_made            FollowBlock[]         @relation("BlockBlocker")
+  blocked_by             FollowBlock[]         @relation("BlockBlocked")
+  friend_invites         FriendInvite[]        @relation("FriendInviteOwner")
+  friend_invites_used    FriendInvite[]        @relation("FriendInviteUsedBy")
 }
 
 // A per-user bearer token for the MCP server (AI assistant access), separate
@@ -1083,6 +1094,8 @@ model NotificationSettings {
   digest_time     String   @default("08:00")
   reminder_alerts Boolean  @default(true)
   urgent_alerts   Boolean  @default(true)
+  // Friends: a push when someone starts following you.
+  new_follower    Boolean  @default(true)
   // Cashout deal alerts (services/cashouts/dealAlerts.js): off until the user
   // turns them on. A deal is pushed when its profit with the user's best card
   // is at least deal_min_profit. deal_providers / deal_stores are JSON arrays
@@ -1665,4 +1678,67 @@ model DashboardNote {
   user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
   body       String
   updated_at DateTime
+}
+
+// Friends (docs/superpowers/specs/2026-12-21-friends-design.md). Following is
+// one-way: a Follow row lets follower see what followee shares with them.
+// Only services/friendsView.js reads another user's records, field by field.
+model FriendSettings {
+  user_id           String   @id
+  user              User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  // What a new follower gets; each follower can then be changed on its own.
+  default_buys      Boolean  @default(true)
+  default_sales     Boolean  @default(true)
+  default_profit    Boolean  @default(false)
+  // Buys show to followers only this many minutes after they were logged:
+  // 0, 60, 360 or 1440. A sale stays hidden while its buy is hidden.
+  buy_delay_minutes Int      @default(0)
+  // Paused: followers see only the name and username.
+  paused            Boolean  @default(false)
+  updated_at        DateTime @updatedAt
+}
+
+model Follow {
+  id           String   @id @default(uuid())
+  follower_id  String
+  follower     User     @relation("FollowFollower", fields: [follower_id], references: [id], onDelete: Cascade)
+  followee_id  String
+  followee     User     @relation("FollowFollowee", fields: [followee_id], references: [id], onDelete: Cascade)
+  // What the followee shares with this follower. Profit counts only with Sales.
+  share_buys   Boolean  @default(true)
+  share_sales  Boolean  @default(true)
+  share_profit Boolean  @default(false)
+  created_at   DateTime @default(now())
+
+  @@unique([follower_id, followee_id])
+  @@index([followee_id])
+}
+
+// One-way: blocker removed blocked as a follower. blocked can't follow blocker
+// or see anything of theirs until blocker allows them again.
+model FollowBlock {
+  blocker_id String
+  blocker    User     @relation("BlockBlocker", fields: [blocker_id], references: [id], onDelete: Cascade)
+  blocked_id String
+  blocked    User     @relation("BlockBlocked", fields: [blocked_id], references: [id], onDelete: Cascade)
+  created_at DateTime @default(now())
+
+  @@id([blocker_id, blocked_id])
+  @@index([blocked_id])
+}
+
+// One-use invite link: accepting it makes both people follow each other.
+// Only the sha256 of the token is stored. It never creates an account.
+model FriendInvite {
+  id             String    @id @default(uuid())
+  user_id        String
+  user           User      @relation("FriendInviteOwner", fields: [user_id], references: [id], onDelete: Cascade)
+  token_hash     String    @unique
+  expires_at     DateTime
+  consumed_at    DateTime?
+  consumed_by_id String?
+  consumed_by    User?     @relation("FriendInviteUsedBy", fields: [consumed_by_id], references: [id], onDelete: SetNull)
+  created_at     DateTime  @default(now())
+
+  @@index([user_id])
 }

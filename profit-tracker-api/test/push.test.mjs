@@ -151,6 +151,14 @@ describe('settings', () => {
     expect(saved.body).toMatchObject({ digest_enabled: false, digest_time: '06:45', urgent_alerts: true, saved: true });
   });
 
+  it('saves the new-follower switch, on by default', async () => {
+    expect((await request('GET', '/api/push/settings')).body.new_follower).toBe(true);
+    const saved = await request('PUT', '/api/push/settings', { new_follower: false });
+    expect(saved.status).toBe(200);
+    expect(saved.body.new_follower).toBe(false);
+    expect((await request('GET', '/api/push/settings')).body.new_follower).toBe(false);
+  });
+
   it('rejects bad values', async () => {
     const bad = await Promise.all([
       request('PUT', '/api/push/settings', {}),
