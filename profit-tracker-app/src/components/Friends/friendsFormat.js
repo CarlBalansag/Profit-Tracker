@@ -41,5 +41,14 @@ export function activeLabel(iso, now = new Date()) {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+// A Feed day heading: "Today", "Yesterday", then "Sun, Dec 20". Days are UTC,
+// like every date Friends shows.
+const utcKey = (date) => date.toISOString().slice(0, 10);
+export function feedDayLabel(key, now = new Date()) {
+  if (key === utcKey(now)) return 'Today';
+  if (key === utcKey(new Date(now.getTime() - 86_400_000))) return 'Yesterday';
+  return new Date(`${key}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
 // A YYYY-MM-DD day from the API, shown as "Dec 18".
 export const dayLabel = (key) => new Date(`${key}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
