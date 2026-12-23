@@ -23,6 +23,8 @@ const BUY = { id: 'b1', kind: 'buy', product_name: 'PS5 Pro', quantity: 2, unit_
 const BUY2 = { ...BUY, id: 'b2', product_name: 'Switch OLED' };
 const ME = { handle: 'carl', display_name: 'Carl B', settings: {}, followers: [{ user_id: 'u-jordan', handle: 'jordanr', display_name: 'Jordan Reyes', shares: { buys: true, sales: true, profit: false }, followed_at: '2026-12-01T00:00:00.000Z' }], removed: [], following_count: 1 };
 
+// Every Friends read sends the viewer's day (?today=); the replies here don't depend on it.
+const bare = (path) => path.replace(/([?&])today=\d{4}-\d{2}-\d{2}(&|$)/, (m, pre, post) => (post ? pre : ''));
 let routes;
 const reply = (body, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body });
 beforeEach(() => {
@@ -32,7 +34,7 @@ beforeEach(() => {
     '/api/friends/me': ME,
   };
   apiFetch.mockReset();
-  apiFetch.mockImplementation((path) => (path in routes ? reply(routes[path]) : reply({ error: 'No one has that username.' }, 404)));
+  apiFetch.mockImplementation((path) => (bare(path) in routes ? reply(routes[bare(path)]) : reply({ error: 'No one has that username.' }, 404)));
 });
 afterEach(cleanup);
 
@@ -98,7 +100,7 @@ describe('FriendPerson', () => {
     mount('/friends/mayaflips');
     fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
     expect(await screen.findByText('Switch OLED')).toBeInTheDocument();
-    expect(apiFetch).toHaveBeenCalledWith('/api/friends/people/mayaflips?type=buys&cursor=c2', expect.anything());
+    expect(apiFetch.mock.calls.map(([path]) => bare(path))).toContain('/api/friends/people/mayaflips?type=buys&cursor=c2');
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
   });
 

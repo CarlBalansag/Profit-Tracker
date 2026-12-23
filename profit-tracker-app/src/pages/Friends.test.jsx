@@ -29,6 +29,8 @@ const JORDAN = {
 };
 const LIST = { set_up: true, people: [JORDAN, MAYA], totals: { following: 2, followers: 1, units_bought_week: 16, units_sold_week: 9, profit_month: 3412, sharing_profit: 1 } };
 
+// Every Friends read sends the viewer's day (?today=); the replies here don't depend on it.
+const bare = (path) => path.replace(/([?&])today=\d{4}-\d{2}-\d{2}(&|$)/, (m, pre, post) => (post ? pre : ''));
 let routes;
 const reply = (body, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body });
 
@@ -37,7 +39,7 @@ beforeEach(() => {
   routes = { 'GET /api/friends/me': ME_DONE, 'GET /api/friends': LIST };
   apiFetch.mockReset();
   apiFetch.mockImplementation((path, options = {}) => {
-    const key = `${options.method || 'GET'} ${path}`;
+    const key = `${options.method || 'GET'} ${bare(path)}`;
     return key in routes ? reply(routes[key]) : reply({ error: 'not mocked' }, 404);
   });
 });

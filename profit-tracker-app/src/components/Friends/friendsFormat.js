@@ -55,3 +55,44 @@ export function feedDayLabel(key, now = new Date()) {
 
 // A YYYY-MM-DD day from the API, shown as "Dec 18".
 export const dayLabel = (key) => new Date(`${key}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+// --- The last 30 days ---------------------------------------------------------
+
+// The viewer's own calendar day, sent to the API as `today`.
+export const todayKey = (now = new Date()) => localKey(now);
+
+const monthName = (key) => new Date(`${key}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
+const dayNumber = (key) => Number(key.slice(8, 10));
+const monthNumber = (key) => Number(key.slice(5, 7));
+
+// "Nov 23–29", or "Nov 30–Dec 6" across a month.
+function rangeLabel(from, to) {
+  if (from === to) return dayLabel(from);
+  return monthName(from) === monthName(to)
+    ? `${monthName(from)} ${dayNumber(from)}–${dayNumber(to)}`
+    : `${monthName(from)} ${dayNumber(from)}–${monthName(to)} ${dayNumber(to)}`;
+}
+
+// The 30 days in weeks from the oldest day: 7, 7, 7, 7 and the last 2. Each
+// has a long label, a short one ("Nov 23") and a tiny one ("11/23").
+export function weeksOf(days) {
+  const weeks = [];
+  for (let i = 0; i < days.length; i += 7) {
+    const chunk = days.slice(i, i + 7);
+    const from = chunk[0];
+    const to = chunk[chunk.length - 1];
+    weeks.push({ from, to, days: chunk, label: rangeLabel(from, to), short: dayLabel(from), tiny: `${monthNumber(from)}/${dayNumber(from)}` });
+  }
+  return weeks;
+}
+
+// A friend's line colour (1–8, from the server), as a theme token.
+export const friendColor = (index) => `var(--dp-friend-${((Math.max(1, Number(index) || 1) - 1) % 8) + 1})`;
+
+export const runningTotals = (values) => {
+  let total = 0;
+  return values.map((v) => {
+    total = Math.round((total + (Number(v) || 0)) * 100) / 100;
+    return total;
+  });
+};

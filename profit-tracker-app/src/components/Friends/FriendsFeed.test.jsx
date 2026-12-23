@@ -28,14 +28,16 @@ const PEOPLE = [
 ];
 const EMPTY = { items: [], next_cursor: null };
 
+// Every Friends read sends the viewer's day (?today=); the replies here don't depend on it.
+const bare = (path) => path.replace(/([?&])today=\d{4}-\d{2}-\d{2}(&|$)/, (m, pre, post) => (post ? pre : ''));
 let pages;
 const reply = (body, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body });
-const feedCalls = () => apiFetch.mock.calls.map(([path]) => path).filter((path) => path.startsWith('/api/friends/feed'));
+const feedCalls = () => apiFetch.mock.calls.map(([path]) => bare(path)).filter((path) => path.startsWith('/api/friends/feed'));
 
 beforeEach(() => {
   pages = {};
   apiFetch.mockReset();
-  apiFetch.mockImplementation((path) => reply(pages[path] || EMPTY));
+  apiFetch.mockImplementation((path) => reply(pages[bare(path)] || EMPTY));
 });
 afterEach(cleanup);
 
