@@ -36,6 +36,17 @@
     /* Accent used as text. Same as --dp-accent in light mode; the dark theme
        lightens it so small accent text clears 4.5:1 on dark surfaces. */
     --dp-accent-text: var(--dp-accent);
+    /* Friends: one colour per person on the charts, in People-list order.
+       Checked for colour-blind separation on the light and dark surfaces. */
+    --dp-friend-1: #257de0;
+    --dp-friend-2: #f47230;
+    --dp-friend-3: #00b894;
+    --dp-friend-4: #f2a600;
+    --dp-friend-5: #ee7fac;
+    --dp-friend-6: #008a17;
+    --dp-friend-7: #6a4ce2;
+    --dp-friend-8: #ec4647;
+    --dp-friend-neutral: #a7acb5;
     --dp-green-bg: var(--color-success-bg);
     --dp-green-text: var(--color-success-text);
     --dp-red-bg: var(--color-danger-bg);
@@ -1372,6 +1383,18 @@ body,
  * styles/colorPalette.css, so changing the preset recolors everything here.
  * Unlayered on purpose so it wins over the Tailwind utility layer.
  * ------------------------------------------------------------------------- */
+:root[data-theme="dark"] {
+  --dp-friend-1: #338ced;
+  --dp-friend-2: #e76624;
+  --dp-friend-3: #00a888;
+  --dp-friend-4: #d28e05;
+  --dp-friend-5: #e24d8b;
+  --dp-friend-6: #0aac23;
+  --dp-friend-7: #9887ef;
+  --dp-friend-8: #eb6263;
+  --dp-friend-neutral: #7d8088;
+}
+
 :root[data-theme="dark"]:not([data-ui-style="glassmorphism-brown"]) {
   /* Charcoal scale modelled on the Ignara demo, one step darker. */
   --dp-bg: #1d1f22;
@@ -1939,6 +1962,13 @@ nav[aria-label="Main"] :is(a, button):focus-visible {
   transition: transform 360ms var(--pt-ease-out);
 }
 @media (pointer: coarse) { .pt-form .pt-tabs > button[role="tab"], .inventory-tabs .pt-tabs > button[role="tab"], .friends-tabs .pt-tabs > button[role="tab"] { min-height: 44px; } }
+/* Friends: the trend's line chips, its See the numbers toggle and the friend
+   links in a product's drill-down are 44px tall on touch screens (px, not
+   rem: rem is smaller than 16px on phones). */
+@media (pointer: coarse) {
+  button.friends-tap, a.friends-tap { display: inline-flex; align-items: center; min-height: 44px; }
+  summary.friends-tap { line-height: 16px; padding-block: 14px; }
+}
 
 /* "Has this item been sold?" switch row. */
 .pt-switch-row {

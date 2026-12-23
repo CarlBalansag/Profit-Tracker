@@ -2,11 +2,11 @@ import { Lock } from 'lucide-react';
 
 // Small pieces shared by the Friends screens.
 
-export function NotShared({ className = '' }) {
+export function NotShared({ className = '', label = 'Not shared' }) {
   return (
     <span className={`inline-flex items-center gap-1 whitespace-nowrap text-xs font-normal text-[var(--dp-text-label)] ${className}`}>
       <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-      Not shared
+      {label}
     </span>
   );
 }

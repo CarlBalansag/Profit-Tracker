@@ -15,20 +15,27 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const { default: Friends } = await import('./Friends');
 
 const ME_DONE = { handle: 'carl', display_name: 'Carl', settings: { default_buys: true, default_sales: true, default_profit: false, buy_delay_minutes: 0, paused: false }, followers: [], removed: [], following_count: 2 };
+const today = new Date();
+const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 const MAYA = {
   user_id: 'u-maya', handle: 'mayaflips', display_name: 'Maya Chen', follows_you: true, paused: false,
-  shares: { buys: true, sales: true, profit: true },
-  month: { buys: 38, sales: 44, profit: 3412, roi: 21 }, week: { units_bought: 11, units_sold: 9 },
-  last_active_at: new Date().toISOString(),
+  shares: { buys: true, sales: true, profit: true }, since: '2026-11-01T00:00:00.000Z', color: 2,
+  stats: { units_bought: 38, spent: 1200, units_sold: 44, sales: 5100, profit: 3412, roi: 21 },
+  latest: { kind: 'sale', product_name: 'PS5 Pro', date: todayKey },
+  most_bought: { product_name: 'PS5 Pro', units: 4, store: 'Walmart' },
+  last_active_at: today.toISOString(),
 };
 const JORDAN = {
   user_id: 'u-jordan', handle: 'jordanr', display_name: 'Jordan Reyes', follows_you: false, paused: false,
-  shares: { buys: true, sales: false, profit: false },
-  month: { buys: 22, sales: null, profit: null, roi: null }, week: { units_bought: 5, units_sold: null },
+  shares: { buys: true, sales: false, profit: false }, since: '2026-12-01T00:00:00.000Z', color: 1,
+  stats: { units_bought: 22, spent: 640.5, units_sold: null, sales: null, profit: null, roi: null },
+  latest: null, most_bought: null,
   last_active_at: null,
 };
-const LIST = { set_up: true, people: [JORDAN, MAYA], totals: { following: 2, followers: 1, units_bought_week: 16, units_sold_week: 9, profit_month: 3412, sharing_profit: 1 } };
+const LIST = { set_up: true, window: { from: '2026-11-23', to: todayKey }, people: [JORDAN, MAYA], totals: { following: 2, followers: 1, units_bought: 60, units_sold: 44, profit: 3412, sharing_profit: 1 } };
 
+// Every Friends read sends the viewer's day (?today=); the replies here don't depend on it.
+const bare = (path) => path.replace(/([?&])today=\d{4}-\d{2}-\d{2}(&|$)/, (m, pre, post) => (post ? pre : ''));
 let routes;
 const reply = (body, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body });
 
@@ -37,7 +44,7 @@ beforeEach(() => {
   routes = { 'GET /api/friends/me': ME_DONE, 'GET /api/friends': LIST };
   apiFetch.mockReset();
   apiFetch.mockImplementation((path, options = {}) => {
-    const key = `${options.method || 'GET'} ${path}`;
+    const key = `${options.method || 'GET'} ${bare(path)}`;
     return key in routes ? reply(routes[key]) : reply({ error: 'not mocked' }, 404);
   });
 });
@@ -90,25 +97,62 @@ describe('Friends page', () => {
     expect(profit).not.toBeChecked();
   });
 
-  it('lists people with locked cells', async () => {
+  it('tiles show 30-day totals', async () => {
     mount();
-    expect(await screen.findByText('Maya Chen')).toBeInTheDocument();
-    expect(screen.getByText('@mayaflips')).toBeInTheDocument();
-    expect(screen.getAllByText('+$3,412').length).toBeGreaterThan(0);
-    const row = screen.getByRole('row', { name: /Jordan Reyes/ });
-    const cells = within(row).getAllByRole('cell');
-    expect(cells[4]).toHaveTextContent('Not shared');
-    expect(cells[3]).toHaveTextContent('Not shared');
-    expect(cells[2]).toHaveTextContent('22');
-    expect(screen.getByRole('link', { name: 'Maya Chen' })).toHaveAttribute('href', '/friends/mayaflips');
+    const tiles = await screen.findByRole('region', { name: 'Last 30 days' });
+    expect(within(tiles).getByText('Bought · 30 days')).toBeInTheDocument();
+    expect(within(tiles).getByText('Sold · 30 days')).toBeInTheDocument();
+    expect(within(tiles).getByText('Their profit · 30 days')).toBeInTheDocument();
+    expect(within(tiles).getByText('1 of 2 share profit')).toBeInTheDocument();
+    expect(within(tiles).getByText('1 follow you')).toBeInTheDocument();
   });
 
-  it('shows one card per person on a phone', async () => {
+  it('wide: People table with money, latest and most bought', async () => {
+    mount();
+    const row = await screen.findByRole('row', { name: /Maya Chen/ });
+    expect(row).toHaveTextContent('@mayaflips · shares buys, sales, profit');
+    expect(row).toHaveTextContent('38 units');
+    expect(row).toHaveTextContent('$1,200 spent');
+    expect(row).toHaveTextContent('44 units');
+    expect(row).toHaveTextContent('$5,100 in sales');
+    expect(row).toHaveTextContent('+$3,412');
+    expect(row).toHaveTextContent('21% ROI');
+    expect(row).toHaveTextContent('SALE');
+    expect(row).toHaveTextContent('Today');
+    expect(row).toHaveTextContent('Most bought: PS5 Pro ×4 · mostly at Walmart');
+    expect(screen.getByRole('link', { name: 'Maya Chen' })).toHaveAttribute('href', '/friends/mayaflips');
+    const headers = screen.getAllByRole('columnheader').map((th) => th.textContent);
+    expect(headers.slice(0, 5)).toEqual(['Friend', 'Bought · 30 days', 'Sold · 30 days', 'Profit · 30 days', 'Latest']);
+  });
+
+  it('hidden numbers say Not shared', async () => {
+    mount();
+    const row = await screen.findByRole('row', { name: /Jordan Reyes/ });
+    const cells = within(row).getAllByRole('cell');
+    expect(cells[1]).toHaveTextContent('22 units');
+    expect(cells[1]).toHaveTextContent('$641 spent');
+    expect(cells[2]).toHaveTextContent('Not shared');
+    expect(cells[3]).toHaveTextContent('Not shared');
+    expect(cells[4]).toHaveTextContent('Nothing shared in the last 30 days');
+  });
+
+  it('phone: one card per person', async () => {
     wide = false;
     mount();
     await screen.findByText('Maya Chen');
     expect(screen.queryByRole('table')).toBeNull();
-    expect(screen.getAllByRole('article')).toHaveLength(2);
+    const cards = screen.getAllByRole('article');
+    expect(cards).toHaveLength(2);
+    const maya = cards.find((card) => card.textContent.includes('Maya Chen'));
+    expect(maya).toHaveTextContent('@mayaflips · active today · shares buys, sales, profit');
+    expect(maya).toHaveTextContent('38');
+    expect(maya).toHaveTextContent('$1,200');
+    expect(maya).toHaveTextContent('+$3,412');
+    expect(maya).toHaveTextContent('21% ROI');
+    expect(maya).toHaveTextContent('Most bought: PS5 Pro ×4 · mostly at Walmart');
+    const jordan = cards.find((card) => card.textContent.includes('Jordan Reyes'));
+    expect(jordan).toHaveTextContent('not active in the last 30 days');
+    expect(within(jordan).getAllByText('Not shared')).toHaveLength(2);
   });
 
   it('says when you follow nobody', async () => {
@@ -138,7 +182,6 @@ describe('Friends page', () => {
 
   it('opens on People, and Feed and Board keep ?tab in the address', async () => {
     routes['GET /api/friends/feed?type=all'] = { items: [], next_cursor: null };
-    routes['GET /api/friends/board?period=month'] = { period: 'month', rows: [], not_ranked: [] };
     mount();
     await screen.findByText('Maya Chen');
     const tabs = within(screen.getByRole('tablist', { name: 'Friends views' })).getAllByRole('tab');
@@ -157,8 +200,8 @@ describe('Friends page', () => {
     cleanup();
 
     mount('/friends?tab=board');
-    expect(await screen.findByText('Nobody you follow shares profit with you yet.')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('link', { name: 'Maya Chen' })).toBeNull();
     cleanup();
 
     mount('/friends?tab=nonsense');
