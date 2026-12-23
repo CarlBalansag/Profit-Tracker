@@ -132,7 +132,7 @@ function Feed({ people, wide }) {
   const feed = useFriendsFeed({ type, handle, q });
   const items = useMemo(() => feed.data?.pages.flatMap((page) => page.items) ?? [], [feed.data]);
   const days = useMemo(() => byDay(items), [items]);
-  const choices = useMemo(() => people.filter(sharesSomething).sort((a, b) => a.display_name.localeCompare(b.display_name)), [people]);
+  const choices = useMemo(() => [...people].sort((a, b) => String(a.display_name).localeCompare(String(b.display_name))), [people]);
   const filtered = type !== 'all' || Boolean(handle) || Boolean(q);
   const clear = () => { setType('all'); setHandle(''); setText(''); setQ(''); };
 
@@ -194,7 +194,8 @@ function Feed({ people, wide }) {
               </button>
             ))}
           </div>
-          <label className="min-w-0 flex-1 sm:flex-none">
+          {/* At least 9rem, so on the smallest phones it wraps to its own row instead of cutting off names. */}
+          <label className="min-w-[9rem] flex-1 sm:flex-none">
             <span className="sr-only">Friend</span>
             <select
               value={handle}

@@ -41,12 +41,15 @@ export function activeLabel(iso, now = new Date()) {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
-// A Feed day heading: "Today", "Yesterday", then "Sun, Dec 20". Days are UTC,
-// like every date Friends shows.
-const utcKey = (date) => date.toISOString().slice(0, 10);
+// A Feed day heading: "Today", "Yesterday", then "Sun, Dec 20". A buy or
+// sale date is the calendar day the person typed, so Today is the viewer's
+// own day (an evening in the US is already tomorrow in UTC).
+const localKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 export function feedDayLabel(key, now = new Date()) {
-  if (key === utcKey(now)) return 'Today';
-  if (key === utcKey(new Date(now.getTime() - 86_400_000))) return 'Yesterday';
+  if (key === localKey(now)) return 'Today';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (key === localKey(yesterday)) return 'Yesterday';
   return new Date(`${key}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 

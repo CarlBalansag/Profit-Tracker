@@ -35,6 +35,8 @@ const PAGES = [
   ['/goals', 'Goals'],
   ['/calendar', 'Calendar'],
   ['/friends', 'Friends'],
+  ['/friends?tab=feed', 'Friends'],
+  ['/friends?tab=board', 'Friends'],
   ['/friends/maya', 'Maya Chen'],
   ['/cashout', 'Cashout'],
 ]

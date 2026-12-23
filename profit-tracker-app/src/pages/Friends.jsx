@@ -4,6 +4,9 @@ import { DollarSign, ShoppingBag, SlidersHorizontal, Tag, UserPlus, Users } from
 import StatCard from '../components/UI/StatCard';
 import FriendSetupCard from '../components/Friends/FriendSetupCard';
 import FriendsList from '../components/Friends/FriendsList';
+import FriendsFeed from '../components/Friends/FriendsFeed';
+import FriendsBoard from '../components/Friends/FriendsBoard';
+import { SlideTabs } from '../components/UI/FormBits';
 import AddFriendDialog from '../components/Friends/AddFriendDialog';
 import SharingDialog from '../components/Friends/SharingDialog';
 import { monthShort, signedMoney } from '../components/Friends/friendsFormat';
@@ -11,6 +14,7 @@ import { useFriends, useFriendsMe } from '../hooks/useFriends';
 import { useMatchMedia } from '../hooks/useMatchMedia';
 
 const PANEL = 'rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)]';
+const TABS = [{ id: 'people', label: 'People' }, { id: 'feed', label: 'Feed' }, { id: 'board', label: 'Board' }];
 
 // Friends: the people you follow and what they share with you (layout B).
 const Friends = () => {
@@ -25,8 +29,17 @@ const Friends = () => {
   // Sharing lives in the address (?sharing=1&follower=<id>) so a push about a
   // new follower and the person page can open it at that follower.
   const [params, setParams] = useSearchParams();
+  // The open tab is in the address too (?tab=feed|board); anything else is People.
   const sharingOpen = params.get('sharing') === '1' && Boolean(me.data?.handle);
-  const closeSharing = () => setParams({}, { replace: true });
+  const tab = TABS.some((t) => t.id === params.get('tab')) ? params.get('tab') : 'people';
+  const changeParams = (change, options) => setParams((current) => {
+    const next = new URLSearchParams(current);
+    change(next);
+    return next;
+  }, options);
+  const openSharing = () => changeParams((next) => next.set('sharing', '1'));
+  const closeSharing = () => changeParams((next) => { next.delete('sharing'); next.delete('follower'); }, { replace: true });
+  const openTab = (id) => changeParams((next) => (id === 'people' ? next.delete('tab') : next.set('tab', id)), { replace: true });
 
   const addFriend = (label = 'Add friend', primary = true) => (
     <button type="button" onClick={() => setAdding(true)} className={`page-btn ${primary ? 'page-btn-primary' : 'page-btn-secondary'}`}>
@@ -55,7 +68,14 @@ const Friends = () => {
           <StatCard label={`Their profit · ${month}`} value={signedMoney(totals.profit_month)} sub={`${totals.sharing_profit} of ${totals.following} share profit`} icon={DollarSign} tone="green" compact />
         </div>
         {people.length ? (
-          <FriendsList people={people} wide={wide} month={month} />
+          <>
+            <div className="friends-tabs">
+              <SlideTabs tabs={TABS} value={tab} onChange={openTab} label="Friends views" />
+            </div>
+            {tab === 'people' && <FriendsList people={people} wide={wide} month={month} />}
+            {tab === 'feed' && <FriendsFeed people={people} wide={wide} />}
+            {tab === 'board' && <FriendsBoard />}
+          </>
         ) : (
           <div className={`${PANEL} p-10 text-center`}>
             <Users className="mx-auto mb-3 h-10 w-10 text-[var(--dp-text-label)]" aria-hidden="true" />
@@ -78,7 +98,7 @@ const Friends = () => {
           </div>
           {!needsSetup && (
             <div className="flex flex-wrap items-center gap-2">
-              <button type="button" onClick={() => setParams({ sharing: '1' })} className="page-btn page-btn-secondary">
+              <button type="button" onClick={openSharing} className="page-btn page-btn-secondary">
                 <SlidersHorizontal className="h-4 w-4" aria-hidden="true" /> Sharing
               </button>
               {addFriend('Add friend')}

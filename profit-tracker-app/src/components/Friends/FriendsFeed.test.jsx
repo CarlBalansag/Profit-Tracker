@@ -11,14 +11,20 @@ vi.mock('../../hooks/useApi', () => ({ apiFetch: (...args) => apiFetch(...args) 
 
 const { default: FriendsFeed } = await import('./FriendsFeed');
 
-const day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+// A local calendar day n days back, as the API sends it (YYYY-MM-DD).
+const day = (n) => {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 const MAYA = { handle: 'maya', display_name: 'Maya Chen' };
 const DEV = { handle: 'dev', display_name: 'Dev Patel' };
 const buy = (id, date, extra = {}) => ({ id, kind: 'buy', product_name: `Buy ${id}`, quantity: 2, unit_price: 450, total: 900, where: 'Walmart', date, logged_at: null, person: MAYA, ...extra });
 const sale = (id, date, extra = {}) => ({ id, kind: 'sale', product_name: `Sale ${id}`, quantity: 1, unit_price: 350, total: 350, where: 'eBay', date, profit: 50, person: DEV, ...extra });
 const PEOPLE = [
-  { handle: 'dev', display_name: 'Dev Patel', shares: { buys: true, sales: true, profit: false } },
   { handle: 'maya', display_name: 'Maya Chen', shares: { buys: true, sales: true, profit: true } },
+  { handle: 'dev', display_name: 'Dev Patel', shares: { buys: true, sales: true, profit: false } },
+  { handle: 'alex', display_name: 'Alex Kim', paused: true, shares: { buys: false, sales: false, profit: false } },
 ];
 const EMPTY = { items: [], next_cursor: null };
 
@@ -76,6 +82,8 @@ describe('FriendsFeed', () => {
   it('Buys and a friend change what is asked for', async () => {
     mount();
     await waitFor(() => expect(feedCalls()).toContain('/api/friends/feed?type=all'));
+    // Everyone you follow is in the picker, by name, even someone who has paused.
+    expect(within(screen.getByLabelText('Friend')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Everyone', 'Alex Kim', 'Dev Patel', 'Maya Chen']);
     fireEvent.click(screen.getByRole('button', { name: 'Buys' }));
     await waitFor(() => expect(feedCalls()).toContain('/api/friends/feed?type=buys'));
     fireEvent.change(screen.getByLabelText('Friend'), { target: { value: 'maya' } });

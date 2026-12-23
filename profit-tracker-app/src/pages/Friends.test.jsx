@@ -2,7 +2,7 @@
 // on wide screens and cards on phones.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import '@testing-library/jest-dom/vitest';
 
@@ -43,9 +43,15 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+// Shows the address's ?query so tests can check what the page put there.
+function Where() {
+  return <output data-testid="where">{useLocation().search}</output>;
+}
+const where = () => new URLSearchParams(screen.getByTestId('where').textContent);
+
 const mount = (path = '/friends') => render(
   <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter initialEntries={[path]}><Friends /></MemoryRouter>
+    <MemoryRouter initialEntries={[path]}><Friends /><Where /></MemoryRouter>
   </QueryClientProvider>,
 );
 
@@ -128,6 +134,62 @@ describe('Friends page', () => {
     expect(await screen.findByRole('button', { name: 'See what Maya sees' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('opens on People, and Feed and Board keep ?tab in the address', async () => {
+    routes['GET /api/friends/feed?type=all'] = { items: [], next_cursor: null };
+    routes['GET /api/friends/board?period=month'] = { period: 'month', rows: [], not_ranked: [] };
+    mount();
+    await screen.findByText('Maya Chen');
+    const tabs = within(screen.getByRole('tablist', { name: 'Friends views' })).getAllByRole('tab');
+    expect(tabs.map((tab) => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([['People', 'true'], ['Feed', 'false'], ['Board', 'false']]);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Feed' }));
+    expect(await screen.findByRole('searchbox', { name: 'Search product or store' })).toBeInTheDocument();
+    // The People list (a link per person) is gone; Maya stays in the friend picker.
+    expect(screen.queryByRole('link', { name: 'Maya Chen' })).toBeNull();
+    expect(where().get('tab')).toBe('feed');
+    expect(screen.getByRole('tab', { name: 'Feed' })).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'People' }));
+    expect(await screen.findByRole('link', { name: 'Maya Chen' })).toBeInTheDocument();
+    expect(where().get('tab')).toBeNull();
+    cleanup();
+
+    mount('/friends?tab=board');
+    expect(await screen.findByText('Nobody you follow shares profit with you yet.')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true');
+    cleanup();
+
+    mount('/friends?tab=nonsense');
+    expect(await screen.findByText('Maya Chen')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'People' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('closing Sharing keeps the tab', async () => {
+    routes['GET /api/friends/feed?type=all'] = { items: [], next_cursor: null };
+    mount('/friends?tab=feed&sharing=1&follower=u-maya');
+    expect(await screen.findByRole('dialog', { name: 'Sharing' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(where().get('tab')).toBe('feed');
+    expect(where().get('sharing')).toBeNull();
+    expect(where().get('follower')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Sharing/ }));
+    expect(await screen.findByRole('dialog', { name: 'Sharing' })).toBeInTheDocument();
+    expect(where().get('tab')).toBe('feed');
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(where().get('tab')).toBe('feed');
+    expect(screen.getByRole('tab', { name: 'Feed' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('following nobody shows the add card and no tabs', async () => {
+    routes['GET /api/friends'] = { ...LIST, people: [], totals: { ...LIST.totals, following: 0 } };
+    mount('/friends?tab=feed');
+    expect(await screen.findByText("You're not following anyone yet")).toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByRole('searchbox')).toBeNull();
   });
 
   it('the Sharing button opens Sharing', async () => {
