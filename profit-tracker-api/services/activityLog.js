@@ -220,7 +220,7 @@ const PARENT_FIRST = {
   platform: 0, account: 1, paymentMethod: 2, buyer: 3, goal: 4, recurringExpense: 5,
   cashoutConnection: 6, calendarEvent: 7, productNote: 8,
   inventory: 9, sales: 10, refund: 11, cashoutCommitment: 12, cashoutItemMatch: 13, expense: 14, transactionNote: 15,
-  taxForm1099K: 16, importBatch: 17,
+  taxForm1099K: 16, importBatch: 17, cardBill: 18, cardPayment: 19, todoState: 20,
 };
 const MODELS = Object.keys(PARENT_FIRST);
 // Background refreshes (carrier tracking, market price checks, the card
@@ -238,6 +238,8 @@ const VOLATILE = new Set([
 // replacing it, which undo can't reverse.
 const MODEL_VOLATILE = {
   cashoutConnection: new Set(['status', 'last_error', 'key_last4', 'encrypted_key']),
+  // Filled in from the deal list when it is fetched (cashouts/dealDetails.js).
+  cashoutCommitment: new Set(['deal_name', 'item_name', 'item_upc', 'item_model', 'item_sku', 'item_asin', 'deal_notes']),
 };
 const isVolatile = (model, key) => VOLATILE.has(key) || Boolean(MODEL_VOLATILE[model]?.has(key));
 const TABLE = {
@@ -246,6 +248,7 @@ const TABLE = {
   recurringExpense: 'RecurringExpense', cashoutConnection: 'CashoutConnection', cashoutItemMatch: 'CashoutItemMatch',
   calendarEvent: 'CalendarEvent', productNote: 'ProductNote', transactionNote: 'TransactionNote',
   taxForm1099K: 'TaxForm1099K', importBatch: 'ImportBatch',
+  cardBill: 'CardBill', cardPayment: 'CardPayment', todoState: 'TodoState',
 };
 // A removed cashout connection comes back without its key (the key is never
 // logged), marked as needing attention so background sync leaves it alone
@@ -261,7 +264,7 @@ const RESTORE_OVERRIDES = {
 // their store accounts (ON DELETE CASCADE), whose purchases lose that account.
 // Invoices are left out: the database refuses to delete a buyer that has them.
 const LINKS = {
-  paymentMethod: [['inventory', 'payment_method_id'], ['expense', 'payment_method_id'], ['recurringExpense', 'payment_method_id'], ['sales', 'sale_shipping_payment_method_id'], ['goal', 'payment_method_id'], ['platform', 'payout_payment_method_id']],
+  paymentMethod: [['inventory', 'payment_method_id'], ['expense', 'payment_method_id'], ['recurringExpense', 'payment_method_id'], ['sales', 'sale_shipping_payment_method_id'], ['goal', 'payment_method_id'], ['platform', 'payout_payment_method_id'], ['cardBill', 'payment_method_id'], ['cardPayment', 'payment_method_id'], ['cardPayment', 'paid_from_id']],
   account: [['inventory', 'account_id']],
   // A 1099-K form keeps its payer name, and a past import stays listed, when
   // their platform goes; undo relinks them.
@@ -508,7 +511,7 @@ const rowMatches = (model, current, { values }) => Object.entries(values)
 const RECORD_LABEL = {
   purchase: 'purchase', sale: 'sale', expense: 'expense', card: 'card', account: 'store account',
   platform: 'platform', buyer: 'buyer', goal: 'goal', recurring_expense: 'recurring expense',
-  cashout_connection: 'cashout connection', calendar_event: 'calendar event', product_note: 'note', transaction_note: 'note',
+  cashout_connection: 'cashout connection', calendar_event: 'calendar event', product_note: 'note', transaction_note: 'note', card_payment: 'card payment',
 };
 const labelFor = (recordType) => RECORD_LABEL[recordType] || 'record';
 const changedMessage = (recordType) => `This ${labelFor(recordType)} changed after this, so it can't be undone safely.`;
@@ -517,7 +520,7 @@ const USED_BY = {
   inventory: 'purchases', sales: 'sales', expense: 'expenses', recurringExpense: 'recurring expenses',
   cashoutConnection: 'cashout connections', account: 'store accounts',
   cashoutCommitment: 'cashout commitments', cashoutItemMatch: 'matched cashout items',
-  taxForm1099K: '1099-K forms', importBatch: 'past imports',
+  taxForm1099K: '1099-K forms', importBatch: 'past imports', cardBill: 'card bills', cardPayment: 'card payments',
 };
 
 // One undo can hold thousands of rows (a whole cashout import), so rows are
@@ -586,6 +589,17 @@ async function undoChange(tx, userId, entry, source) {
   const skipped = new Set();
   for (const change of rows) {
     const row = current.get(`${change.model}:${change.id}`) || null;
+    // A card payment's "bill paid" mark can be changed on the To-Do list too.
+    // One changed there since stays as it is; the payment is still undone.
+    if (change.model === 'todoState' && entry.record_type === 'card_payment') {
+      const intact = change.op === 'delete'
+        ? !await tx.todoState.findFirst({ where: { user_id: userId, key: change.row.values.key }, select: { id: true } })
+        : row && row.user_id === userId && (change.op === 'update'
+          ? Object.entries(change.fields).every(([key, f]) => sameValue(row[key], f.after))
+          : rowMatches(change.model, row, change.row));
+      if (!intact) skipped.add(change);
+      continue;
+    }
     const owner = change.model === 'sales' ? (row ? ownerOf.get(row.inventory_id) : null) : row?.user_id;
     if (change.op === 'delete') {
       if (row) throw requestError(409, refused);
@@ -624,6 +638,13 @@ async function undoChange(tx, userId, entry, source) {
         || applied.some((c) => c.model === m && c.id === id && c.op === 'update' && c.fields[field]);
       const left = users.filter((u) => !handled(u.id)).length;
       if (left) throw requestError(409, `This ${labelFor(entry.record_type)} is used by ${left} ${USED_BY[m] || 'records'} now, so undo can't remove it. Remove it from its own page instead.`);
+    }
+    // Later payments to the same bill count on the balance and paid mark this
+    // one may have set, so they are undone newest first.
+    if (change.model === 'cardPayment') {
+      const { payment_method_id, due_date, created_at } = current.get(`cardPayment:${change.id}`);
+      const later = await tx.cardPayment.findFirst({ where: { user_id: userId, payment_method_id, due_date, created_at: { gt: created_at } }, select: { id: true } });
+      if (later && !removing.has(`cardPayment:${later.id}`)) throw requestError(409, 'Another payment to this bill was recorded after this one. Undo that one first.');
     }
     if (change.model === 'inventory') {
       if (salesOn.has(change.id)) throw requestError(409, 'This purchase has sales recorded since, so it can\'t be removed. Delete those first.');

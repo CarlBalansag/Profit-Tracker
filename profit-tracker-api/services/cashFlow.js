@@ -559,4 +559,4 @@ async function computeCashFlowPeriod(prisma, userId, { date = '30 Days', from, t
   };
 }
 
-module.exports = { computeCashFlow, computeCashFlowPeriod, _internal: { cardBalances, lastOccurrence, nextOccurrenceAfter, dayInMonth } };
+module.exports = { computeCashFlow, computeCashFlowPeriod, exactSale, paidDateOf, _internal: { cardBalances, lastOccurrence, nextOccurrenceAfter, dayInMonth } };

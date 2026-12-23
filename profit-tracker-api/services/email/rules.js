@@ -56,7 +56,8 @@ async function createExpenseFromOrder(prisma, userId, order, rule = null, { auto
       refs: async (_t, made) => ({ expense: made ? [made.id] : [] }),
     }, () => tx.expense.create({ data: {
       user_id: userId, name, amount: Number(order.total), amount_decimal: order.total, date,
-      category: rule?.category || null, external_id: externalId,
+      category: rule?.category || null, external_id: externalId, order_number: order.order_number || null,
+      vendor: labelFor(order.merchant),
       payment_method_id: rule?.payment_method_id || null,
       tax_details: tax ? JSON.parse(JSON.stringify(tax)) : undefined,
       notes: order.order_number ? `From email, order ${order.order_number}` : 'From email',

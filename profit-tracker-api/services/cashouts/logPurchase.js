@@ -2,6 +2,7 @@
 // record the purchase and its sale locally -- in that order, because the
 // first two are real calls to a third party and the last two are not.
 const { dealEndOf } = require('./dealEnds');
+const { dealDetails } = require('./dealDetails');
 const prisma = require('../../prisma');
 const { requireOwned, requireStoreAccount } = require('../ownership');
 const statusTransitions = require('../statusTransitions');
@@ -173,6 +174,8 @@ async function logPurchaseCore(userId, {
   let topUp = false;
   // When the deal ends, saved on a pending row so To-Do can warn before it.
   let dealEnd = null;
+  // What the deal and item are, kept on it for after the deal ends.
+  let details = {};
   if (!recordOnly) {
     // A withdrawn commitment doesn't count -- its open_item_id is null.
     const open = await prisma.cashoutCommitment.findMany({ where: { connection_id: conn.id, open_item_id: String(itemId) } });
@@ -195,6 +198,7 @@ async function logPurchaseCore(userId, {
     if (!attachTo) {
       const live = await commitsService.requireLiveItem(userId, conn.id, dealId, itemId);
       dealEnd = dealEndOf(live.deal);
+      details = dealDetails(live.deal, live.item);
       // Committing now sells at today's payout: the page's may be up to 30
       // minutes old, so a different one is refused before anything is sent.
       const current = Number(live.deal.payout);
@@ -309,6 +313,8 @@ async function logPurchaseCore(userId, {
           quantity: Number(qty),
           status: 'pending',
           deal_expires_at: dealEnd,
+          ...details,
+          unit_payout: Number(payout),
         },
       });
       return { inventory: createdInventory, sale: createdSale, commitment: pending };

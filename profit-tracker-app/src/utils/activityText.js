@@ -68,8 +68,8 @@ function statusText(entry) {
 }
 
 // ─── Edits and adds ("change" entries) ───────────────────────────────────────
-const MAIN_MODEL = { purchase: 'inventory', sale: 'sales', expense: 'expense' };
-const ARTICLE = { purchase: 'a purchase', sale: 'a sale', expense: 'an expense' };
+const MAIN_MODEL = { purchase: 'inventory', sale: 'sales', expense: 'expense', card_payment: 'cardPayment' };
+const ARTICLE = { purchase: 'a purchase', sale: 'a sale', expense: 'an expense', card_payment: 'a card payment' };
 
 // Fields worth naming in the summary. Anything else (internal mirrors,
 // timestamps) is only counted, never shown raw.
@@ -82,7 +82,7 @@ export const FIELD_LABELS = {
   sale_tax_collected: ['Tax collected', 'money'], cashback_earned: ['Cashback', 'money'],
   purchase_date: ['Date', 'date'], sale_date: ['Date', 'date'], date: ['Date', 'date'],
   payout_date: ['Payout date', 'date'], return_by_date: ['Return by', 'date'],
-  category: ['Category'], order_number: ['Order #'], tracking_number: ['Tracking'], notes: ['Notes'],
+  category: ['Category'], order_number: ['Order #'], vendor: ['Store'], tracking_number: ['Tracking'], notes: ['Notes'],
   platform_id: ['Platform', 'ref'], vendor_id: ['Vendor', 'ref'], account_id: ['Account', 'ref'], payment_method_id: ['Card', 'ref'], buyer_id: ['Buyer', 'ref'],
 };
 
@@ -122,7 +122,7 @@ function changeText(entry) {
   if (main.op === 'create' || main.op === 'delete') {
     const v = main.row?.values || {};
     const parts = [];
-    if (entry.record_type === 'expense') parts.push(formatField('money', v.amount));
+    if (entry.record_type === 'expense' || entry.record_type === 'card_payment') parts.push(formatField('money', v.amount));
     else if (entry.record_type === 'sale') parts.push(`${Number(v.quantity) || 0} × ${formatField('money', v.unit_price)}`);
     else parts.push(`${Number(v.qty_purchased) || 0} × ${formatField('money', v.unit_purchase_cost)}`);
     const sales = rows.filter((r) => r.model === 'sales' && r.op === main.op).length;
@@ -207,6 +207,7 @@ function linkNoun(row) {
   return {
     inventory: 'purchase', expense: 'expense', recurringExpense: 'recurring expense', cashoutConnection: 'cashout connection', account: 'store account',
     cashoutCommitment: 'commitment', cashoutItemMatch: 'matched item', importBatch: 'import', taxForm1099K: '1099-K form',
+    cardBill: 'card bill', cardPayment: 'card payment',
   }[row.model] || 'record';
 }
 
@@ -336,7 +337,7 @@ export function describeActivity(entry) {
     : entry.kind === 'status' ? statusText(entry)
       : entry.kind === 'change' ? changeText(entry)
         : refundText(entry);
-  const fallback = setup ? setup[2] : ({ sale: 'Sale', purchase: 'Purchase', expense: 'Expense' }[entry.record_type] || 'Record');
+  const fallback = setup ? setup[2] : ({ sale: 'Sale', purchase: 'Purchase', expense: 'Expense', card_payment: 'Card' }[entry.record_type] || 'Record');
   const name = entry.detail?.product_name;
   const product = entry.record_type === 'goal' ? (GOAL_NAMES[name] || fallback) : (name || fallback);
   return { ...text, product };

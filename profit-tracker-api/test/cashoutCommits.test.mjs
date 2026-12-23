@@ -389,6 +389,7 @@ describe('deal end dates for the To-Do list', () => {
     vi.spyOn(ebAdapter, 'createCommit').mockResolvedValue({ id: 'commit-uuid-1', item_id: 101, quantity: 2, created_at: 1732924800 });
     const record = await commits.createCommitment(harness.ids.user, conn.id, { dealId: '2000', itemId: '101', quantity: 2 });
     expect(record.deal_expires_at.toISOString()).toBe(ENDS);
+    expect(record).toMatchObject({ deal_name: 'PS5 Pro', item_name: 'PS5 Pro', unit_payout: 480 });
   });
 
   it('saves it on a purchase logged to commit later', async () => {
@@ -396,6 +397,26 @@ describe('deal end dates for the To-Do list', () => {
     const result = await logPurchase(harness.ids.user, { ...basePurchaseFields(), connectionId: conn.id, trackingCodes: [] });
     expect(result.commitment.status).toBe('pending');
     expect(harness.db.cashoutCommitment[0].deal_expires_at.toISOString()).toBe(ENDS);
+    expect(harness.db.cashoutCommitment[0]).toMatchObject({ deal_name: 'PS5 Pro', item_name: 'PS5 Pro', unit_payout: 480 });
+  });
+
+  it('fills in missing deal and item details, never replacing saved ones', async () => {
+    const conn = seed();
+    const row = (fields) => harness.db.cashoutCommitment.push({
+      id: `d-${harness.db.cashoutCommitment.length}`, user_id: harness.ids.user, connection_id: conn.id, external_deal_id: '2000',
+      external_item_id: '101', quantity: 1, status: 'active', deal_expires_at: new Date(ENDS), ...fields,
+    });
+    row({});
+    row({ deal_name: 'Kept', item_name: 'Kept item' });
+    const deal = {
+      id: '2000', name: 'PS5 Pro', expiresAt: ENDS,
+      items: [{ id: '101', name: 'PS5 Pro, white', upcs: ['711719541028'], purchaseLinks: [{ name: 'Amazon', url: 'https://www.amazon.com/dp/B0ABCDEFGH' }] }],
+    };
+    expect(await syncDealEnds(harness.ids.user, conn.id, [deal])).toBe(2);
+    expect(harness.db.cashoutCommitment[0]).toMatchObject({ deal_name: 'PS5 Pro', item_name: 'PS5 Pro, white', item_upc: '711719541028', item_asin: 'B0ABCDEFGH' });
+    expect(harness.db.cashoutCommitment[0].item_model ?? null).toBeNull();
+    expect(harness.db.cashoutCommitment[1]).toMatchObject({ deal_name: 'Kept', item_name: 'Kept item', item_upc: '711719541028' });
+    expect(await syncDealEnds(harness.ids.user, conn.id, [deal])).toBe(0);
   });
 
   it('refreshes open commitments from the deal list, leaving closed ones and other deals alone', async () => {

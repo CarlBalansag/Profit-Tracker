@@ -10,6 +10,9 @@
 // Inputs are checked here, before anything is sent, so the web routes, MCP
 // tools and Log Purchase all get the same rules.
 const { dealEndOf, dealClosedReason } = require('./dealEnds');
+const { dealDetails } = require('./dealDetails');
+const { cashoutName } = require('./cashoutName');
+const { itemPrices } = require('./dealPresenter');
 const prisma = require('../../prisma');
 const { decryptKey } = require('./crypto');
 const { getAdapter } = require('./registry');
@@ -432,6 +435,8 @@ async function commitLocked(userId, ctx, { deal, item, qty, saleId }) {
         quantity: preview.quantity ?? qty,
         status: 'active',
         deal_expires_at: dealEndOf(live.deal),
+        ...dealDetails(live.deal, live.item),
+        unit_payout: itemPrices(live.deal, live.item).payout || null,
       },
     });
     return Object.assign(record, { adopted });
@@ -572,7 +577,9 @@ async function removePendingWithPurchase(userId, commitmentRecordId) {
   });
 }
 
-async function listLocalCommitments(userId, { connectionId, saleId, status } = {}) {
+// settle: false only reads (the MCP list tool): a commit left half-way is shown
+// as it is instead of being checked with the provider.
+async function listLocalCommitments(userId, { connectionId, saleId, status, settle = true } = {}) {
   const where = {
     user_id: userId,
     ...(connectionId ? { connection_id: connectionId } : {}),
@@ -580,7 +587,7 @@ async function listLocalCommitments(userId, { connectionId, saleId, status } = {
     ...(status ? { status } : {}),
   };
   // Settle any commit left half-way before showing the list.
-  const stuck = await prisma.cashoutCommitment.findMany({ where: { ...where, status: 'committing' } });
+  const stuck = settle ? await prisma.cashoutCommitment.findMany({ where: { ...where, status: 'committing' } }) : [];
   for (const row of stuck) await recoverStuck(userId, row).catch(() => null);
   return prisma.cashoutCommitment.findMany({
     where,
@@ -713,7 +720,7 @@ async function trackingChangedForSale(saleId, trackingNumber) {
   return {
     commitment_id: record.id,
     tracking_number: value,
-    cashout: record.connection?.display_name || record.connection?.provider || 'the cashout',
+    cashout: cashoutName(record.connection) || 'the cashout',
     account: record.sale?.inventory?.account?.name || null,
   };
 }
@@ -732,7 +739,7 @@ async function lowerOfferForSale(saleId) {
   const total = group && group.externalId === record.external_commitment_id ? group.total : record.quantity;
   return {
     commitment_id: record.id,
-    cashout: record.connection?.display_name || record.connection?.provider || 'the cashout',
+    cashout: cashoutName(record.connection) || 'the cashout',
     quantity: record.quantity,
     account: record.sale?.inventory?.account?.name || null,
     total,

@@ -10,6 +10,8 @@
 const crypto = require('node:crypto');
 const { decimal } = require('./money');
 const { payoutStatus } = require('./payoutStatus');
+const { receivablesSummary, UNPAID_SALE_WHERE } = require('./owed');
+const { cashoutName } = require('./cashouts/cashoutName');
 const { LEGACY_TO_RECEIVING_STATUS, legacyWorkflowStatus, allowedActions } = require('./statusTransitions');
 const { computeCardDashboard } = require('./cardNetToPay');
 const { REPEAT_LABEL } = require('./reminders');
@@ -177,8 +179,8 @@ function cashoutCommitmentItems(commitments, today) {
   const items = [];
   for (const c of commitments) {
     const sale = c.sale || null;
-    const name = sale?.inventory?.product_name || `Deal item ${c.external_item_id}`;
-    const where = c.connection?.display_name || c.connection?.platform?.name || c.connection?.provider || 'the cash-out';
+    const name = sale?.inventory?.product_name || c.item_name || c.deal_name || `Deal item ${c.external_item_id}`;
+    const where = c.connection?.display_name || c.connection?.platform?.name || cashoutName(c.connection) || 'the cash-out';
     const qty = `${c.quantity}×`;
     const link = sale ? saleLink(sale) : { kind: 'page', to: '/cashout' };
     const amount = sale ? saleValue(sale) : null;
@@ -271,7 +273,7 @@ function connectionItems(connections) {
       type: 'reconnect_cashout',
       group: 'cashout',
       urgency: 'today',
-      title: `Reconnect ${conn.display_name || conn.platform?.name || conn.provider}`,
+      title: `Reconnect ${conn.display_name || conn.platform?.name || cashoutName(conn)}`,
       detail: conn.last_error || 'The cash-out stopped accepting this connection.',
       link: { kind: 'page', to: '/cashout' },
     }));
@@ -1121,45 +1123,56 @@ function buildTodos(data, today) {
     || a.title.localeCompare(b.title));
 }
 
-// Statuses where the item has reached the buyer and the money is owed.
-const OWED = ['HANDED_OVER', 'SCANNED_IN', 'WAITING_FOR_PAYMENT'];
-
-// Every unpaid sale that's owed money, late or not, added up by who owes it:
-// "TradePost: $5,414.60 from 2 sales, oldest 14 days". Biggest first. Not a
-// to-do (nothing to do until it's late), so snoozes don't touch it.
-function waitingPayments(sales, today) {
-  const byPayer = new Map();
-  for (const sale of sales) {
-    if (sale.voided_at || sale.cancelled_at || payoutStatus(sale) !== 'unpaid') continue;
-    if (!OWED.includes(saleStatus(sale))) continue;
-    const id = sale.platform_id || 'none';
-    const row = byPayer.get(id) || {
-      platform_id: sale.platform_id || null,
-      name: sale.platform?.name || 'No platform',
-      cashout: isCashoutSale(sale),
-      total: decimal(0),
-      sales: 0,
-      oldest_days: 0,
-      overdue_sales: 0,
-      overdue_total: decimal(0),
-    };
-    const since = dateStr(sale.workflow_status_changed_at) || dateStr(sale.sale_date);
-    const days = since ? daysBetween(since, today) : 0;
-    row.total = row.total.plus(saleValue(sale));
-    row.sales += 1;
-    row.oldest_days = Math.max(row.oldest_days, days);
-    // Owed three weeks or more with nothing moving: the payer may have
-    // stopped paying.
-    if (days >= THRESHOLDS.payoutOverdue) {
-      row.overdue_sales += 1;
-      row.overdue_total = row.overdue_total.plus(saleValue(sale));
+// Money owed now, late or not, added up by who owes it: "TradePost: $5,414.60
+// from 2 sales, oldest 14 days". Biggest first. Only sales the buyer has taken
+// in (services/owed.js, the same rule as Cash Flow's Owed to you): ones still
+// on the way are left out and counted in waitingPaymentsSummary. Not a to-do
+// (nothing to do until it's late), so snoozes don't touch it.
+function waitingPayments(receivables, today) {
+  return receivables.payers.filter((payer) => payer.owed_now_count > 0).map((payer) => {
+    let oldest = 0;
+    let overdueSales = 0;
+    let overdueTotal = decimal(0);
+    let shortSales = 0;
+    for (const { sale, amount, owed_now: owedNow } of payer.sales) {
+      if (!owedNow) continue;
+      // The payer did pay, just short: owed, but not a payment that is late.
+      if (payoutStatus(sale) === 'partial') { shortSales += 1; continue; }
+      const since = dateStr(sale.workflow_status_changed_at) || dateStr(sale.sale_date);
+      const days = since ? daysBetween(since, today) : 0;
+      oldest = Math.max(oldest, days);
+      // Owed three weeks or more with nothing moving: the payer may have
+      // stopped paying.
+      if (days >= THRESHOLDS.payoutOverdue) {
+        overdueSales += 1;
+        overdueTotal = overdueTotal.plus(amount);
+      }
     }
-    byPayer.set(id, row);
-  }
-  return [...byPayer.values()]
-    .map((row) => ({ ...row, total: row.total.toDecimalPlaces(2).toNumber(), overdue_total: row.overdue_total.toDecimalPlaces(2).toNumber() }))
-    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+    return {
+      platform_id: payer.platform_id,
+      name: payer.platform?.name || 'No platform',
+      cashout: payer.platform?.type === 'Cashout',
+      total: payer.owed_now,
+      sales: payer.owed_now_count,
+      oldest_days: oldest,
+      overdue_sales: overdueSales,
+      overdue_total: overdueTotal.toDecimalPlaces(2).toNumber(),
+      ...(shortSales ? { short_paid_sales: shortSales } : {}),
+    };
+  }).sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
 }
+
+// How waiting_payments relates to everything still unpaid, so its total never
+// looks like it contradicts Cash Flow or the MCP money tools.
+const waitingPaymentsSummary = (receivables) => ({
+  filter_applied: 'Only sales the buyer or cash-out has already taken in (handed over, scanned in, waiting for payment) or paid short. Sales not shipped or not taken in yet are in on_the_way_total.',
+  filtered_total: receivables.owed_now,
+  filtered_sale_count: receivables.owed_now_count,
+  on_the_way_total: receivables.on_the_way,
+  on_the_way_sale_count: receivables.on_the_way_count,
+  all_unpaid_total: receivables.total,
+  all_unpaid_sale_count: receivables.sale_count,
+});
 
 // Hidden: dismissed, done, waiting until paid, or snoozed until a day after
 // today.
@@ -1381,12 +1394,18 @@ async function loadTodoData(prisma, userId, today) {
     for (const id of linked.flatMap((m) => m.record_ids)) skipTracking.add(id);
   }
 
+  // Still-unpaid sales from before the year loaded above: they owe money too.
+  const olderUnpaid = await prisma.sales.findMany({
+    where: { inventory: { user_id: userId }, sale_date: { lt: lookback }, ...UNPAID_SALE_WHERE },
+    include: { platform: true },
+  });
+
   // Records the old status dropdown marked without doing the real work.
   const statusReview = await listReviewItems(prisma, userId);
   const received = await loadReceived(prisma, userId);
   const paidTo = await loadPaidTo(prisma, userId);
 
-  return { commitments, connections, sales, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview, received, paidTo,
+  return { commitments, connections, sales, olderUnpaid, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview, received, paidTo,
     emailReview: { count: emailReviewCount || 0, newestId: emailReviewOrders?.[0]?.id || null, orders: await reviewOrders(prisma, userId, emailReviewOrders || []) }, emailAccounts: emailAccounts || [],
     emailExtra: { attention, taxForms: emailTaxForms || [], toAdd, toTrack: emailToTrack || [], toAddExpense: emailToAddExpense } };
 }
@@ -1407,6 +1426,7 @@ async function listTodos(prisma, userId, today) {
   }
   const counts = { total: items.length, urgent: items.filter((entry) => entry.urgency === 'overdue' || entry.urgency === 'today').length };
   for (const group of GROUPS) counts[group] = items.filter((entry) => entry.group === group).length;
+  const receivables = receivablesSummary([...(data.sales || []), ...(data.olderUnpaid || [])]);
   // Hidden items still in play (the record still needs it), so the page can
   // offer "Bring back". A card bill marked paid is done, not listed.
   return {
@@ -1415,7 +1435,8 @@ async function listTodos(prisma, userId, today) {
     counts,
     hidden: hiddenItems.length,
     hidden_items: hiddenItems.filter((entry) => entry.state !== 'done'),
-    waiting_payments: waitingPayments(data.sales || [], today),
+    waiting_payments: waitingPayments(receivables, today),
+    waiting_payments_summary: waitingPaymentsSummary(receivables),
     cleared_week: clearedThisWeek(data.sales || [], states, today),
   };
 }

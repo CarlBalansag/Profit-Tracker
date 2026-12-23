@@ -64,8 +64,12 @@ describe('add_expense: notes, external_id and categories', () => {
     expect(a.data.external_id).toBeNull();
   });
 
-  it('keeps unknown categories as typed and rejects a bad date', async () => {
-    expect((await callTool('add_expense', { ...base, category: 'Storage' })).data.category).toBe('Storage');
+  it('refuses a category that is not on the list, or is retired, and a bad date', async () => {
+    for (const category of ['Storage', 'Fees', 'SHIPPING']) {
+      const refused = await callTool('add_expense', { ...base, category });
+      expect(refused.isError).toBe(true);
+      expect(refused.data).toContain('SHIPPING_SUPPLIES');
+    }
     expect((await callTool('add_expense', { ...base, date: '10/05/2026' })).isError).toBe(true);
   });
 
