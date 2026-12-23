@@ -44,6 +44,17 @@ async function runAction(prisma, userId, row, action, payload, orderId = null) {
   return true;
 }
 
+// Every unit already sold (or returned): "Inbound" would be out of date.
+const isSoldOut = (row) => Number(row.qty_on_hand) <= 0;
+
+// Saves a tracking number without moving the purchase. Logged, with Undo.
+function saveTrackingOnly(tx, userId, row, tracking, orderId) {
+  return trackChange(tx, userId, {
+    action: 'edit', recordType: 'purchase', source: 'email', recordId: row.id, extra: { email_order_id: orderId },
+    refs: async () => ({ inventory: [row.id] }),
+  }, () => tx.inventory.update({ where: { id: row.id }, data: { tracking_number: tracking, carrier: row.carrier || carrierFor(tracking) } }));
+}
+
 // A cash-out sale that hasn't reached the provider yet.
 const CASHOUT_ON_THE_WAY = ['AWAITING_SHIPMENT', 'OUTBOUND'];
 const openCashoutSales = (prisma, userId, inventoryIds) => prisma.sales.findMany({
@@ -138,6 +149,14 @@ async function applyOrderUpdates(prisma, userId, settings) {
     try {
       if (settings.updateShipping && ['shipped', 'delivered'].includes(order.status) && tracking) {
         for (const r of rows.filter((x) => ['PRE_ORDER', 'PURCHASED'].includes(x.receiving_status))) {
+          // Sold out before the email was read: keep the number, not the move.
+          if (isSoldOut(r)) {
+            if (!r.tracking_number) {
+              await prisma.$transaction((tx) => saveTrackingOnly(tx, userId, r, tracking, order.id));
+              summary.tracking += 1;
+            }
+            continue;
+          }
           if (await runAction(prisma, userId, r, 'add_tracking', { tracking_number: r.tracking_number || tracking }, order.id)) summary.tracking += 1;
         }
       }
@@ -145,7 +164,7 @@ async function applyOrderUpdates(prisma, userId, settings) {
       // without one; the To-Do asks for the number. Other stores' shipped
       // emails carry the number, so one without it is left for the next.
       if (settings.updateShipping && order.merchant === 'amazon' && order.status === 'shipped' && !tracking) {
-        for (const r of rows.filter((x) => statusTransitions.SYSTEM_ACTION_FROM.inventory.mark_shipped.includes(x.receiving_status))) {
+        for (const r of rows.filter((x) => statusTransitions.SYSTEM_ACTION_FROM.inventory.mark_shipped.includes(x.receiving_status) && !isSoldOut(x))) {
           if (await runAction(prisma, userId, r, 'mark_shipped', {}, order.id)) summary.shipped += 1;
         }
       }
@@ -185,7 +204,7 @@ async function applyOrderUpdates(prisma, userId, settings) {
 
 // "Add Tracking Number" on the To-Do: the number goes on every purchase linked
 // to the order that has none. Pre-order / Purchased ones go Inbound (Add
-// Tracking); Inbound ones just get the number. Each is logged with Undo.
+// Tracking); Inbound and sold-out ones just get the number. Each is logged with Undo.
 async function setOrderTracking(prisma, userId, order, trackingNumber) {
   const tracking = String(trackingNumber || '').trim();
   if (!tracking) throw Object.assign(new Error('Enter a tracking number.'), { status: 400 });
@@ -197,15 +216,13 @@ async function setOrderTracking(prisma, userId, order, trackingNumber) {
     const rows = await tx.inventory.findMany({ where: { id: { in: ids }, user_id: userId, cancelled_at: null, OR: [{ tracking_number: null }, { tracking_number: '' }] } });
     let updated = 0;
     for (const r of rows) {
-      if (['PRE_ORDER', 'PURCHASED'].includes(r.receiving_status)) {
+      const notArrived = ['PRE_ORDER', 'PURCHASED'].includes(r.receiving_status);
+      if (notArrived && !isSoldOut(r)) {
         const result = await statusTransitions.applyTransition(tx, 'inventory', r, 'add_tracking', { tracking_number: tracking, user_id: userId });
         await activityLog.logStatus(tx, userId, 'inventory', r, result, { source: 'email', extra: { email_order_id: order.id } });
         updated += 1;
-      } else if (r.receiving_status === 'INBOUND') {
-        await trackChange(tx, userId, {
-          action: 'edit', recordType: 'purchase', source: 'email', recordId: r.id, extra: { email_order_id: order.id },
-          refs: async () => ({ inventory: [r.id] }),
-        }, () => tx.inventory.update({ where: { id: r.id }, data: { tracking_number: tracking, carrier: r.carrier || carrierFor(tracking) } }));
+      } else if (notArrived || r.receiving_status === 'INBOUND') {
+        await saveTrackingOnly(tx, userId, r, tracking, order.id);
         updated += 1;
       }
     }

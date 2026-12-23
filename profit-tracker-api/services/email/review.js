@@ -6,6 +6,7 @@
 // Emails themselves are never touched.
 const prisma = require('../../prisma');
 const { undoActivity, UNDO_WINDOW_DAYS } = require('../activityLog');
+const { isRealizedSale, keptQuantity, heldSaleQuantity } = require('../decimalFinance');
 
 const requestError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -199,8 +200,15 @@ async function attachSources(userId, entries) {
 // `record`: { purchase: {...}, sale: {...} | null }. A link points at the
 // record its order is linked to.
 const num = (exact, plain) => (exact != null ? Number(exact) : plain != null ? Number(plain) : null);
+// Where the purchase stands today: units its sales hold, out of those kept
+// (the app's purchaseSoldState).
+function soldFields(row) {
+  const sold = (row.sales || []).filter(isRealizedSale).reduce((n, s) => n + Math.max(0, heldSaleQuantity(s)), 0);
+  return { sold_qty: sold, kept_qty: Math.max(keptQuantity(row), sold), cancelled: Boolean(row.cancelled_at) };
+}
 function purchaseFields(row) {
   return {
+    ...soldFields(row),
     id: row.id, product_name: row.product_name, category: row.category, store: row.vendor?.name || null,
     unit_purchase_cost: num(row.unit_purchase_cost_decimal, row.unit_purchase_cost), qty_purchased: row.qty_purchased,
     sales_tax: num(row.sales_tax_decimal, row.sales_tax), shipping_cost_inbound: num(row.shipping_cost_inbound_decimal, row.shipping_cost_inbound),
@@ -300,6 +308,7 @@ async function attachEmails(userId, entries) {
 }
 
 module.exports.attachSources = attachSources;
+module.exports.attachRecords = attachRecords;
 module.exports.namePurchase = namePurchase;
 module.exports.emailUrl = emailUrl;
 module.exports.storeOrderUrl = storeOrderUrl;

@@ -89,12 +89,13 @@ describe('cash-out deliveries from email', () => {
     expect(inv.receiving_status).toBe('INBOUND');
     expect(sale).toMatchObject({ workflow_status: 'DELIVERED_TO_PROVIDER', tracking_number: TRACKING });
     expect(sale.delivered_at.toISOString()).toBe('2026-11-24T19:30:00.000Z');
-    // Two steps, both in To check with Undo, tagged with the order.
+    // Two steps tagged with the order; only the one the sale is at now is in To check.
     const log = await prisma.activityLog.findMany({ where: { user_id: user.id, source: 'email' }, orderBy: { created_at: 'asc' } });
     expect(log.map((e) => [e.record_type, e.detail.action, e.detail.to])).toEqual([
       ['sale', 'add_outbound_tracking', 'OUTBOUND'], ['sale', 'mark_delivered', 'DELIVERED_TO_PROVIDER'],
     ]);
-    expect(log.every((e) => e.detail.email_order_id === rec.order.id && e.review_state === null)).toBe(true);
+    expect(log.every((e) => e.detail.email_order_id === rec.order.id)).toBe(true);
+    expect(log.map((e) => e.review_via)).toEqual(['replaced', null]);
     // Applied once: a second run changes nothing.
     expect(await automations.applyOrderUpdates(prisma, user.id, SETTINGS)).toMatchObject({ delivered: 0, toProvider: 0 });
   });
@@ -152,9 +153,9 @@ describe('cash-out deliveries from email', () => {
     expect(old.undone_at).not.toBeNull();
     const undo = await prisma.activityLog.findFirst({ where: { reverts_id: wrong.id } });
     expect(undo).toMatchObject({ source: 'email', review_state: 'confirmed', review_via: 'repair' });
-    // The sale's new steps wait in To check.
+    // The sale's latest step waits in To check.
     const open = await prisma.activityLog.findMany({ where: { user_id: user.id, source: 'email', review_state: null, undone_at: null, record_type: 'sale' } });
-    expect(open.map((e) => e.detail.action).sort()).toEqual(['add_outbound_tracking', 'mark_delivered']);
+    expect(open.map((e) => e.detail.action).sort()).toEqual(['mark_delivered']);
 
     // Nothing left to repair.
     expect(await automations.repairCashoutDeliveries(prisma, user.id, SETTINGS)).toBe(0);

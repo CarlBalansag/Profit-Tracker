@@ -102,6 +102,19 @@ describe('Automation page', () => {
     expect(mocks.success).toHaveBeenCalledWith("4 marked as looking right. They're in Done.");
   });
 
+  it("says where the item is today, so an old step isn't read as its status now", () => {
+    const record = { purchase: { ...questRecord.purchase, receiving_status: 'ON_HAND', sold_qty: 1, kept_qty: 2, cancelled: false }, sale: null };
+    setQuery({ data: page([{ ...tracking, record, review_state: 'confirmed', review_via: 'replaced' }, receipt]) });
+    show();
+    expect(screen.getByText('Moved on since')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Revert: Added tracking/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Details: Added tracking/ }));
+    expect(within(screen.getByRole('dialog')).getByText('On Hand, 1 of 2 sold')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Details: Receipt received/ }));
+    expect(within(screen.getByRole('dialog')).getByText(/^Now:/)).toHaveTextContent('Now: Waiting for Payment');
+  });
+
   it('Revert asks first and takes the change back; a set-aside order says it is business', async () => {
     mocks.revert.mockResolvedValue({ rejected: true });
     setQuery({ data: page([link, sorted]) });
