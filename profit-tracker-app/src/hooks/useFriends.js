@@ -84,6 +84,16 @@ export const useFriendsFeed = ({ type = 'all', handle = '', q = '' } = {}) => us
   placeholderData: (previous) => previous,
 });
 
+// You and the people who share profit with you, ranked for the UTC week,
+// month or year. A changed period keeps the old ranking up until it loads.
+export const useFriendsBoard = (period = 'month') => useQuery({
+  queryKey: ['friends', 'board', period],
+  queryFn: () => call(`/api/friends/board?period=${encodeURIComponent(period)}`),
+  staleTime: STALE,
+  retry,
+  placeholderData: (previous) => previous,
+});
+
 // Who sent an invite link, before anything is shared. Kept apart from the
 // ['friends'] keys so accepting doesn't ask again about a link now used up.
 export const useFriendInvite = (token) => useQuery({
