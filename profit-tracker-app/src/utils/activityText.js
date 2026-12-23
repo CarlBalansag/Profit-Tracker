@@ -207,6 +207,7 @@ function linkNoun(row) {
   return {
     inventory: 'purchase', expense: 'expense', recurringExpense: 'recurring expense', cashoutConnection: 'cashout connection', account: 'store account',
     cashoutCommitment: 'commitment', cashoutItemMatch: 'matched item', importBatch: 'import', taxForm1099K: '1099-K form',
+    cardBill: 'card bill', cardPayment: 'card payment',
   }[row.model] || 'record';
 }
 

@@ -589,6 +589,17 @@ async function undoChange(tx, userId, entry, source) {
   const skipped = new Set();
   for (const change of rows) {
     const row = current.get(`${change.model}:${change.id}`) || null;
+    // A card payment's "bill paid" mark can be changed on the To-Do list too.
+    // One changed there since stays as it is; the payment is still undone.
+    if (change.model === 'todoState' && entry.record_type === 'card_payment') {
+      const intact = change.op === 'delete'
+        ? !await tx.todoState.findFirst({ where: { user_id: userId, key: change.row.values.key }, select: { id: true } })
+        : row && row.user_id === userId && (change.op === 'update'
+          ? Object.entries(change.fields).every(([key, f]) => sameValue(row[key], f.after))
+          : rowMatches(change.model, row, change.row));
+      if (!intact) skipped.add(change);
+      continue;
+    }
     const owner = change.model === 'sales' ? (row ? ownerOf.get(row.inventory_id) : null) : row?.user_id;
     if (change.op === 'delete') {
       if (row) throw requestError(409, refused);
@@ -627,6 +638,13 @@ async function undoChange(tx, userId, entry, source) {
         || applied.some((c) => c.model === m && c.id === id && c.op === 'update' && c.fields[field]);
       const left = users.filter((u) => !handled(u.id)).length;
       if (left) throw requestError(409, `This ${labelFor(entry.record_type)} is used by ${left} ${USED_BY[m] || 'records'} now, so undo can't remove it. Remove it from its own page instead.`);
+    }
+    // Later payments to the same bill count on the balance and paid mark this
+    // one may have set, so they are undone newest first.
+    if (change.model === 'cardPayment') {
+      const { payment_method_id, due_date, created_at } = current.get(`cardPayment:${change.id}`);
+      const later = await tx.cardPayment.findFirst({ where: { user_id: userId, payment_method_id, due_date, created_at: { gt: created_at } }, select: { id: true } });
+      if (later && !removing.has(`cardPayment:${later.id}`)) throw requestError(409, 'Another payment to this bill was recorded after this one. Undo that one first.');
     }
     if (change.model === 'inventory') {
       if (salesOn.has(change.id)) throw requestError(409, 'This purchase has sales recorded since, so it can\'t be removed. Delete those first.');

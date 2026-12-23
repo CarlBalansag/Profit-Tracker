@@ -1019,7 +1019,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('list_card_bills', {
-    description: 'Every credit card\'s bills: what the statement said, how much of it is reselling, what was paid and what is left. Without month: each card\'s next bill, plus earlier ones that have a balance or payment recorded and are still open, ones missed in the last 5 days, and ones paid in the last 31 days. Use month for any older bill. With month: the bills due in that month. '
+    description: 'Every credit card\'s bills: what the statement said, how much of it is reselling, what was paid and what is left. Without month: each card\'s next bill, plus earlier ones with a balance that isn\'t covered yet, ones paid (or partly paid with no balance known) in the last 31 days, and ones missed in the last 5 days. Use month for any older bill. With month: the bills due in that month. '
       + 'Every credit card is listed; one with no due day set and nothing recorded has status "unconfigured" and due_date null. '
       + 'statement_balance and minimum_due are null until told (record_card_payment). reselling_net_to_pay is get_card_net_to_pay\'s calculation, but over the bill\'s own statement cycle (reselling_period) instead of a calendar month, so the two differ; it counts purchases, shipping labels and store refunds, not manual expenses. personal_remainder = statement_balance - reselling_net_to_pay: the rest of the statement, manual expenses and anything not in the tracker included. '
       + 'amount_paid adds up the recorded payments (payments lists them); remaining_due = statement_balance - amount_paid, never below 0. '
@@ -1039,9 +1039,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
 
   server.registerTool('record_card_payment', {
     description: 'Record a payment the user already made to a credit card. It moves no money and is not an expense or a cost: the purchases on the card are already counted. Partial payments add up. '
-      + 'due_date says which bill it paid; left out, it is an earlier bill whose recorded statement balance is still short, else the first bill due on or after the payment date -- so pass due_date for a late payment. '
-      + 'Give statement_balance (and minimum_due) when known: it is saved on that bill, and once payments cover it the bill is marked paid on the To-Do list and Credit Card page by itself. mark_bill_paid true marks it paid whatever the balance; false never marks it. '
-      + 'Pass external_id (the bank/card/Copilot transaction id) when importing: a payment with that id already recorded comes back with already_recorded: true and nothing is saved. A payment shows on two statements, the card\'s and the bank\'s: record it once. Logged in Activity; undo_activity takes back the payment, the balance it set and the paid mark.',
+      + 'due_date says which bill it paid; left out, it is an earlier bill whose recorded statement balance is still short, else the first bill due on or after the payment date -- so pass due_date for a late payment. A statement_balance different from the one saved never replaces it unless due_date is given. '
+      + 'Give statement_balance (and minimum_due) when known: it is saved on that bill, and once payments cover it the bill is marked paid on the To-Do list and Credit Card page by itself. If a higher balance is given later, a bill that was covered opens again. mark_bill_paid true marks it paid whatever the balance; false never marks it. '
+      + 'Pass external_id (the bank/card/Copilot transaction id) when importing: a payment with that id already recorded comes back with already_recorded: true and nothing is saved. A payment shows on two statements, the card\'s and the bank\'s: record it once. Logged in Activity; undo_activity takes back the payment, the balance it set and the paid mark; several payments to one bill are undone newest first.',
     inputSchema: z.object({
       card: z.string().min(1).max(200).describe('Existing credit card name, or its last 4 digits.'),
       amount: z.number().positive().refine((n) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6 && n >= 0.01, 'amount must be in whole cents'),
@@ -1063,6 +1063,10 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         client.todoState.findFirst({ where: { user_id: userId, key: cardBills.billKey(pm.id, dueDate) } }),
       ]);
       return { bill, payments, state };
+    };
+    const hasRecords = async (client, pm, dueDate) => {
+      const { bill, payments } = await billOf(client, pm, dueDate);
+      return Boolean(bill || payments.length);
     };
     const answer = async (payment, extra) => {
       const [pm, from] = await Promise.all([payment.payment_method_id, payment.paid_from_id]
@@ -1095,7 +1099,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         await tx.$queryRaw`SELECT id FROM "PaymentMethod" WHERE id = ${pm.id} FOR UPDATE`;
         // A card with no due day can still have a payment for a due date given.
         const dueDate = !pm.due_day && due_date ? due_date
-          : due_date ? cardBills.resolveDueDate(pm, due_date, { today }) : await cardBills.defaultDueDate(tx, pm, { today, date });
+          : due_date ? cardBills.resolveDueDate(pm, due_date, { today, recorded: await hasRecords(tx, pm, due_date) })
+            : await cardBills.defaultDueDate(tx, pm, { today, date, balance: statement_balance });
         const { result, activity: entry } = await track(tx, {
           action: 'create', recordType: 'card_payment', productName: pm.name,
           recordId: (made) => made.id,
@@ -1109,6 +1114,11 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
             ...(minimum_due !== undefined ? { minimum_due } : {}),
           };
           const before = await billOf(tx, pm, dueDate);
+          const saved = before.bill?.statement_balance;
+          if (!due_date && statement_balance !== undefined && saved !== null && saved !== undefined && !decimal(saved).equals(decimal(statement_balance))) {
+            throw writeError(`${pm.name}'s bill due ${dueDate} already has a statement balance of $${decimal(saved).toFixed(2)}. Pass due_date to say which bill this is, or to correct that balance.`);
+          }
+          const wasCovered = cardBills.billSummary(before.bill, before.payments, false).status === 'paid';
           if (Object.keys(said).length) {
             if (before.bill) await tx.cardBill.update({ where: { id: before.bill.id }, data: said });
             else await tx.cardBill.create({ data: { user_id: userId, payment_method_id: pm.id, due_date: dueDate, ...said } });
@@ -1117,6 +1127,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
             data: {
               user_id: userId, payment_method_id: pm.id, due_date: dueDate, amount, date,
               paid_from_id: from?.id || null, external_id: externalId, notes: notes?.trim() || null,
+              // Set after the lock: the database's own default is when the
+              // transaction began, which can be before a payment it waited for.
+              created_at: new Date(),
             },
           });
           const now = await billOf(tx, pm, dueDate);
@@ -1128,6 +1141,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
               create: { user_id: userId, key, state: 'done', until: null },
               update: { state: 'done', until: null },
             });
+          } else if (now.state?.state === 'done' && wasCovered && !covered && mark_bill_paid !== true) {
+            // Covered until this higher balance: it is open again.
+            await tx.todoState.delete({ where: { id: now.state.id } });
           }
           return made;
         });
@@ -3140,7 +3156,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
 
   server.registerTool('get_profit_report', {
     description: 'Profit over a date range, in total and by month, buyer (the sale\'s marketplace/cashout), store, card or product. Use this instead of adding up list_sales. '
-      + 'For the totals and each group: sale_count (sale records, one per item), units_sold, gross_revenue (price x qty), fees (platform fees on the sale), shipping (labels on the sale), refunds_to_buyers, net_revenue (gross_revenue - fees - shipping - refunds_to_buyers), cost_of_units_sold (purchase tax, purchase fees and inbound shipping already included), gross_profit (net_revenue - cost_of_units_sold), expenses (manual business expenses dated in the range), net_profit (gross_profit - expenses). '
+      + 'For the totals and each group: sale_count (sale records, one per item), units_sold (quantity sold; get_item_profit leaves out units a buyer returned), gross_revenue (price x qty), fees (platform fees on the sale), shipping (labels on the sale), refunds_to_buyers, net_revenue (gross_revenue - fees - shipping - refunds_to_buyers), cost_of_units_sold (purchase tax, purchase fees and inbound shipping already included), gross_profit (net_revenue - cost_of_units_sold), expenses (manual business expenses dated in the range), net_profit (gross_profit - expenses). '
       + 'realized_gross_profit is from sales paid or partly paid, unpaid_gross_profit from sales not paid yet; realized_net_profit = realized_gross_profit - expenses. A short-paid sale counts whole as realized. Card cashback is separate: cashback, net_profit_with_cashback, and realized_net_profit_with_cashback (cashback on the paid sales only). roi_pct is net_profit / cost_of_units_sold x 100 and roi_with_cashback_pct the same with cashback, null when nothing was spent. (get_item_profit\'s net_profit and roi_pct include cashback and no expenses.) '
       + 'Expenses go to their month (group_by month) or the card that paid them (group_by card). They don\'t belong to a buyer, store or product, so for those groupings, and for an expense with no card, they are only in the totals, as expenses and unallocated_expenses; group net_profit is then before them. '
       + 'date_basis sale_date (default) places a sale by its sale date; payout_date by the day it was paid, which leaves out unpaid sales (unpaid_excluded counts the ones sold in the range). Expenses always use their own date. '
@@ -3257,7 +3273,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       + 'ALREADY RECORDED: payouts in the books that add up to the amount (to within $0.01) and, when date is given, were paid within date_window_days of it -- one recorded deposit, all one payer paid that day, a multi-item sale, a single sale, or a few of one day\'s sales when it had ten or fewer (match_reason says which). Sales that were part of a bigger deposit with its own payout_reference don\'t count: they are only mentioned in part_of_other_deposits. If there are any, possible_duplicate is true, warning says so, already_recorded lists them, and exact and closest are empty: sales that merely add up to the same amount are under unpaid_candidates. Don\'t record it again unless the user confirms it is a different deposit. '
       + 'OTHERWISE exact lists combinations of unpaid sales whose expected payout adds up to the deposit, one payer before several, then fewest sales, then oldest; only when there is none, closest lists the nearest sums with the difference. Each list has at most max_results combinations (default 5, at most 20), each of at most max_sales sales. '
       + 'Candidates are sales mark_sale_paid would accept -- unpaid, not cancelled/returned/disputed, at a payable status (or already PAID with no payment recorded) -- sold on or before the deposit date. Short-paid (partial) sales and sales not yet shipped are left out and counted under excluded. '
-      + 'payer narrows everything, the already-recorded check included, to one buyer, cash-out or marketplace (payer_matched says which it took it for). It takes a name or the bank\'s own label: a label is recognised once a payout_reference containing it was saved on a payout from that payer (payer_matched_by payout_reference), so save the bank text as payout_reference in mark_sale_paid. Recorded deposits near the date whose payout_reference is in payer but whose amount differs are listed in same_reference. platform does the same by marketplace/cashout name, and decides when both are given; account narrows the unpaid sales to the platforms that have paid into that account before (ignored if none have). Read-only: records nothing.',
+      + 'payer narrows everything, the already-recorded check included, to one buyer, cash-out or marketplace (payer_matched says which it took it for). It takes a name or the bank\'s own label, without numbers that change each time ("Coinflow", not "COINFLOW 9920"): a label is recognised once a payout_reference containing it was saved on a payout from that payer (payer_matched_by payout_reference), so save the bank text as payout_reference in mark_sale_paid. Recorded deposits near the date whose payout_reference is in payer but whose amount differs are listed in same_reference. platform does the same by marketplace/cashout name, and decides when both are given; account narrows the unpaid sales to the platforms that have paid into that account before (ignored if none have). Read-only: records nothing.',
     inputSchema: z.object({
       amount: z.number().positive(),
       date: strictDate.optional().describe('The day the deposit arrived. Give it whenever you know it: without it, any past payout of this amount counts as already recorded.'),
@@ -3596,7 +3612,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   server.registerTool('list_cashout_commitments', {
     description: 'List this account\'s cashout commitments -- pledges already made to send units for a deal line item, at a price locked in regardless of later price changes. One row per purchase: buying more of an item already committed adds a row whose units are added to the same provider commitment when its tracking is added. quantity is that one purchase\'s units; provider_commitment_units_total is the units of the whole provider commitment, across every purchase in it (commitment_total is the old name for the same number; neither is money). '
       + 'Each row keeps what the deal was after it has ended: deal_name, item_name, item_identifiers (asin, upc, model, sku; null when the cashout never gave one), unit_payout (dollars per unit), locked_payout (the same, once committed; null while pending or withdrawn), expected_payout_total (unit_payout x quantity), and deal_expires_at with deal_expired. deal_expires_at is when the deal itself ends; no cashout gives an arrival deadline, so due_date is null: read deal_notes for one. deal_active says whether the deal was still listed when that cashout was last checked (null when its list was never saved). ship_to_address and delivery_restriction are read from deal_notes. purchase_id, order_number, sale_id, sale_status and payout_status are the logged purchase and its sale (null when none was logged). cashout is the name shown, cashout_provider the code (eb, la, p4d). '
-      + '"pending" rows are logged but not committed yet; commit_error says why one couldn\'t be (e.g. limit reached -- contact the cashout). Read from our own records (which also carry tracking info the provider itself can\'t give back), not a live provider call.',
+      + '"committing" means a commit was started and not confirmed by the cashout yet; the Commitments page checks it. "pending" rows are logged but not committed yet; commit_error says why one couldn\'t be (e.g. limit reached -- contact the cashout). Read from our own records (which also carry tracking info the provider itself can\'t give back), not a live provider call.',
     inputSchema: {
       cashout: z.string().optional().describe('Filter to one connected cashout by display name or provider (case-insensitive, partial match).'),
       status: z.enum(['active', 'pending', 'withdrawn']).optional().describe('Omit for all.'),

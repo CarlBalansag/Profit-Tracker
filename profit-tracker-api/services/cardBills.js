@@ -12,7 +12,7 @@ const { monthlyDates } = require('./todos');
 const { computeCardWindows } = require('./cardNetToPay');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const RECENTLY_PAID_DAYS = 31;
+const RECENT_DAYS = 31;
 // As long as the To-Do list keeps a missed bill up (todos.js cardOverdueShown).
 const MISSED_SHOWN_DAYS = 5;
 
@@ -29,7 +29,9 @@ function ordinal(n) {
 
 // The due date a caller means: the one given, checked against the card's due
 // day (the month's last day when it is short), else the next one from `from`.
-function resolveDueDate(card, dueDate, { today, from = today }) {
+function resolveDueDate(card, dueDate, { today, from = today, recorded = false }) {
+  // Already has a payment or balance (the due day may have changed since).
+  if (dueDate && recorded) return dueDate;
   if (!card.due_day) throw badRequest(`${card.name} has no due day set. Add one first (update_payment_method, or Settings > Data Setup).`);
   if (!dueDate) return monthlyDates(card.due_day, from).next;
   const [y, m, d] = dueDate.split('-').map(Number);
@@ -144,10 +146,15 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
         cycle: statementCycle(pm, dueDate),
       };
       const status = presentBill(pm, dueDate, { ...facts, resellingNet: 0 }).status;
+      const lastTouched = [dueDate, ...facts.payments.map((p) => p.date)].sort().pop();
+      const recent = lastTouched >= addDays(today, -RECENT_DAYS);
+      // Without a balance a bill can never be known to be covered, so it drops
+      // off in time like a paid one instead of staying open for good.
+      const knownOpen = facts.bill?.statement_balance !== null && facts.bill?.statement_balance !== undefined;
       if (!includePaid && status === 'paid') continue;
       if (month ? !dueDate.startsWith(month) : dueDate !== near.next && !(status === 'paid'
-        ? dueDate >= addDays(today, -RECENTLY_PAID_DAYS)
-        : recorded.has(dueDate) || dueDate >= addDays(today, -MISSED_SHOWN_DAYS))) continue;
+        ? recent
+        : knownOpen || (recorded.has(dueDate) && recent) || dueDate >= addDays(today, -MISSED_SHOWN_DAYS))) continue;
       found.push({ pm, dueDate, facts });
     }
   }
@@ -159,8 +166,9 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
 }
 
 // The bill a new payment goes to when none is named: an earlier one the tracker
-// knows is still short, else the next one due on or after the payment.
-async function defaultDueDate(tx, card, { today, date }) {
+// knows is still short, else the next one due on or after the payment. A
+// statement balance that isn't the earlier bill's is a newer statement's.
+async function defaultDueDate(tx, card, { today, date, balance }) {
   const next = resolveDueDate(card, null, { today, from: date });
   const { previous } = monthlyDates(card.due_day, date);
   const [bill, payments, state] = await Promise.all([
@@ -169,6 +177,7 @@ async function defaultDueDate(tx, card, { today, date }) {
     tx.todoState.findFirst({ where: { user_id: card.user_id, key: billKey(card.id, previous), state: 'done' } }),
   ]);
   if (state || bill?.statement_balance === null || bill?.statement_balance === undefined) return next;
+  if (balance !== undefined && !decimal(balance).equals(decimal(bill.statement_balance))) return next;
   const paid = payments.reduce((sum, p) => sum.plus(decimal(p.amount)), decimal(0));
   return paid.lessThan(decimal(bill.statement_balance)) ? previous : next;
 }

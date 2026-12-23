@@ -214,9 +214,10 @@ function matchDeposit(sales, {
     if (!found.ids.size && !platform) {
       throw Object.assign(new Error(`No buyer, cash-out or marketplace matching "${payer}" has a sale, and no saved payout reference has it. Pass one of these as platform instead, or leave payer out: ${found.known.join(', ') || '(none)'}.`), { toolError: true });
     }
-    payerMatched = found.names;
-    payerMatchedBy = !found.ids.size ? null : found.byReference ? 'payout_reference' : 'name';
-    if (!platform || scope.some(isPayer)) scope = scope.filter(isPayer);
+    const used = found.ids.size > 0 && (!platform || scope.some(isPayer));
+    payerMatched = used ? found.names : [];
+    payerMatchedBy = !used ? null : found.byReference ? 'payout_reference' : 'name';
+    if (used) scope = scope.filter(isPayer);
   }
 
   const { recorded, parts, sameReference } = alreadyRecorded(scope, { target, depositDay, windowDays, memo: squash(payer) });

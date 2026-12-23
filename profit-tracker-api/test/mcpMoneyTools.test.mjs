@@ -234,6 +234,8 @@ describe('match_deposit: already recorded, and payer', () => {
     const both = (await callTool('match_deposit', { amount: 77, date: '2026-10-08', payer: 'Challeng', platform: 'Tradepost' })).data;
     expect(both).toMatchObject({ payer_matched: [], payer_matched_by: null });
     expect(both.exact[0].sale_ids).toEqual([open]);
+    // A real payer that platform overrode is not reported as used.
+    expect((await callTool('match_deposit', { amount: 77, date: '2026-10-08', payer: 'QA Marketplace', platform: 'Tradepost' })).data).toMatchObject({ payer_matched: [], payer_matched_by: null });
     // Same reference, other amount: shown, but not called a duplicate.
     const memo = (await callTool('match_deposit', { amount: 77, date: '2026-08-08', payer: 'COINFLOW 000123' })).data;
     expect(memo.possible_duplicate).toBe(false);

@@ -118,6 +118,51 @@ describe('record_card_payment', () => {
     expect(harness.db.cardBill).toEqual([]);
   });
 
+  it('never replaces a saved balance on a bill that was not named', async () => {
+    card().due_day = 10;
+    await pay({ date: '2026-10-05', amount: 100, statement_balance: 1000 });
+    const next = (await pay({ date: '2026-10-20', amount: 1100, statement_balance: 1100 })).data;
+    expect(next).toMatchObject({ due_date: '2026-11-10', bill: { status: 'paid', statement_balance: 1100 } });
+    expect((await bills({ month: '2026-10' }))[0]).toMatchObject({ statement_balance: 1000, amount_paid: 100, status: 'partial' });
+    const refused = await pay({ date: '2026-11-08', amount: 5, statement_balance: 1200 });
+    expect(refused.data).toContain('Pass due_date');
+    expect(harness.db.cardPayment).toHaveLength(2);
+    // Named, it is a correction, and the bill opens again.
+    expect((await pay({ date: '2026-11-08', amount: 50, statement_balance: 1200, due_date: '2026-11-10' })).data.bill)
+      .toMatchObject({ status: 'partial', remaining_due: 50, marked_paid_in_todo: false });
+  });
+
+  it('undoes payments to one bill newest first', async () => {
+    const first = (await pay({ amount: 300, statement_balance: 500 })).data;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const second = (await pay({ amount: 200 })).data;
+    const undo = (id) => callTool('undo_activity', { activity_id: id, confirm: true });
+    expect((await undo(first.activity_id)).data).toContain('Undo that one first');
+    expect((await bills())[0]).toMatchObject({ status: 'paid', statement_balance: 500, amount_paid: 500 });
+    expect((await undo(second.activity_id)).isError).toBe(false);
+    expect((await bills())[0]).toMatchObject({ status: 'partial', remaining_due: 200 });
+    expect((await undo(first.activity_id)).isError).toBe(false);
+    expect((await bills())[0]).toMatchObject({ status: 'unpaid', statement_balance: null });
+  });
+
+  it('can still be undone after the paid mark was taken off on the To-Do list', async () => {
+    const { activity_id } = (await pay({ amount: 500, statement_balance: 500 })).data;
+    harness.db.todoState.length = 0;
+    expect((await callTool('undo_activity', { activity_id, confirm: true })).isError).toBe(false);
+    expect(harness.db.cardPayment).toEqual([]);
+    expect(harness.db.cardBill).toEqual([]);
+  });
+
+  it('old bills with no balance known drop off the list, known short ones stay', async () => {
+    const old = [1, 2, 3].map((n) => `2026-0${n}-10`);
+    old.forEach((due_date, i) => harness.db.cardPayment.push({ id: `old-${i}`, user_id: harness.ids.user, payment_method_id: harness.ids.card, due_date, date: due_date, amount: 5, paid_from_id: null, external_id: null, notes: null, created_at: new Date() }));
+    expect((await bills({ card: '1005' })).map((b) => b.due_date)).toEqual([due]);
+    harness.db.cardBill.push({ id: 'b-old', user_id: harness.ids.user, payment_method_id: harness.ids.card, due_date: old[1], statement_balance: 50, minimum_due: null });
+    expect((await bills({ card: '1005' })).map((b) => b.due_date)).toEqual([old[1], due]);
+    // The due day changed since: the recorded bill still takes a payment.
+    expect((await pay({ amount: 45, due_date: old[1] })).data.bill).toMatchObject({ status: 'paid', amount_paid: 50 });
+  });
+
   it('mark_bill_paid decides when given', async () => {
     expect((await pay({ statement_balance: 100, mark_bill_paid: false })).data.bill).toMatchObject({ status: 'paid', marked_paid_in_todo: false });
     harness.db.cardPayment.length = 0;
