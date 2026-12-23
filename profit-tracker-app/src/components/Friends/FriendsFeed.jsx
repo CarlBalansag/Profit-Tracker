@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { motion } from 'motion/react';
 import { useFriendsFeed } from '../../hooks/useFriends';
 import { feedDayLabel, money, signedMoney } from './friendsFormat';
 import { Shared } from './FriendBits';
@@ -28,12 +29,12 @@ const Message = ({ children, tone = 'text-[var(--dp-text-secondary)]' }) => (
   <div className={`${PANEL} p-8 text-center text-sm ${tone}`}>{children}</div>
 );
 
-const Amount = ({ item }) => (
-  <>
-    <span className="block font-semibold tabular-nums text-[var(--dp-text-primary)]">{money(item.total)}</span>
-    <span className="block text-xs tabular-nums text-[var(--dp-text-label)]">{item.quantity} × {money(item.unit_price)}</span>
-  </>
-);
+// A row fades in when it first shows (Show more, a new filter); rows already
+// on screen keep their place.
+const MotionTr = motion.tr;
+const MotionArticle = motion.article;
+const FADE = { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: 0.35, ease: 'easeOut' } };
+const NUM = 'px-3 py-3 text-center tabular-nums';
 
 const Profit = ({ item }) => (item.kind === 'sale'
   ? <Shared value={item.profit} render={signedMoney} tone={profitTone(item.profit)} />
@@ -46,29 +47,33 @@ function FeedTable({ days }) {
         <thead>
           <tr className="border-b border-[color:var(--dp-border)] text-[12px] font-semibold uppercase tracking-wider text-[var(--dp-text-label)]">
             <th className="px-4 py-3">Friend</th>
-            <th className="px-3 py-3">Type</th>
+            <th className="px-3 py-3 text-center">Type</th>
             <th className="px-3 py-3">Product</th>
-            <th className="px-3 py-3">Where</th>
-            <th className="px-3 py-3 text-right">Amount</th>
-            <th className="py-3 pl-3 pr-4 text-right">Profit</th>
+            <th className="px-3 py-3 text-center">Where</th>
+            <th className="whitespace-nowrap px-3 py-3 text-center">Qty</th>
+            <th className="whitespace-nowrap px-3 py-3 text-center">Unit price</th>
+            <th className="px-3 py-3 text-center">Amount</th>
+            <th className="py-3 pl-3 pr-4 text-center">Profit</th>
           </tr>
         </thead>
         {days.map((day) => (
           <tbody key={day.key} className="divide-y divide-[color:var(--dp-border)] border-b border-[color:var(--dp-border)] last:border-b-0">
             <tr className="bg-[var(--dp-neutral-bg)]">
-              <th colSpan={6} scope="colgroup" data-testid="feed-day" className="px-4 py-2 text-xs font-semibold text-[var(--dp-text-secondary)]">{feedDayLabel(day.key)}</th>
+              <th colSpan={8} scope="colgroup" data-testid="feed-day" className="px-4 py-2 text-xs font-semibold text-[var(--dp-text-secondary)]">{feedDayLabel(day.key)}</th>
             </tr>
             {day.items.map((item) => (
-              <tr key={`${item.kind}-${item.id}`}>
+              <MotionTr key={`${item.kind}-${item.id}`} {...FADE}>
                 <td className="whitespace-nowrap px-4 py-3">
                   <Link to={`/friends/${item.person.handle}`} className="font-semibold text-[var(--dp-text-primary)] hover:underline">{item.person.display_name}</Link>
                 </td>
-                <td className="px-3 py-3"><KindTag kind={item.kind} /></td>
+                <td className="px-3 py-3 text-center"><KindTag kind={item.kind} /></td>
                 <td className="max-w-[22rem] px-3 py-3 font-medium text-[var(--dp-text-primary)]"><span className="line-clamp-2">{item.product_name}</span></td>
-                <td className="px-3 py-3 text-[var(--dp-text-secondary)]">{item.where || '—'}</td>
-                <td className="px-3 py-3 text-right"><Amount item={item} /></td>
-                <td className="py-3 pl-3 pr-4 text-right"><Profit item={item} /></td>
-              </tr>
+                <td className="px-3 py-3 text-center text-[var(--dp-text-secondary)]">{item.where || '—'}</td>
+                <td className={`${NUM} text-[var(--dp-text-primary)]`}>{item.quantity}</td>
+                <td className={`${NUM} text-[var(--dp-text-secondary)]`}>{money(item.unit_price)}</td>
+                <td className={`${NUM} font-semibold text-[var(--dp-text-primary)]`}>{money(item.total)}</td>
+                <td className="py-3 pl-3 pr-4 text-center"><Profit item={item} /></td>
+              </MotionTr>
             ))}
           </tbody>
         ))}
@@ -84,7 +89,7 @@ function FeedCards({ days }) {
         <section key={day.key} className="space-y-2">
           <h3 data-testid="feed-day" className="px-1 text-xs font-semibold uppercase tracking-wider text-[var(--dp-text-label)]">{feedDayLabel(day.key)}</h3>
           {day.items.map((item) => (
-            <article key={`${item.kind}-${item.id}`} className={`${PANEL} space-y-2 p-3.5`}>
+            <MotionArticle key={`${item.kind}-${item.id}`} className={`${PANEL} space-y-2 p-3.5`} {...FADE}>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 {/* The padding and negative margin give the name a 44px tap area without moving anything. */}
                 <Link to={`/friends/${item.person.handle}`} className="-my-3 min-w-0 truncate py-3 font-semibold text-[var(--dp-text-primary)]">{item.person.display_name}</Link>
@@ -108,7 +113,7 @@ function FeedCards({ days }) {
                   </div>
                 )}
               </dl>
-            </article>
+            </MotionArticle>
           ))}
         </section>
       ))}
@@ -148,7 +153,7 @@ function Feed({ people, wide }) {
         <p className="text-sm font-semibold text-[var(--dp-text-primary)]">Nothing matches these filters</p>
         <button type="button" onClick={clear} className="page-btn page-btn-secondary">Clear filters</button>
       </div>
-    ) : <Message>Nothing shared in the last 60 days.</Message>;
+    ) : <Message>Nothing shared in the last 30 days.</Message>;
   } else {
     body = (
       <div aria-busy={feed.isPlaceholderData} className={`space-y-3 transition-opacity ${feed.isPlaceholderData ? 'opacity-60' : ''}`}>

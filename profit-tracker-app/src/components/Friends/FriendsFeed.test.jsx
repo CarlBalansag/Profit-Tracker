@@ -63,13 +63,20 @@ describe('FriendsFeed', () => {
     mount();
     const table = await screen.findByRole('table');
     const headers = within(table.querySelector('thead')).getAllByRole('columnheader').map((th) => th.textContent);
-    expect(headers).toEqual(['Friend', 'Type', 'Product', 'Where', 'Amount', 'Profit']);
+    expect(headers).toEqual(['Friend', 'Type', 'Product', 'Where', 'Qty', 'Unit price', 'Amount', 'Profit']);
     const saleRow = screen.getByText('Sale s1').closest('tr');
     expect(within(saleRow).getByText('Not shared')).toBeInTheDocument();
-    expect(within(saleRow).getByText('$350')).toBeInTheDocument();
+    expect(within(saleRow).getAllByText('$350')).toHaveLength(2);
     const buyRow = screen.getByText('Buy b1').closest('tr');
-    expect(within(buyRow).getByText('2 × $450')).toBeInTheDocument();
     expect(within(buyRow).getByRole('link', { name: 'Maya Chen' })).toHaveAttribute('href', '/friends/maya');
+  });
+
+  it('wide: Qty, Unit price and Amount have their own columns', async () => {
+    pages['/api/friends/feed?type=all'] = { items: [buy('b1', day(0), { quantity: 3, unit_price: 25, total: 75 })], next_cursor: null };
+    mount();
+    const row = (await screen.findByText('Buy b1')).closest('tr');
+    const cells = within(row).getAllByRole('cell').map((td) => td.textContent);
+    expect(cells.slice(4, 8)).toEqual(['3', '$25', '$75', '—']);
   });
 
   it('phone: one card per item', async () => {
@@ -84,6 +91,9 @@ describe('FriendsFeed', () => {
   it('Buys and a friend change what is asked for', async () => {
     mount();
     await waitFor(() => expect(feedCalls()).toContain('/api/friends/feed?type=all'));
+    // The viewer's own day goes with every read: the feed covers their last 30 days.
+    const sent = apiFetch.mock.calls.map(([path]) => path).find((path) => path.startsWith('/api/friends/feed'));
+    expect(sent).toBe(`/api/friends/feed?type=all&today=${day(0)}`);
     // Everyone you follow is in the picker, by name, even someone who has paused.
     expect(within(screen.getByLabelText('Friend')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Everyone', 'Alex Kim', 'Dev Patel', 'Maya Chen']);
     fireEvent.click(screen.getByRole('button', { name: 'Buys' }));
@@ -126,9 +136,9 @@ describe('FriendsFeed', () => {
     expect(screen.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('with no filters and nothing shared lately, says so', async () => {
+  it('says when nothing was shared in the last 30 days', async () => {
     mount();
-    expect(await screen.findByText('Nothing shared in the last 60 days.')).toBeInTheDocument();
+    expect(await screen.findByText('Nothing shared in the last 30 days.')).toBeInTheDocument();
   });
 
   it('says when nobody shares buys or sales, without asking the server', async () => {
