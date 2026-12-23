@@ -20,6 +20,7 @@ const {
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const {
   cents, windowFor, summarize, latestOf, mostBought, lastActive, colorsFor, rankRows, trendLines, buyingItems,
+  dailySeries, placeTotals, topProducts, bestFlips, bothBought,
 } = require('./friendsStats');
 
 const DEFAULT_SETTINGS = Object.freeze({ default_buys: true, default_sales: true, default_profit: false, buy_delay_minutes: 0, paused: false });
@@ -524,8 +525,42 @@ async function boardFor(db, viewerId, win, now = new Date()) {
   };
 }
 
+// --- A friend's page: their last 30 days in charts and lists ---------------
+
+const ONLY_BUYS = Object.freeze({ buys: true, sales: false, profit: false });
+
+// The numbers behind a person page: tiles, a day-by-day series, where they
+// buy and sell, top products, best flips and, when `compare` and they share
+// buys, the products you both bought with each side's average price. The
+// preview of what a follower sees passes `compare: false`, so the follower's
+// own buys are never read. Null when you may not see them.
+async function statsFor(db, viewerId, ownerId, win, now = new Date(), { compare = true } = {}) {
+  const follow = await accessFor(db, viewerId, ownerId);
+  if (!follow) return null;
+  const settings = await loadSettings(db, ownerId);
+  const shares = effectiveShares(follow, settings);
+  const shared = shares.buys || shares.sales;
+  const withMine = Boolean(compare && shares.buys);
+  const people = [{ owner: { id: ownerId }, settings, shares }];
+  if (withMine) people.push({ ...selfPerson(viewerId), shares: ONLY_BUYS });
+  const rows = await windowRows(db, people, win, now);
+  const theirBuys = rows.buys.filter((b) => b.owner_id === ownerId);
+  const theirSales = rows.sales.filter((s) => s.owner_id === ownerId);
+  return {
+    window: { from: win.from, to: win.to },
+    shares,
+    stats: summarize(theirBuys, theirSales, shares),
+    daily: shared ? dailySeries(win.days, theirBuys, theirSales, shares) : null,
+    stores: shares.buys ? placeTotals(theirBuys.map((b) => ({ name: b.store, value: b.total }))) : null,
+    marketplaces: shares.sales ? placeTotals(theirSales.map((s) => ({ name: s.where, value: s.total }))) : null,
+    top_products: shared ? topProducts(theirBuys, theirSales, shares) : null,
+    best_flips: shares.profit ? bestFlips(theirSales) : null,
+    both_bought: withMine ? bothBought(rows.buys.filter((b) => b.owner_id === viewerId), theirBuys) : null,
+  };
+}
+
 module.exports = {
   DEFAULT_SETTINGS, DELAY_CHOICES, PAGE_SIZE,
   loadSettings, accessFor, effectiveShares, itemsFor, visibleFollows, feedFor, boardFor,
-  peopleFor, personHeader,
+  peopleFor, personHeader, statsFor,
 };

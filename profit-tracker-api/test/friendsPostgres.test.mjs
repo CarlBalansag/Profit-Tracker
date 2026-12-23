@@ -1144,6 +1144,118 @@ describe('friends board', () => {
 });
 
 // ---------------------------------------------------------------------------
+// A friend's 30-day stats (friendsView.statsFor)
+// ---------------------------------------------------------------------------
+describe('friend stats', () => {
+  let view;
+  let stats;
+
+  beforeAll(() => {
+    view = require('../services/friendsView');
+    stats = require('../services/friendsStats');
+  });
+  const win = () => stats.windowFor(null, new Date());
+  const statsOf = (viewer = VIEWER, owner = OWNER, options) => view.statsFor(db, viewer, owner, win(), new Date(), options);
+
+  beforeEach(async () => {
+    const walmart = await db.platform.create({ data: { user_id: OWNER, name: 'Walmart', type: 'Vendor' } });
+    const ebay = await db.platform.create({ data: { user_id: OWNER, name: 'eBay', type: 'Marketplace' } });
+    const card = await db.paymentMethod.create({ data: { user_id: OWNER, name: 'Secret Card 1234', type: 'Credit' } });
+    const account = await db.account.create({ data: { user_id: OWNER, platform_id: walmart.id, name: 'secret-account' } });
+    const buyer = await db.buyer.create({ data: { user_id: OWNER, name: 'Buyer Secret' } });
+    const secrets = { notes: 'SECRET-NOTE', order_number: 'ORDER-123', tracking_number: '1Z999SECRET', receipt_url: 'https://receipt.example/x', payment_method_id: card.id, account_id: account.id, vendor_id: walmart.id };
+    const ps5 = await addBuy(OWNER, 'PS5 Pro', { qty: 2, cost: 450, ...secrets });
+    await addBuy(OWNER, 'Switch OLED', { qty: 3, cost: 300, vendor_id: walmart.id });
+    await addSaleFor(ps5, { qty: 1, price: 560, platform_id: ebay.id, buyer_id: buyer.id, notes: 'SALE-SECRET', payout_account: 'PAYOUT-SECRET', paid_at: new Date() });
+    await db.follow.create({ data: { follower_id: VIEWER, followee_id: OWNER, share_buys: true, share_sales: true, share_profit: true } });
+  });
+
+  it('tiles match the People row', async () => {
+    const now = new Date();
+    const row = (await view.peopleFor(db, VIEWER, stats.windowFor(null, now), now)).people[0];
+    const out = await statsOf();
+    expect(out.stats).toEqual(row.stats);
+    expect(out.stats).toEqual({ units_bought: 5, spent: 1800, units_sold: 1, sales: 560, profit: 110, roi: 24.4 });
+    expect(out.shares).toEqual({ buys: true, sales: true, profit: true });
+    expect(out.window).toEqual({ from: win().from, to: win().to });
+  });
+
+  it('daily, stores and marketplaces, as shared', async () => {
+    let out = await statsOf();
+    expect(out.daily).toHaveLength(30);
+    expect(out.daily[29]).toEqual({ date: win().today, spent: 1800, sales: 560, profit: 110 });
+    expect(out.stores).toEqual([{ name: 'Walmart', value: 1800 }]);
+    expect(out.marketplaces).toEqual([{ name: 'eBay', value: 560 }]);
+    expect(out.best_flips).toEqual([{ product_name: 'PS5 Pro', quantity: 1, unit_price: 560, where: 'eBay', date: win().today, roi: 24.4, profit: 110 }]);
+
+    await setFollow({ share_sales: false });
+    out = await statsOf();
+    expect(out.marketplaces).toBeNull();
+    expect(out.best_flips).toBeNull();
+    expect(out.daily.every((d) => d.sales === null && d.profit === null)).toBe(true);
+    expect(out.stores).toEqual([{ name: 'Walmart', value: 1800 }]);
+  });
+
+  it('top products sort by units when profit isn’t shared', async () => {
+    let out = await statsOf();
+    expect(out.top_products.sort).toBe('profit');
+    expect(out.top_products.rows[0]).toMatchObject({ product_name: 'PS5 Pro', units_bought: 2, avg_paid: 450, units_sold: 1, avg_sold: 560, profit: 110 });
+    await setFollow({ share_profit: false });
+    out = await statsOf();
+    expect(out.top_products.sort).toBe('units');
+    expect(out.top_products.rows.map((r) => r.product_name)).toEqual(['Switch OLED', 'PS5 Pro']);
+    expect(out.top_products.rows.every((r) => r.profit === null)).toBe(true);
+    expect(out.best_flips).toBeNull();
+    expect(out.stats.profit).toBeNull();
+  });
+
+  it('you both bought compares your price with theirs', async () => {
+    await addBuy(VIEWER, 'ps5  pro', { qty: 1, cost: 430 });
+    expect((await statsOf()).both_bought).toEqual([{ product_name: 'PS5 Pro', you_paid: 430, they_paid: 450 }]);
+    await setFollow({ share_buys: false });
+    expect((await statsOf()).both_bought).toBeNull();
+  });
+
+  it('the preview never reads the follower’s buys', async () => {
+    // OWNER follows VIEWER; VIEWER looks at what OWNER (the follower) sees of them.
+    await db.follow.create({ data: { follower_id: OWNER, followee_id: VIEWER, share_buys: true, share_sales: true, share_profit: true } });
+    await addBuy(OWNER, 'Lego Set', { qty: 1, cost: 123.45 });
+    await addBuy(VIEWER, 'Lego Set', { qty: 1, cost: 99 });
+    const preview = await statsOf(OWNER, VIEWER, { compare: false });
+    expect(preview.both_bought).toBeNull();
+    expect(preview.stats.units_bought).toBe(1);
+    expect(JSON.stringify(preview)).not.toContain('123.45');
+    // The same call comparing would show it, so the check above can fail.
+    expect(JSON.stringify(await statsOf(OWNER, VIEWER))).toContain('123.45');
+  });
+
+  it('the delay, pauses and blocks apply', async () => {
+    await setSettings(OWNER, { buy_delay_minutes: 60 });
+    const before = await statsOf();
+    const fresh = await addBuy(OWNER, 'Fresh Drop', { qty: 1, cost: 10, created: new Date(Date.now() - 30 * MINUTE) });
+    await addSaleFor(fresh, { qty: 1, price: 999 });
+    const after = await statsOf();
+    expect(JSON.stringify(after)).not.toContain('Fresh Drop');
+    expect(after).toEqual(before);
+
+    await setSettings(OWNER, { paused: true });
+    const paused = await statsOf();
+    expect(paused.stats).toEqual({ units_bought: null, spent: null, units_sold: null, sales: null, profit: null, roi: null });
+    for (const key of ['daily', 'stores', 'marketplaces', 'top_products', 'best_flips', 'both_bought']) expect(paused[key]).toBeNull();
+
+    expect(await statsOf(STRANGER, OWNER)).toBeNull();
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
+    expect(await statsOf()).toBeNull();
+  });
+
+  it('nothing private leaks', async () => {
+    await addBuy(VIEWER, 'PS5 Pro', { qty: 1, cost: 430 });
+    const text = JSON.stringify(await statsOf());
+    for (const marker of MARKERS) expect(text).not.toContain(marker);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // /api/friends/feed and /api/friends/board
 // ---------------------------------------------------------------------------
 describe('friends routes: feed and board', () => {
