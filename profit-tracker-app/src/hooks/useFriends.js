@@ -38,15 +38,18 @@ const pageParams = (type, cursor) => {
   return params.toString();
 };
 
+// Only a dropped connection or a server error (500+) is worth asking again.
+const retry = (count, error) => (!error?.status || error.status >= 500) && count < 2;
+const nextCursor = (last) => last?.next_cursor || undefined;
+
 const infinite = (queryKey, base, type, enabled) => ({
   queryKey,
   queryFn: ({ pageParam }) => call(`${base}?${pageParams(type, pageParam)}`),
   initialPageParam: null,
-  getNextPageParam: (last) => last?.next_cursor || undefined,
+  getNextPageParam: nextCursor,
   staleTime: STALE,
   enabled,
-  // Only a dropped connection or a server error (500+) is worth asking again.
-  retry: (count, error) => (!error?.status || error.status >= 500) && count < 2,
+  retry,
   // Switching Buys/Sales keeps the same person on screen while the other list
   // loads (isPlaceholderData); a different person never borrows this one's.
   placeholderData: (previous, previousQuery) => (previousQuery?.queryKey?.[2] === queryKey[2] ? previous : undefined),
@@ -60,6 +63,37 @@ export const useFriendPreview = (followerId, type = 'buys') => useInfiniteQuery(
   infinite(['friends', 'preview', followerId, type], `/api/friends/preview/${encodeURIComponent(followerId || '')}`, type, Boolean(followerId)),
 );
 
+// Everything the people you follow share with you, newest first. Only the
+// filters that are set go in the address. A changed filter keeps the old
+// list on screen (isPlaceholderData) until the new one arrives.
+const feedParams = ({ type, handle, q }, cursor) => {
+  const params = new URLSearchParams({ type });
+  if (handle) params.set('handle', handle);
+  if (q) params.set('q', q);
+  if (cursor) params.set('cursor', cursor);
+  return params.toString();
+};
+
+export const useFriendsFeed = ({ type = 'all', handle = '', q = '' } = {}) => useInfiniteQuery({
+  queryKey: ['friends', 'feed', type, handle || '', q || ''],
+  queryFn: ({ pageParam }) => call(`/api/friends/feed?${feedParams({ type, handle, q }, pageParam)}`),
+  initialPageParam: null,
+  getNextPageParam: nextCursor,
+  staleTime: STALE,
+  retry,
+  placeholderData: (previous) => previous,
+});
+
+// You and the people who share profit with you, ranked for the UTC week,
+// month or year. A changed period keeps the old ranking up until it loads.
+export const useFriendsBoard = (period = 'month') => useQuery({
+  queryKey: ['friends', 'board', period],
+  queryFn: () => call(`/api/friends/board?period=${encodeURIComponent(period)}`),
+  staleTime: STALE,
+  retry,
+  placeholderData: (previous) => previous,
+});
+
 // Who sent an invite link, before anything is shared. Kept apart from the
 // ['friends'] keys so accepting doesn't ask again about a link now used up.
 export const useFriendInvite = (token) => useQuery({
@@ -68,7 +102,7 @@ export const useFriendInvite = (token) => useQuery({
   enabled: Boolean(token),
   staleTime: Infinity,
   refetchOnWindowFocus: false,
-  retry: (count, error) => (!error?.status || error.status >= 500) && count < 2,
+  retry,
 });
 
 export function useFriendsActions() {

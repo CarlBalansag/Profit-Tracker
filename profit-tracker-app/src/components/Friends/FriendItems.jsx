@@ -5,7 +5,7 @@ const TAG = {
   buy: 'border-red-500/30 bg-[var(--dp-red-bg)] text-[var(--dp-red-text)]',
   sale: 'border-green-500/30 bg-[var(--dp-green-bg)] text-[var(--dp-green-text)]',
 };
-const KindTag = ({ kind }) => (
+export const KindTag = ({ kind }) => (
   <span className={`inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-bold tracking-wider ${TAG[kind]}`}>{kind === 'sale' ? 'SALE' : 'BUY'}</span>
 );
 const profitTone = (value) => (Number(value) < 0 ? 'font-semibold text-[var(--dp-red-text)]' : 'font-semibold text-[var(--dp-green-text)]');

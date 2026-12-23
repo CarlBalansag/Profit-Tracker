@@ -48,6 +48,8 @@ function relations(model,row,key) {
   if(model==='friendInvite'&&key==='user') return ['user',db.user.find(x=>x.id===row.user_id)||null];
   return null;
 }
+// Postgres LIKE reads \%, \_ and \\ as the plain characters; so does this fake.
+const unlike=(x)=>String(x).replace(/\\([\\%_])/g,'$1');
 function matches(model,row,where={}) {
   return Object.entries(where).every(([k,v])=>{
     if(k==='OR')return v.some(w=>matches(model,row,w));
@@ -57,7 +59,7 @@ function matches(model,row,where={}) {
     const rel=relations(model,row,k); if(rel)return rel[1]&&matches(rel[0],rel[1],v);
     // A compound unique (`user_id_key: { user_id, key }`) is its fields ANDed.
     if(v&&typeof v==='object'&&!(v instanceof Date)&&!(k in row)&&k===Object.keys(v).join('_'))return matches(model,row,v);
-    if(v&&typeof v==='object'&&!(v instanceof Date))return Object.entries(v).every(([op,x])=>op==='gte'?row[k]>=x:op==='lte'?row[k]<=x:op==='lt'?row[k]<x:op==='gt'?row[k]>x:op==='not'?row[k]!==x:op==='equals'?(v.mode==='insensitive'?String(row[k]).toLowerCase()===String(x).toLowerCase():row[k]===x):op==='in'?x.includes(row[k]):op==='notIn'?!x.includes(row[k]):op==='contains'?(row[k]!=null&&(v.mode==='insensitive'?String(row[k]).toLowerCase().includes(String(x).toLowerCase()):String(row[k]).includes(x))):true);
+    if(v&&typeof v==='object'&&!(v instanceof Date))return Object.entries(v).every(([op,x])=>op==='gte'?row[k]>=x:op==='lte'?row[k]<=x:op==='lt'?row[k]<x:op==='gt'?row[k]>x:op==='not'?row[k]!==x:op==='equals'?(v.mode==='insensitive'?String(row[k]).toLowerCase()===String(x).toLowerCase():row[k]===x):op==='in'?x.includes(row[k]):op==='notIn'?!x.includes(row[k]):op==='contains'?(row[k]!=null&&(v.mode==='insensitive'?String(row[k]).toLowerCase().includes(unlike(x).toLowerCase()):String(row[k]).includes(unlike(x)))):true);
     // A real column is NULL, never undefined: a `field: null` filter matches a
     // fixture row that simply omits the field.
     if(v===null)return row[k]==null;
