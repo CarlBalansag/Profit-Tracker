@@ -1,7 +1,10 @@
 import { useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { useSearchParams } from 'react-router-dom';
 import { DollarSign, ShoppingBag, SlidersHorizontal, Tag, UserPlus, Users } from 'lucide-react';
 import StatCard from '../components/UI/StatCard';
+import CountUp from '../components/UI/CountUp';
+import { Rise, RiseItem } from '../components/Analytics/Motion';
 import FriendSetupCard from '../components/Friends/FriendSetupCard';
 import FriendsList from '../components/Friends/FriendsList';
 import FriendsFeed from '../components/Friends/FriendsFeed';
@@ -9,19 +12,19 @@ import FriendsBoard from '../components/Friends/FriendsBoard';
 import { SlideTabs } from '../components/UI/FormBits';
 import AddFriendDialog from '../components/Friends/AddFriendDialog';
 import SharingDialog from '../components/Friends/SharingDialog';
-import { monthShort, signedMoney } from '../components/Friends/friendsFormat';
+import { signedMoney } from '../components/Friends/friendsFormat';
 import { useFriends, useFriendsMe } from '../hooks/useFriends';
 import { useMatchMedia } from '../hooks/useMatchMedia';
 
 const PANEL = 'rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)]';
 const TABS = [{ id: 'people', label: 'People' }, { id: 'feed', label: 'Feed' }, { id: 'board', label: 'Board' }];
 
-// Friends: the people you follow and what they share with you (layout B).
+// Friends: the people you follow and what they shared with you over the
+// last 30 days.
 const Friends = () => {
   const wide = useMatchMedia('(min-width: 768px)');
   const me = useFriendsMe();
   const list = useFriends();
-  const month = monthShort();
   const needsSetup = me.data && !me.data.handle;
   const people = list.data?.people || [];
   const totals = list.data?.totals;
@@ -61,20 +64,24 @@ const Friends = () => {
   } else {
     body = (
       <>
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <StatCard label="Following" value={totals.following} sub={`${totals.followers} follow you`} icon={Users} iconColor="var(--dp-text-secondary)" compact />
-          <StatCard label="Bought this week" value={totals.units_bought_week} sub="units, from people who share buys" icon={ShoppingBag} iconColor="var(--dp-red-text)" compact />
-          <StatCard label="Sold this week" value={totals.units_sold_week} sub="units, from people who share sales" icon={Tag} iconColor="var(--dp-green-text)" compact />
-          <StatCard label={`Their profit · ${month}`} value={signedMoney(totals.profit_month)} sub={`${totals.sharing_profit} of ${totals.following} share profit`} icon={DollarSign} tone="green" compact />
-        </div>
+        <section aria-label="Last 30 days" className="grid grid-cols-2 gap-3 text-center lg:grid-cols-4">
+          <StatCard label="Following" value={<CountUp value={totals.following} />} sub={`${totals.followers} follow you`} icon={Users} iconColor="var(--dp-text-secondary)" compact />
+          <StatCard label="Bought · 30 days" value={<CountUp value={totals.units_bought} />} sub="units, from people who share buys" icon={ShoppingBag} iconColor="var(--dp-red-text)" compact />
+          <StatCard label="Sold · 30 days" value={<CountUp value={totals.units_sold} />} sub="units, from people who share sales" icon={Tag} iconColor="var(--dp-green-text)" compact />
+          <StatCard label="Their profit · 30 days" value={<CountUp value={signedMoney(totals.profit)} />} sub={`${totals.sharing_profit} of ${totals.following} share profit`} icon={DollarSign} tone={Number(totals.profit) < 0 ? 'red' : 'green'} compact />
+        </section>
         {people.length ? (
           <>
             <div className="friends-tabs">
               <SlideTabs tabs={TABS} value={tab} onChange={openTab} label="Friends views" />
             </div>
-            {tab === 'people' && <FriendsList people={people} wide={wide} month={month} />}
-            {tab === 'feed' && <FriendsFeed people={people} wide={wide} />}
-            {tab === 'board' && <FriendsBoard />}
+            <Rise key={tab}>
+              <RiseItem>
+                {tab === 'people' && <FriendsList people={people} wide={wide} />}
+                {tab === 'feed' && <FriendsFeed people={people} wide={wide} />}
+                {tab === 'board' && <FriendsBoard wide={wide} />}
+              </RiseItem>
+            </Rise>
           </>
         ) : (
           <div className={`${PANEL} p-10 text-center`}>
@@ -105,7 +112,7 @@ const Friends = () => {
             </div>
           )}
         </div>
-        {body}
+        <MotionConfig reducedMotion="user">{body}</MotionConfig>
       </div>
       {adding && <AddFriendDialog open onClose={() => setAdding(false)} />}
       {sharingOpen && <SharingDialog open onClose={closeSharing} focusFollowerId={params.get('follower')} />}
