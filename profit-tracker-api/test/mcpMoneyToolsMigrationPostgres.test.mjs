@@ -57,7 +57,7 @@ describe('mcp_money_tools migration', () => {
     const sale = await db.sales.create({ data: { inventory_id: inventory.id, platform_id: platform.id, quantity: 2, unit_price: 650.1, sale_date: new Date() } });
     const snapshot = (item_name, hoursAgo) => ({ user_id: user.id, connection_id: conn.id, provider: 'eb', external_deal_id: 'd1', item_name, payout: 650, captured_at: new Date(Date.now() - hoursAgo * 3600000) });
     await db.cashoutDealSnapshot.createMany({ data: [snapshot('Old name', 5), snapshot('Console deal', 1)] });
-    const row = (fields) => db.cashoutCommitment.create({ data: { user_id: user.id, connection_id: conn.id, provider: 'eb', external_deal_id: 'd1', external_item_id: 'i1', quantity: 2, status: 'active', ...fields } });
+    const row = (fields) => db.cashoutCommitment.create({ data: { user_id: user.id, connection_id: conn.id, external_deal_id: 'd1', external_item_id: 'i1', quantity: 2, status: 'active', ...fields } });
     const logged = await row({ sale_id: sale.id });
     const unlogged = await row({});
     const unknown = await row({ external_deal_id: 'd2' });

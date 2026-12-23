@@ -187,7 +187,7 @@ async function commitPending(userId, commitmentId, { insuredValue, extraTracking
         data: {
           status: 'active', external_commitment_id: externalId, quantity: ownQuantity, commit_error: null,
           // The payout locked in now, and what the deal and item are.
-          ...dealDetails(offer.deal, offer.item),
+          ...Object.fromEntries(Object.entries(dealDetails(offer.deal, offer.item)).filter(([, value]) => value)),
           ...(offer.payout ? { unit_payout: offer.payout } : {}),
         },
       });
