@@ -92,7 +92,7 @@ function ProductCards({ rows }) {
 }
 
 const Card = ({ children }) => (
-  <div className="grid min-w-0 gap-1 rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-neutral-bg)] px-3 py-2.5">{children}</div>
+  <div className="grid min-w-0 grid-cols-1 gap-1 rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-neutral-bg)] px-3 py-2.5">{children}</div>
 );
 
 function whoPaidLess(row, first) {

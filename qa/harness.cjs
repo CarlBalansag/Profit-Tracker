@@ -200,8 +200,9 @@ function seedFriends() {
 // a 1-hour delay, sales only, paused, and nothing shared. Jordan and Riley
 // already follow the QA user, so Sharing lists three followers.
 // Six weeks of buys and sales for the fake friends, so People, Feed and
-// Board have something to show. Products overlap between friends on purpose.
-// Only friends get rows here; the signed-in fixture user's data is untouched.
+// Board have something to show. Products overlap between friends on purpose,
+// and one of Maya's sales is a loss. The signed-in fixture user gets two buys
+// of products friends bought too, so a friend's page has "You both bought".
 function seedFriendHistory(ago){
   const catalog=[
     ['Pokemon 151 Booster Bundle',26.99,44.99],['Pokemon Prismatic Evolutions Elite Trainer Box',54.99,89.99],
@@ -209,10 +210,10 @@ function seedFriendHistory(ago){
     ['LEGO Icons Rivendell 10316',419.99,559],['Ninja CREAMi Deluxe',179.99,239],['Stanley Quencher 40oz',45,65],
     ['Dyson Airwrap',499.99,599],['Meta Quest 3S 128GB',249,299],['Lululemon Everywhere Belt Bag',38,62],['KitchenAid Stand Mixer',279.99,349.99],
   ];
-  // [handle, product, qty bought, days ago bought, store, qty sold, days ago sold]
+  // [handle, product, qty bought, days ago bought, store, qty sold, days ago sold, sold for (catalog price if left out)]
   const history=[
     ['maya',0,12,2,'Walmart',8,1],['maya',4,4,6,'Target',3,3],['maya',2,6,9,'Costco',5,5],['maya',5,2,15,'Walmart',2,11],
-    ['maya',9,3,19,'Target',3,16],['maya',1,10,26,'Target',10,21],['maya',6,4,33,'Costco',4,28],['maya',3,2,41,'Target',2,37],
+    ['maya',9,3,19,'Target',3,16],['maya',8,1,7,'Target',1,4,449],['maya',1,10,26,'Target',10,21],['maya',6,4,33,'Costco',4,28],['maya',3,2,41,'Target',2,37],
     ['jordan',0,8,1,'Walmart',4,0.5],['jordan',4,3,4,'Walmart',2,2],['jordan',7,20,8,'Target',14,6],['jordan',10,12,12,'Lululemon',9,9],
     ['jordan',6,5,17,'Costco',4,13],['jordan',1,6,24,'Walmart',6,20],['jordan',2,4,35,'Walmart',4,30],
     ['devpatel',0,6,3,'Target'],['devpatel',9,4,7,'Best Buy',3,4],['devpatel',4,2,13,'Best Buy',2,10],['devpatel',2,3,22,'Amazon',2,18],['devpatel',3,2,30,'Best Buy',2,25],
@@ -226,13 +227,16 @@ function seedFriendHistory(ago){
     if(!row){row={id:`bbbbbbbb-0000-4000-8000-${String(++n).padStart(12,'0')}`,user_id,name,type:'Vendor',fee_pct:0};db.platform.push(row);}
     return row.id;
   };
-  for(const [handle,item,qty,boughtDays,storeName,soldQty,soldDays] of history){
+  for(const [handle,item,qty,boughtDays,storeName,soldQty,soldDays,soldFor] of history){
     const user_id=db.user.find(u=>u.handle===handle).id;
     const market=db.platform.find(x=>x.user_id===user_id&&x.type==='Marketplace'&&x.name==='eBay').id;
-    const [product_name,cost,price]=catalog[item];
+    const [product_name,cost,listPrice]=catalog[item];
+    const price=soldFor??listPrice;
     const inv={id:randomUUID(),user_id,product_name,vendor_id:store(user_id,storeName),payment_method_id:null,unit_purchase_cost:cost,qty_purchased:qty,qty_on_hand:qty-(soldQty||0),sales_tax:0,shipping_cost_inbound:0,fees:0,gift_card_amount:0,cashback_earned:0,status:'PURCHASED',category:'Electronics',purchase_date:ago(boughtDays),created_at:ago(boughtDays),tracking_number:'PRIVATE-TRACKING',receipt_url:null,notes:'PRIVATE',tax_exempt:false,refunded_amount:0,refunded_qty:0};
     db.inventory.push(inv);
     if(soldQty)db.sales.push({id:randomUUID(),inventory_id:inv.id,platform_id:market,buyer_id:null,quantity:soldQty,unit_price:price,commission_fee:Math.round(soldQty*price*13)/100,sale_shipping:0,sale_tax_collected:0,taxable:false,customer_tax_exempt:false,status:'SOLD',sale_date:ago(soldDays),payout_date:null,paid_at:null,paid_amount:null,paid_reference:'PRIVATE',payout_account:null,payout_short_amount:null,refunded_amount:0,refunded_qty:0});
+  }  for(const [product_name,qty,cost,days] of [['Pokemon 151 Booster Bundle',4,24.99,2],['Apple AirPods Pro 2',1,179,8]]){
+    db.inventory.push({id:randomUUID(),user_id:ids.user,product_name,vendor_id:ids.vendor,payment_method_id:null,unit_purchase_cost:cost,qty_purchased:qty,qty_on_hand:qty,sales_tax:0,shipping_cost_inbound:0,fees:0,gift_card_amount:0,cashback_earned:0,status:'PURCHASED',category:'Collectibles',purchase_date:ago(days),created_at:ago(days),tracking_number:null,receipt_url:null,tax_exempt:false,refunded_amount:0,refunded_qty:0});
   }
 }
 function seedMorePeople(ago){

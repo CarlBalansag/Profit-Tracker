@@ -97,7 +97,7 @@ function FriendCards({ item }) {
           </div>
         );
         return (
-          <li key={p.handle} className="grid gap-1 rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-neutral-bg)] px-3 py-2.5">
+          <li key={p.handle} className="grid min-w-0 grid-cols-1 gap-1 rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-neutral-bg)] px-3 py-2.5">
             <FriendLink p={p} />
             {line('Bought', c.bought, c.paid, PAID)}
             {line('Sold', c.sold, c.soldFor, SOLD)}
@@ -164,7 +164,7 @@ export default function BoardBuying({ items, days, wide }) {
         {items.map((item) => {
           const isOpen = open.has(item.product_name);
           return (
-            <div key={item.product_name} className="grid min-w-0 gap-2 py-3">
+            <div key={item.product_name} className="grid min-w-0 grid-cols-1 gap-2 py-3">
               <ProductButton item={item} open={isOpen} onToggle={() => toggle(item.product_name)} />
               <dl className="grid grid-cols-3 gap-2 text-center">
                 <div className="min-w-0"><dt className={LABEL}>Avg paid</dt><dd className={`mt-0.5 text-sm font-semibold tabular-nums ${PAID}`}>{money(item.avg_paid)}</dd></div>

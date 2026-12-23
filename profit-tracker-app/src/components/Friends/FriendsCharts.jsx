@@ -121,13 +121,17 @@ function Tooltip({ title, rows, x, width, format }) {
   );
 }
 
+// The hiding class goes on a wrapper: a table ignores the 1px width it sets
+// and would stick out past the right edge of a phone screen.
 function NumbersTable({ label, head, rows }) {
   return (
-    <table className="sr-only">
-      <caption>{label}</caption>
-      <thead><tr>{head.map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
-      <tbody>{rows.map((row) => <tr key={row[0]}>{row.map((cell, i) => (i === 0 ? <th key={i} scope="row">{cell}</th> : <td key={i}>{cell}</td>))}</tr>)}</tbody>
-    </table>
+    <div className="sr-only">
+      <table>
+        <caption>{label}</caption>
+        <thead><tr>{head.map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
+        <tbody>{rows.map((row) => <tr key={row[0]}>{row.map((cell, i) => (i === 0 ? <th key={i} scope="row">{cell}</th> : <td key={i}>{cell}</td>))}</tr>)}</tbody>
+      </table>
+    </div>
   );
 }
 
