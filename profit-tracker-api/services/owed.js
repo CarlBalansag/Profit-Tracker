@@ -1,7 +1,9 @@
-// What a sale still owes you, by Cash Flow's rule. Shared by Cash Flow and the
-// Dashboard's Owed to You card so the two always agree.
+// What a sale still owes you, by Cash Flow's rule. Shared by Cash Flow, the
+// Dashboard's Owed to You card, the To-Do list's waiting payments and the MCP
+// tools (receivablesSummary below) so they always agree.
 const { decimal, isRealizedSale, expectedPayout } = require('./decimalFinance');
 const { payoutStatus } = require('./payoutStatus');
+const { withExactFields, MAPPINGS } = require('./decimalRead');
 
 // A sale counts as owed once the buyer or cash-out provider has it and has
 // taken it in: scanned in, authenticated, handed over, or waiting for
@@ -39,4 +41,45 @@ const unpaidAmount = (sale) => {
 // Owed to you: unpaid and already taken in.
 const owedAmount = (sale) => (onTheWayStep(sale) ? decimal(0) : unpaidAmount(sale));
 
-module.exports = { onTheWayStep, unpaidAmount, owedAmount };
+// Everything still owed, added up by who pays (the sale's marketplace or
+// cash-out). One calculation behind get_unpaid_by_buyer, get_cashflow_summary
+// and the To-Do list's waiting payments. Two parts that add up to `total`:
+//   owed_now    the buyer or cash-out has taken the item in (or paid short)
+//   on_the_way  sold, but not shipped or not taken in yet
+// `sales` are rows with their platform. Cancelled, voided, returned and
+// disputed sales owe nothing. Counts are sale records, one per item.
+function receivablesSummary(sales) {
+  const part = () => ({ total: decimal(0), owed_now: decimal(0), on_the_way: decimal(0), sale_count: 0, owed_now_count: 0, on_the_way_count: 0 });
+  const all = part();
+  const byPayer = new Map();
+  for (const raw of sales) {
+    if (raw.voided_at || raw.cancelled_at) continue;
+    const sale = withExactFields(raw, MAPPINGS.sales);
+    const amount = unpaidAmount(sale);
+    if (!amount.gt(0)) continue;
+    const key = sale.platform_id || 'none';
+    if (!byPayer.has(key)) byPayer.set(key, { platform_id: sale.platform_id || null, platform: sale.platform || null, ...part(), sales: [] });
+    const payer = byPayer.get(key);
+    const where = onTheWayStep(sale) ? 'on_the_way' : 'owed_now';
+    for (const sum of [all, payer]) {
+      sum.total = sum.total.plus(amount);
+      sum[where] = sum[where].plus(amount);
+      sum.sale_count += 1;
+      sum[`${where}_count`] += 1;
+    }
+    payer.sales.push({ sale: raw, amount, owed_now: where === 'owed_now' });
+  }
+  const rounded = (sum) => ({
+    ...sum,
+    total: sum.total.toDecimalPlaces(2).toNumber(),
+    owed_now: sum.owed_now.toDecimalPlaces(2).toNumber(),
+    on_the_way: sum.on_the_way.toDecimalPlaces(2).toNumber(),
+  });
+  return { ...rounded(all), payers: [...byPayer.values()].map(rounded).sort((a, b) => b.total - a.total) };
+}
+
+// The Prisma filter for sales that can still owe something: no payment
+// recorded, or one that came in short.
+const UNPAID_SALE_WHERE = Object.freeze({ OR: [{ paid_at: null }, { payout_short_amount: { gt: 0 } }] });
+
+module.exports = { onTheWayStep, unpaidAmount, owedAmount, receivablesSummary, UNPAID_SALE_WHERE };

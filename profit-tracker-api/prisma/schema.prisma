@@ -684,6 +684,10 @@ model Expense {
   // -- so the same statement line can't be imported twice. Unique per user;
   // NULL for expenses entered by hand.
   external_id          String?
+  // Where it was bought and the store's order number, so a supply order can be
+  // found again (MCP find_records) before it is logged twice.
+  vendor               String?
+  order_number         String?
   receipt_url          String?
   recurring_expense_id String?
   recurring_expense    RecurringExpense? @relation(fields: [recurring_expense_id], references: [id], onDelete: SetNull)
@@ -1007,6 +1011,18 @@ model CashoutCommitment {
   // When the provider's deal ends (services/cashouts/dealEnds.js), so the
   // To-Do list can warn first. Null when the provider gives no end date.
   deal_expires_at        DateTime?
+  // What the deal and item were, saved when the purchase is logged or
+  // committed (services/cashouts/dealDetails.js), because the provider stops
+  // listing a deal once it ends. The provider's list has one code per item:
+  // item_upc when it looks like a UPC, else item_model.
+  deal_name              String?
+  item_name              String?
+  item_upc               String?
+  item_model             String?
+  item_asin              String?
+  // What the cashout pays per unit: the payout logged with the purchase, then
+  // the one locked in when it is committed.
+  unit_payout            Decimal?          @db.Decimal(19, 2)
   created_at             DateTime          @default(now())
   updated_at             DateTime          @updatedAt
 

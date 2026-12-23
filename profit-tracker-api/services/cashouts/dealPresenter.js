@@ -3,6 +3,7 @@
 // and note-parsing in profit-tracker-app/src/utils/cashoutDeals.js -- that
 // file is ESM and browser-facing, this one is CommonJS and server-facing,
 // so the two can't share code directly. Keep them in sync by hand.
+const { cashoutName } = require('./cashoutName');
 
 // Same rounding as shared/finance.mjs's roundCents, duplicated for the same
 // reason as the comment above.
@@ -200,7 +201,7 @@ function presentDeal(deal, connection) {
     id: deal.id,
     name: deal.name,
     image_url: deal.imageUrl || null,
-    cashout: connection.displayName || connection.provider,
+    cashout: cashoutName(connection),
     currency: 'USD',
     payout,
     retail,

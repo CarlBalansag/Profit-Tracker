@@ -10,6 +10,8 @@
 // Inputs are checked here, before anything is sent, so the web routes, MCP
 // tools and Log Purchase all get the same rules.
 const { dealEndOf, dealClosedReason } = require('./dealEnds');
+const { dealDetails } = require('./dealDetails');
+const { itemPrices } = require('./dealPresenter');
 const prisma = require('../../prisma');
 const { decryptKey } = require('./crypto');
 const { getAdapter } = require('./registry');
@@ -432,6 +434,8 @@ async function commitLocked(userId, ctx, { deal, item, qty, saleId }) {
         quantity: preview.quantity ?? qty,
         status: 'active',
         deal_expires_at: dealEndOf(live.deal),
+        ...dealDetails(live.deal, live.item),
+        unit_payout: itemPrices(live.deal, live.item).payout || null,
       },
     });
     return Object.assign(record, { adopted });

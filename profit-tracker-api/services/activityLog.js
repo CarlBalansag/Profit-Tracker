@@ -238,6 +238,8 @@ const VOLATILE = new Set([
 // replacing it, which undo can't reverse.
 const MODEL_VOLATILE = {
   cashoutConnection: new Set(['status', 'last_error', 'key_last4', 'encrypted_key']),
+  // Filled in from the deal list when it is fetched (cashouts/dealDetails.js).
+  cashoutCommitment: new Set(['deal_name', 'item_name', 'item_upc', 'item_model', 'item_asin']),
 };
 const isVolatile = (model, key) => VOLATILE.has(key) || Boolean(MODEL_VOLATILE[model]?.has(key));
 const TABLE = {

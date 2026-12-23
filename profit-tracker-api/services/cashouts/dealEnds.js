@@ -4,6 +4,7 @@
 // when a purchase is logged or committed, and refreshed for open commitments
 // whenever that list is fetched.
 const prisma = require('../../prisma');
+const { missingDetails } = require('./dealDetails');
 
 const OPEN = ['pending', 'committing', 'active'];
 
@@ -15,19 +16,29 @@ function dealEndOf(deal) {
   return Number.isNaN(end.getTime()) ? null : end;
 }
 
-// Bring the saved end up to date on this connection's open commitments.
+// Bring the saved end up to date on this connection's open commitments, and
+// fill in the deal and item names of ones that have none (dealDetails.js).
 // Best effort: the deal list still loads if this fails.
 async function syncDealEnds(userId, connectionId, deals) {
-  const ends = new Map((deals || []).map((deal) => [String(deal.id), dealEndOf(deal)]));
+  const byId = new Map((deals || []).map((deal) => [String(deal.id), deal]));
   const open = await prisma.cashoutCommitment.findMany({
     where: { user_id: userId, connection_id: connectionId, status: { in: OPEN } },
-    select: { id: true, external_deal_id: true, deal_expires_at: true },
+    select: {
+      id: true, external_deal_id: true, external_item_id: true, deal_expires_at: true,
+      deal_name: true, item_name: true, item_upc: true, item_model: true, item_asin: true,
+    },
   });
   let changed = 0;
   for (const row of open) {
-    const end = ends.get(String(row.external_deal_id));
-    if (!end || row.deal_expires_at?.getTime() === end.getTime()) continue;
-    await prisma.cashoutCommitment.update({ where: { id: row.id }, data: { deal_expires_at: end } });
+    const deal = byId.get(String(row.external_deal_id));
+    if (!deal) continue;
+    const end = dealEndOf(deal);
+    const data = {
+      ...missingDetails(row, deal),
+      ...(end && row.deal_expires_at?.getTime() !== end.getTime() ? { deal_expires_at: end } : {}),
+    };
+    if (!Object.keys(data).length) continue;
+    await prisma.cashoutCommitment.update({ where: { id: row.id }, data });
     changed += 1;
   }
   return changed;

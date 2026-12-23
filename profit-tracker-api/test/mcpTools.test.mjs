@@ -159,9 +159,10 @@ describe('MCP write tools', () => {
 
   it('add_expense logs an expense against an existing account', async () => {
     const { data } = await callTool('add_expense', {
-      description: 'Shipping labels', amount: 12.5, date: '2026-10-01', category: 'Shipping', paid_from_account: 'QA Credit Card',
+      description: 'Shipping labels', amount: 12.5, date: '2026-10-01', category: 'Shipping Supplies', paid_from_account: 'QA Credit Card',
     });
     expect(data.description).toBe('Shipping labels');
+    expect(data.category).toBe('SHIPPING_SUPPLIES');
     expect(data.paid_from_account).toBe('QA Credit Card');
     expect(harness.db.expense.some(e => e.name === 'Shipping labels')).toBe(true);
     expect(harness.db.mcpWriteLog).toHaveLength(1);

@@ -1,6 +1,6 @@
 // Read-only bookkeeping helpers behind the MCP tools find_records,
-// reconcile_transactions, list_all_costs, data_quality_report and
-// match_deposit. Every function here is pure: it takes rows the caller already
+// reconcile_transactions, list_all_costs and data_quality_report
+// (match_deposit is depositMatch.js). Every function here is pure: it takes rows the caller already
 // loaded (inventories with their sales, expenses, transaction notes) and
 // returns plain objects, so nothing in this file can ever write.
 //
@@ -11,7 +11,7 @@ const { decimal, batchCost, grossBatchCost, saleEconomics, isRealizedSale, count
 const { payoutStatus } = require('./payoutStatus');
 const { derivedExpenseLines } = require('./derivedExpenses');
 const { needsPayoutBackfill } = require('./markSalesPaid');
-const statusTransitions = require('./statusTransitions');
+const { shownExpenseCategory } = require('./expenseCategories');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const money = (v) => decimal(v || 0).toDecimalPlaces(2).toNumber();
@@ -61,26 +61,54 @@ function similarity(a, b) {
 
 // ----------------------------------------------------------------- find_records
 
-const FIND_FIELDS = ['order_number', 'tracking_number', 'product_name', 'notes'];
+const FIND_FIELDS = ['order_number', 'tracking_number', 'product_name', 'notes', 'external_id', 'vendor', 'description'];
 
 // query matches when the normalized field contains it (identifiers ignore
 // spaces and dashes; names are case-insensitive substrings). ASINs and UPCs
 // have no column of their own, so they are found in product_name and notes.
-function findRecords(inventories, { query, fields = FIND_FIELDS, notesByEntity = new Map(), limit = 25 }) {
+// external_id, vendor and description are fields of expenses only.
+// amount (to the cent) and the date range narrow the rows, and work without a
+// query. A purchase's amount is its receipt total or its cost after refunds; a
+// sale's is its price or its net.
+function findRecords(inventories, {
+  query, fields = FIND_FIELDS, types = ['purchase', 'sale', 'expense'], notesByEntity = new Map(), expenses = [],
+  amount, startDate, endDate, limit = 25,
+}) {
   const term = String(query || '').trim().toLowerCase();
   const idTerm = normalizeId(term);
   const wanted = new Set(fields);
+  const type = new Set(types);
   const idHit = (v) => idTerm.length > 0 && v && normalizeId(v).includes(idTerm);
-  const textHit = (v) => v && String(v).toLowerCase().includes(term);
+  const textHit = (v) => term.length > 0 && v && String(v).toLowerCase().includes(term);
+  const from = startDate ? dayOf(startDate) : undefined;
+  const to = endDate ? dayOf(endDate) : undefined;
+  const ranged = from !== undefined || to !== undefined;
+  const target = amount === undefined || amount === null ? null : cents(amount);
   const rows = [];
+  // hits: [label, matched] pairs. Null when the row doesn't qualify.
+  const matchedOn = (hits, amounts, date) => {
+    const matched = hits.filter(([, hit]) => hit).map(([label]) => label);
+    if (term && !matched.length) return null;
+    if (target !== null) {
+      if (!amounts.some((a) => cents(a) === target)) return null;
+      matched.push('amount');
+    }
+    if (ranged) {
+      if (!inRange(date, from, to)) return null;
+      matched.push('date');
+    }
+    return matched.length ? matched : null;
+  };
+  const noteHit = (id, own) => textHit(own) || (notesByEntity.get(id) || []).some(textHit);
 
-  for (const inv of inventories) {
-    const matched = [];
-    if (wanted.has('order_number') && idHit(inv.order_number)) matched.push('order_number');
-    if (wanted.has('tracking_number') && idHit(inv.tracking_number)) matched.push('tracking_number');
-    if (wanted.has('product_name') && textHit(inv.product_name)) matched.push('product_name');
-    if (wanted.has('notes') && (textHit(inv.notes) || (notesByEntity.get(inv.id) || []).some(textHit))) matched.push('notes');
-    if (!matched.length) continue;
+  for (const inv of type.has('purchase') ? inventories : []) {
+    const matched = matchedOn([
+      ['order_number', wanted.has('order_number') && idHit(inv.order_number)],
+      ['tracking_number', wanted.has('tracking_number') && idHit(inv.tracking_number)],
+      ['product_name', wanted.has('product_name') && textHit(inv.product_name)],
+      ['notes', wanted.has('notes') && noteHit(inv.id, inv.notes)],
+    ], [money(grossBatchCost(inv)), money(batchCost(inv))], inv.purchase_date);
+    if (!matched) continue;
     rows.push({
       type: 'purchase',
       id: inv.id,
@@ -98,25 +126,53 @@ function findRecords(inventories, { query, fields = FIND_FIELDS, notesByEntity =
     });
   }
 
-  for (const sale of salesOf(inventories)) {
-    const matched = [];
-    if (wanted.has('order_number') && idHit(sale.inventory.order_number)) matched.push('purchase_order_number');
-    if (wanted.has('tracking_number') && idHit(sale.tracking_number)) matched.push('tracking_number');
-    if (wanted.has('product_name') && textHit(sale.inventory.product_name)) matched.push('product_name');
-    if (wanted.has('notes') && (textHit(sale.notes) || (notesByEntity.get(sale.id) || []).some(textHit))) matched.push('notes');
-    if (!matched.length) continue;
+  for (const sale of type.has('sale') ? salesOf(inventories) : []) {
+    const net = money(saleEconomics(sale.inventory, sale).revenue);
+    const matched = matchedOn([
+      ['purchase_order_number', wanted.has('order_number') && idHit(sale.inventory.order_number)],
+      ['tracking_number', wanted.has('tracking_number') && idHit(sale.tracking_number)],
+      ['product_name', wanted.has('product_name') && textHit(sale.inventory.product_name)],
+      ['notes', wanted.has('notes') && noteHit(sale.id, sale.notes)],
+    ], [net, money(decimal(sale.unit_price || 0).times(Number(sale.quantity) || 0))], sale.sale_date);
+    if (!matched) continue;
     rows.push({
       type: 'sale',
       id: sale.id,
       item: sale.inventory.product_name,
       date: dateOnly(sale.sale_date),
       qty: sale.quantity,
-      net: money(saleEconomics(sale.inventory, sale).revenue),
+      net,
       platform: sale.platform?.name || null,
       tracking_number: sale.tracking_number || null,
       status: saleStatus(sale),
       payout_status: payoutStatus(sale),
       purchase_id: sale.inventory.id,
+      matched_on: matched,
+    });
+  }
+
+  for (const e of type.has('expense') ? expenses : []) {
+    const matched = matchedOn([
+      ['order_number', wanted.has('order_number') && idHit(e.order_number)],
+      ['external_id', wanted.has('external_id') && idHit(e.external_id)],
+      ['vendor', wanted.has('vendor') && textHit(e.vendor)],
+      ['description', wanted.has('description') && textHit(e.name)],
+      ['notes', wanted.has('notes') && noteHit(e.id, e.notes)],
+    ], [money(e.amount)], e.date);
+    if (!matched) continue;
+    rows.push({
+      type: 'expense',
+      id: e.id,
+      item: e.name,
+      description: e.name,
+      date: dateOnly(e.date),
+      amount: money(e.amount),
+      category: shownExpenseCategory(e.category).category,
+      vendor: e.vendor || null,
+      order_number: e.order_number || null,
+      external_id: e.external_id || null,
+      paid_from_account: e.payment_method?.name || null,
+      notes: e.notes || null,
       matched_on: matched,
     });
   }
@@ -421,113 +477,7 @@ function dataQualityReport(inventories, { notesByEntity = new Map() } = {}) {
   return { issues, total_issues: total };
 }
 
-// ----------------------------------------------------------------- match_deposit
-
-const MAX_NODES = 300000;
-
-// Combinations of sales whose expected nets sum to a deposit. Candidates are
-// the sales mark_sale_paid would accept -- unpaid, realized, at a payable
-// status (or PAID with no payment yet) -- sold on or before the deposit date.
-// Exact sums come first (fewest sales, one platform, then oldest), and when
-// there is none, the closest sums either side of the deposit.
-function matchDeposit(inventories, { amount, date, platform, account, maxSales = 8, maxResults = 5 }) {
-  const target = cents(amount);
-  const depositDay = dayOf(date);
-  const all = salesOf(inventories).filter(isRealizedSale);
-
-  // Platforms that have paid into this account before, so "account" can
-  // narrow the search even though an unpaid sale has no account yet.
-  let accountPlatforms = null;
-  if (account) {
-    accountPlatforms = new Set(all.filter((s) => s.payout_account && similarity(s.payout_account, account) >= 0.5).map((s) => s.platform_id).filter(Boolean));
-    if (!accountPlatforms.size) accountPlatforms = null;
-  }
-
-  const excluded = { partial: 0, not_payable: 0 };
-  const candidates = [];
-  for (const sale of all) {
-    const status = payoutStatus(sale);
-    if (status === 'paid' && !needsPayoutBackfill(sale)) continue;
-    if (status === 'partial') { excluded.partial += 1; continue; }
-    if (sale.sale_date && dayNumber(sale.sale_date) > depositDay) continue;
-    if (platform && similarity(sale.platform?.name, platform) < 0.5 && !String(sale.platform?.name || '').toLowerCase().includes(String(platform).toLowerCase())) continue;
-    if (accountPlatforms && !accountPlatforms.has(sale.platform_id)) continue;
-    const payable = statusTransitions.isActionAllowed(sale, 'sale', 'mark_paid') || needsPayoutBackfill(sale);
-    if (!payable) { excluded.not_payable += 1; continue; }
-    const net = cents(saleEconomics(sale.inventory, sale).revenue);
-    if (net <= 0) continue;
-    candidates.push({ sale, net });
-  }
-  // Largest first prunes the search fastest.
-  candidates.sort((a, b) => b.net - a.net || new Date(a.sale.sale_date) - new Date(b.sale.sale_date));
-
-  const exact = [];
-  const near = [];
-  let nodes = 0;
-  const suffix = new Array(candidates.length + 1).fill(0);
-  for (let i = candidates.length - 1; i >= 0; i--) suffix[i] = suffix[i + 1] + candidates[i].net;
-
-  const consider = (picked, sum) => {
-    if (!picked.length) return;
-    if (sum === target) { exact.push([...picked]); return; }
-    near.push({ picked: [...picked], diff: Math.abs(sum - target) });
-    if (near.length > 200) {
-      near.sort((a, b) => a.diff - b.diff || a.picked.length - b.picked.length);
-      near.length = 50;
-    }
-  };
-  const search = (start, picked, sum) => {
-    if (nodes++ > MAX_NODES || exact.length >= 50) return;
-    for (let i = start; i < candidates.length; i++) {
-      const next = sum + candidates[i].net;
-      picked.push(i);
-      consider(picked, next);
-      // Keep going only while the sum can still reach the target.
-      if (next < target && picked.length < maxSales && next + suffix[i + 1] >= target - 0) search(i + 1, picked, next);
-      picked.pop();
-      if (nodes > MAX_NODES) return;
-    }
-  };
-  search(0, [], 0);
-
-  const describe = (picked) => {
-    const rows = picked.map((i) => candidates[i]);
-    const total = rows.reduce((sum, r) => sum + r.net, 0);
-    const platforms = [...new Set(rows.map((r) => r.sale.platform?.name || null))];
-    const oldest = Math.min(...rows.map((r) => dayNumber(r.sale.sale_date)));
-    return {
-      sale_ids: rows.map((r) => r.sale.id),
-      sales: rows.map((r) => ({
-        id: r.sale.id, item: r.sale.inventory.product_name, sale_date: dateOnly(r.sale.sale_date),
-        platform: r.sale.platform?.name || null, status: saleStatus(r.sale), expected_net: r.net / 100,
-      })),
-      total: total / 100,
-      difference: (target - total) / 100,
-      platforms,
-      _rank: [platforms.length, rows.length, oldest],
-    };
-  };
-  const rank = (a, b) => a._rank[0] - b._rank[0] || a._rank[1] - b._rank[1] || a._rank[2] - b._rank[2];
-  const strip = ({ _rank, ...rest }) => rest;
-
-  const exactCombos = exact.map(describe).sort(rank).slice(0, maxResults).map(strip);
-  const closest = exactCombos.length ? [] : near
-    .sort((a, b) => a.diff - b.diff || a.picked.length - b.picked.length)
-    .slice(0, maxResults)
-    .map((n) => strip(describe(n.picked)));
-
-  return {
-    deposit: { amount: target / 100, date },
-    exact: exactCombos,
-    closest,
-    candidates_considered: candidates.length,
-    search_complete: nodes <= MAX_NODES,
-    excluded,
-    how_to_record: 'Pass a combination\'s sale_ids to mark_sale_paid with this deposit\'s date and full amount. If the deposit is smaller than the total, mark_sale_paid records the difference as a shortfall; if it is larger, the extra is not recorded anywhere.',
-  };
-}
-
 module.exports = {
   similarity, findRecords, FIND_FIELDS, listAllCosts, allCostLines, reconcileCandidates, reconcileTransactions,
-  dataQualityReport, matchDeposit,
+  dataQualityReport,
 };

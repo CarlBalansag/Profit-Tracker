@@ -324,7 +324,7 @@ describe('MCP cashout tools', () => {
     addConnection({ last_error: 'ElectronicsBuyer rate limit exceeded.' });
     const { data } = await callTool('list_cashout_connections', {});
     expect(data).toEqual([{
-      id: 'conn-1', provider: 'eb', display_name: 'EB Primary', status: 'active',
+      id: 'conn-1', provider: 'eb', cashout: 'EB Primary', display_name: 'EB Primary', status: 'active',
       last_synced_at: expect.any(String), last_error: 'ElectronicsBuyer rate limit exceeded.',
     }]);
     expect(JSON.stringify(data)).not.toContain('encrypted');

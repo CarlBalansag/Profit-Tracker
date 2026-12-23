@@ -271,7 +271,7 @@ describe('match_deposit', () => {
     addSale({ unit_price: 50, sale_date: new Date('2026-10-20T12:00:00Z') });
     addSale({ unit_price: 50, workflow_status: 'AWAITING_SHIPMENT' });
     addSale({ unit_price: 50, workflow_status: 'PAID', paid_at: new Date('2026-10-01T12:00:00Z'), paid_amount: 40, payout_short_amount: 10 });
-    addSale({ unit_price: 50, workflow_status: 'PAID', paid_at: new Date('2026-10-01T12:00:00Z'), paid_amount: 50 });
+    addSale({ unit_price: 50, workflow_status: 'PAID', paid_at: new Date('2026-09-20T12:00:00Z'), paid_amount: 50 });
     const backfill = addSale({ unit_price: 50, workflow_status: 'PAID' });
     const { data } = await callTool('match_deposit', { amount: 50, date: '2026-10-08' });
     expect(data.exact.map((c) => c.sale_ids)).toEqual([[backfill]]);

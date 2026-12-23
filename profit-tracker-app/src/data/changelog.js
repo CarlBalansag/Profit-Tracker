@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.70',
+    date: '2026-12-22',
+    notes: "AI assistants can now give you a profit report for any dates (by month, buyer, store, card or product), warn you when a deposit is already recorded, and find expenses by store or order number. What you're owed is now worked out the same way everywhere, and cash-out commitments keep their deal and item names after a deal ends.",
+  },
+  {
     version: '1.69',
     date: '2026-12-18',
     notes: "The Automation page now shows everything ProfitTracker changes on its own (email, cash-out checks, shipping, recurring expenses and card updates) with why it happened and a Revert that sticks, and packages on their way are checked with the carrier every day at noon. Also new: a Paid to card for each marketplace and cash-out, a Tax-exempt purchases switch for stores, more tools for AI assistants, and fixes so Record Sale saves once and a short payment stays owed.",

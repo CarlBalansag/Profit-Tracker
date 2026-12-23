@@ -32,6 +32,7 @@ const {
 const { fetchConnectionDeals, COMMIT_CHECK_MAX_AGE_MS } = require('./service');
 const { dealClosedReason } = require('./dealEnds');
 const { itemPrices } = require('./dealPresenter');
+const { dealDetails } = require('./dealDetails');
 const { appCommitsPaused } = require('./appCommits');
 const { CONNECTION_NAME_SELECT } = require('./connectionSelect');
 
@@ -183,7 +184,12 @@ async function commitPending(userId, commitmentId, { insuredValue, extraTracking
     try {
       await prisma.cashoutCommitment.update({
         where: { id: record.id },
-        data: { status: 'active', external_commitment_id: externalId, quantity: ownQuantity, commit_error: null },
+        data: {
+          status: 'active', external_commitment_id: externalId, quantity: ownQuantity, commit_error: null,
+          // The payout locked in now, and what the deal and item are.
+          ...dealDetails(offer.deal, offer.item),
+          ...(offer.payout ? { unit_payout: offer.payout } : {}),
+        },
       });
     } catch (err) {
       throw fail(500, `${ctx.conn.display_name || 'The cashout'} accepted the commit, but saving it here failed (${err.message}). It will show as committed once the app checks with ${ctx.conn.display_name || 'the cashout'} again; don't commit it a second time.`);

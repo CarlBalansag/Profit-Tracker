@@ -19,7 +19,10 @@ const { payoutStatus } = require('../services/payoutStatus');
 const { markSalesPaid } = require('../services/markSalesPaid');
 const bookkeeping = require('../services/bookkeeping');
 const { normalizeExternalId, findExpenseByExternalId, duplicateError, isExternalIdConflict } = require('../services/expenseExternalId');
-const { MANUAL_EXPENSE_CATEGORIES, normalizeExpenseCategory } = require('../services/expenseCategories');
+const { MANUAL_EXPENSE_CATEGORIES, LEGACY_EXPENSE_CATEGORIES, normalizeExpenseCategory, expenseCategoryToSave, shownExpenseCategory } = require('../services/expenseCategories');
+const { receivablesSummary } = require('../services/owed');
+const { profitReport, PROFIT_GROUPS, DATE_BASES } = require('../services/profitReport');
+const { matchDeposit } = require('../services/depositMatch');
 const statusTransitions = require('../services/statusTransitions');
 const { boxesPatch } = require('../services/saleTracking');
 const { nextOnHand } = require('../services/transactionEdit');
@@ -35,6 +38,7 @@ const { earnsText, storeRates, catalogSummary, resellingPerks } = require('../se
 const transactionNotes = require('../services/transactionNotes');
 const cashoutService = require('../services/cashouts/service');
 const { presentDeal } = require('../services/cashouts/dealPresenter');
+const { cashoutName } = require('../services/cashouts/cashoutName');
 const cashoutCommits = require('../services/cashouts/commits');
 const { logPurchase } = require('../services/cashouts/logPurchase');
 const { checkAmazonOrderNumber } = require('../services/amazonOrderRule');
@@ -144,21 +148,46 @@ async function resolveConnection(userId, cashoutQuery) {
       : 'More than one cashout is connected -- pass "cashout" to say which one.'), { toolError: true });
   }
   const query = cashoutQuery.toLowerCase();
-  const match = connections.find((c) => (c.displayName || '').toLowerCase().includes(query) || c.provider.toLowerCase().includes(query));
+  const match = connections.find((c) => (c.displayName || '').toLowerCase().includes(query) || c.provider.toLowerCase().includes(query))
+    || connections.find((c) => cashoutName(c).toLowerCase().includes(query));
   if (!match) throw Object.assign(new Error(`No connected cashout matches "${cashoutQuery}".`), { toolError: true });
   return match;
 }
 
+// Everything about a commitment that still reads right after its deal has
+// ended: the deal and item are saved on the row (cashouts/dealDetails.js), with
+// the logged purchase and sale filling in what an older row doesn't have.
 function presentCommitment(record) {
+  const { sale } = record;
+  const saved = record.unit_payout ?? sale?.unit_price_decimal ?? sale?.unit_price ?? null;
+  const unitPayout = saved === null ? null : decimal(saved).toDecimalPlaces(2);
   return {
     id: record.id,
-    cashout: record.connection?.displayName || record.connection?.provider || null,
+    cashout: cashoutName(record.connection),
     deal_id: record.external_deal_id,
+    deal_name: record.deal_name || null,
     item_id: record.external_item_id,
+    item_name: record.item_name || sale?.inventory?.product_name || null,
+    upc: record.item_upc || null,
+    model: record.item_model || null,
+    asin: record.item_asin || null,
     provider_commitment_id: record.external_commitment_id,
+    // This purchase's own units (commitment_total_units is the provider's total).
     quantity: record.quantity,
     status: record.status,
+    unit_payout: unitPayout ? toNum(unitPayout) : null,
+    // Only a commitment made with the cashout locks its price in.
+    locked_payout: unitPayout && record.status === 'active' ? toNum(unitPayout) : null,
+    expected_total_payout: unitPayout ? toNum(unitPayout.times(record.quantity)) : null,
+    deal_expires_at: record.deal_expires_at ? new Date(record.deal_expires_at).toISOString() : null,
+    deal_expired: record.deal_expires_at ? new Date(record.deal_expires_at).getTime() <= Date.now() : null,
     sale_id: record.sale_id,
+    // Only where the sale was loaded with it (list_cashout_commitments).
+    ...(sale !== undefined ? {
+      purchase_id: sale?.inventory_id || null,
+      sale_status: sale ? sale.workflow_status || sale.status || null : null,
+      payout_status: sale ? payoutStatus(sale) : null,
+    } : {}),
     tracking_codes: record.tracking_codes || [],
     tracking_submitted_at: record.tracking_submitted_at ? new Date(record.tracking_submitted_at).toISOString() : null,
     tracking_error: record.tracking_error,
@@ -184,10 +213,11 @@ function withSharedTotals(records) {
       totals.set(r.external_commitment_id, (totals.get(r.external_commitment_id) || 0) + (Number(r.quantity) || 0));
     }
   }
-  return records.map((r) => ({
-    ...presentCommitment(r),
-    commitment_total: r.status === 'active' && r.external_commitment_id ? totals.get(r.external_commitment_id) : null,
-  }));
+  return records.map((r) => {
+    const total = r.status === 'active' && r.external_commitment_id ? totals.get(r.external_commitment_id) : null;
+    // commitment_total is the old name for the same number of units.
+    return { ...presentCommitment(r), commitment_total_units: total, commitment_total: total };
+  });
 }
 
 function jsonResult(data) {
@@ -614,36 +644,77 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     return jsonResult({ items, total: filtered.length, truncated: start + page.length < filtered.length });
   });
 
+  function expenseJson(e, paymentMethodName, extra = {}) {
+    const { category, stored } = shownExpenseCategory(e.category);
+    return {
+      id: e.id,
+      ...extra,
+      description: e.name,
+      amount: toNum(decimal(e.amount)),
+      date: toDateOnly(e.date),
+      category,
+      ...(stored ? { category_as_saved: stored } : {}),
+      vendor: e.vendor || null,
+      order_number: e.order_number || null,
+      paid_from_account: paymentMethodName,
+      notes: e.notes || null,
+      external_id: e.external_id || null,
+    };
+  }
+  // The account an expense was paid from, or null when it isn't known.
+  async function expenseAccount(name) {
+    const trimmed = String(name ?? '').trim();
+    if (!trimmed) return null;
+    if (trimmed.toLowerCase() === 'unknown') return findPaymentMethod(userId, trimmed).catch((err) => { if (err.toolError) return null; throw err; });
+    return findPaymentMethod(userId, trimmed);
+  }
+
   server.registerTool('list_expenses', {
-    description: 'List business expenses with optional filters. Dates are YYYY-MM-DD.',
+    description: `List business expenses, newest first, with optional filters. Dates are YYYY-MM-DD. Each has its vendor and order_number when saved. category is one of ${MANUAL_EXPENSE_CATEGORIES.map((c) => c.value).join(', ')}, or a retired one still on older expenses (${LEGACY_EXPENSE_CATEGORIES.map((c) => c.value).join(', ')}), or null. Free text saved before these existed reads as OTHER, with the text in category_as_saved.`,
     inputSchema: {
       start_date: z.string().optional(),
       end_date: z.string().optional(),
-      category: z.string().optional(),
+      category: z.string().optional().describe('A category code or label.'),
+      vendor: z.string().max(200).optional().describe('Part of the vendor name, case-insensitive.'),
+      order_number: z.string().max(100).optional().describe('Case, spaces and dashes are ignored.'),
     },
-  }, async ({ start_date, end_date, category }) => {
+  }, async ({ start_date, end_date, category, vendor, order_number }) => {
     const where = { user_id: userId };
     if (start_date || end_date) {
       where.date = {};
       if (start_date) where.date.gte = localNoon(start_date);
       if (end_date) where.date.lte = localNoon(end_date);
     }
-    if (category) where.category = { equals: category, mode: 'insensitive' };
+    if (vendor?.trim()) where.vendor = { contains: vendor.trim(), mode: 'insensitive' };
     const expenses = await prisma.expense.findMany({ where, include: { payment_method: true }, orderBy: { date: 'desc' } });
-    return jsonResult(expenses.map((e) => ({
-      id: e.id,
-      description: e.name,
-      amount: toNum(decimal(e.amount)),
-      date: toDateOnly(e.date),
-      category: e.category,
-      paid_from_account: e.payment_method?.name || null,
-      notes: e.notes || null,
-      external_id: e.external_id || null,
-    })));
+    const wanted = normalizeExpenseCategory(category)?.toLowerCase();
+    const id = (text) => String(text || '').replace(/[\s-]/g, '').toLowerCase();
+    return jsonResult(expenses
+      .filter((e) => !wanted || Object.values(shownExpenseCategory(e.category)).some((c) => c?.toLowerCase() === wanted))
+      .filter((e) => !id(order_number) || id(e.order_number) === id(order_number))
+      .map((e) => expenseJson(e, e.payment_method?.name || null)));
   });
 
+  // What each buyer (marketplace/cashout name) still owes, biggest first.
+  const unpaidByBuyer = (receivables) => {
+    const rows = new Map();
+    for (const payer of receivables.payers) {
+      const buyer = payer.platform?.name || 'Unknown';
+      const row = rows.get(buyer) || { buyer, owed: 0, sale_count: 0, owed_now: 0, on_the_way: 0 };
+      row.sale_count += payer.sale_count;
+      for (const [key, value] of [['owed', payer.total], ['owed_now', payer.owed_now], ['on_the_way', payer.on_the_way]]) {
+        row[key] = toNum(decimal(row[key]).plus(value).toDecimalPlaces(2));
+      }
+      rows.set(buyer, row);
+    }
+    return [...rows.values()].sort((a, b) => b.owed - a.owed);
+  };
+
   server.registerTool('get_cashflow_summary', {
-    description: 'Overall cash-flow snapshot: owed to you (sold but unpaid/short-paid), spend, and on-hand inventory value, broken down by buyer (the sale\'s marketplace/cashout), plus market value and unrealized profit of priced stock. '
+    description: 'Overall cash-flow snapshot, as of today and over all time unless noted. '
+      + 'unpaid_receivables (also as owed_to_me): everything sold and not paid yet, plus the short part of short-paid sales, at the expected payout (price less fees, label and buyer refunds; a label paid by card is not taken off). It is the same total as get_unpaid_by_buyer, and splits into owed_now (the buyer or cash-out has taken the item in; the same as get_todos waiting_payments) and on_the_way (not shipped or not taken in yet). '
+      + 'coming_back is NOT money still to come: it is the net revenue of every sale ever made, already paid or not (cancelled, returned and disputed ones left out), to compare with spent, everything ever paid for purchases after store refunds. For money still to come use unpaid_receivables. '
+      + 'unsold_inventory_cost (also as on_hand_value): what the stock on hand cost. by_buyer has each marketplace/cashout\'s all-time net revenue and what it owes now. Also market value and unrealized profit of priced stock. '
       + 'Pass period (7 Days, 30 Days, YTD, All Time) or from and to for a date range: the answer then adds period, the Cash Flow page\'s tiles for that range -- sold (what sales made, by sale date), paid (payouts received, by payout date), spent (purchases plus expenses, by date) and how many sales each counts, items sold together counting once -- plus previous, the same for the period just before it. The rest of the answer is always as of today.',
     inputSchema: {
       period: z.enum(['7 Days', '30 Days', 'YTD', 'All Time']).optional().describe('A named range ending today, as on the Cash Flow page.'),
@@ -676,23 +747,27 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     const pricedCostBasis = pricedStock.reduce((sum, inv) => sum.plus(allocatedCost(inv, inv.qty_on_hand)), decimal(0));
 
     const byBuyer = new Map();
-    let owed = decimal(0);
+    const receivables = receivablesSummary(sales);
+    const buyerEntry = (name) => {
+      if (!byBuyer.has(name)) byBuyer.set(name, { buyer: name, revenue: decimal(0), owed: decimal(0) });
+      return byBuyer.get(name);
+    };
     let comingBack = decimal(0);
     for (const sale of sales.filter(isRealizedSale)) {
       const { revenue } = saleEconomics(sale.inventory, sale);
       comingBack = comingBack.plus(revenue);
-      const status = payoutStatus(sale);
-      const owedForThis = status === 'unpaid' ? revenue : status === 'partial' ? decimal(sale.payout_short_amount || 0) : decimal(0);
-      owed = owed.plus(owedForThis);
-      const name = sale.platform?.name || 'Unknown';
-      const entry = byBuyer.get(name) || { buyer: name, revenue: decimal(0), owed: decimal(0) };
+      const entry = buyerEntry(sale.platform?.name || 'Unknown');
       entry.revenue = entry.revenue.plus(revenue);
-      entry.owed = entry.owed.plus(owedForThis);
-      byBuyer.set(name, entry);
     }
+    for (const b of unpaidByBuyer(receivables)) buyerEntry(b.buyer).owed = decimal(b.owed);
 
     return jsonResult({
-      owed_to_me: toNum(owed.toDecimalPlaces(2)),
+      owed_to_me: receivables.total,
+      unpaid_receivables: receivables.total,
+      owed_now: receivables.owed_now,
+      on_the_way: receivables.on_the_way,
+      unpaid_sale_count: receivables.sale_count,
+      unsold_inventory_cost: toNum(onHand.toDecimalPlaces(2)),
       coming_back: toNum(comingBack.toDecimalPlaces(2)),
       spent: toNum(spent.toDecimalPlaces(2)),
       on_hand_value: toNum(onHand.toDecimalPlaces(2)),
@@ -711,27 +786,13 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
 
   server.registerTool('get_unpaid_by_buyer', {
     description: 'Totals of sold-but-unpaid (and short-paid) sales, grouped by buyer -- the sale\'s marketplace/cashout (e.g. eBay), not a person. '
-      + 'An unpaid sale counts its full net; a partial one counts only its payout_short_amount. Cancelled, returned and disputed sales are left out.',
+      + 'An unpaid sale counts its full expected payout (price less fees, label and buyer refunds; a label paid by card is not taken off); a partial one counts only its payout_short_amount. Cancelled, voided, returned and disputed sales are left out. '
+      + 'owed splits into owed_now (the buyer or cash-out has taken the item in) and on_the_way (not shipped or not taken in yet). The owed column adds up to get_cashflow_summary\'s unpaid_receivables, and owed_now to get_todos waiting_payments. sale_count counts sale records, one per item.',
     inputSchema: {},
   }, async () => {
-    const sales = await prisma.sales.findMany({ where: { inventory: { user_id: userId } }, include: { inventory: true, platform: true } });
-    const byBuyer = new Map();
-    for (const sale of sales.filter(isRealizedSale)) {
-      const status = payoutStatus(sale);
-      if (status === 'paid') continue;
-      const { revenue } = saleEconomics(sale.inventory, sale);
-      const owedForThis = status === 'unpaid' ? revenue : decimal(sale.payout_short_amount || 0);
-      const name = sale.platform?.name || 'Unknown';
-      const entry = byBuyer.get(name) || { buyer: name, owed: decimal(0), sale_count: 0 };
-      entry.owed = entry.owed.plus(owedForThis);
-      entry.sale_count += 1;
-      byBuyer.set(name, entry);
-    }
-    return jsonResult([...byBuyer.values()]
-      .map((b) => ({ buyer: b.buyer, owed: toNum(b.owed.toDecimalPlaces(2)), sale_count: b.sale_count }))
-      .sort((a, b) => b.owed - a.owed));
+    const sales = await prisma.sales.findMany({ where: { inventory: { user_id: userId } }, include: { platform: true } });
+    return jsonResult(unpaidByBuyer(receivablesSummary(sales)));
   });
-
   // "Today" in the user's own time zone (saved with their notification
   // settings), so a bill due today isn't a day off for the AI.
   const userToday = async () => {
@@ -750,7 +811,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       + 'Each item has a type, group, urgency (overdue, today, soon, info), title, detail, optional due_date and amount, and a link (the app page it opens). '
       + 'An item clears on its own once its record is fixed, so to act on one, change the record with the usual tools (confirm with the user first). '
       + 'Each item\'s actions are what update_todo can do with it (done, snooze, dismiss, until_paid). '
-      + 'Also returns waiting_payments (money owed by each payer, with overdue_sales owed 21+ days) and cleared_week (payouts in, sales moved on and card bills paid in the last 7 days). '
+      + 'Also returns waiting_payments (money owed now by each payer, with overdue_sales owed 21+ days). It only counts sales the buyer or cash-out has already taken in, or paid short, so it is smaller than get_unpaid_by_buyer while items are on their way: waiting_payments_summary has filter_applied, filtered_total (this list), on_the_way_total and all_unpaid_total (the same as get_unpaid_by_buyer and get_cashflow_summary unpaid_receivables). And cleared_week (payouts in, sales moved on and card bills paid in the last 7 days). '
       + 'Items the user snoozed, dismissed or set to wait until paid are left out unless include_hidden is true. Read-only.',
     inputSchema: {
       group: z.enum(TODO_GROUPS).optional().describe(`Only one group: ${TODO_GROUPS.join(', ')}.`),
@@ -781,6 +842,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         hidden_count: todos.hidden,
         ...(includeHidden ? { hidden_items: pick(todos.hidden_items).map(shape) } : {}),
         waiting_payments: todos.waiting_payments,
+        waiting_payments_summary: todos.waiting_payments_summary,
         cleared_week: todos.cleared_week,
       });
     } catch (err) {
@@ -952,7 +1014,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   server.registerTool('mark_sale_paid', {
     description: 'Record a payout you received: marks one or more sales paid from a single deposit, and is the only tool that records payment details. Call it once per deposit with every sale it covers. '
       + 'If payout_amount is less than the combined net of the given sales, the shortfall is split across them in proportion and recorded as payout_short_amount (those sales show as "partial"), rather than silently absorbed. '
-      + 'Paying more than the combined net is not recorded: each sale\'s payout_amount is capped at its own net. '
+      + 'If it is more than the combined net, the extra is recorded on the last of the sales, so the payouts still add up to the deposit; check with the user that no sale is missing from it. '
+      + 'Run match_deposit first: it says when the deposit is already recorded. '
       + 'A sale can be marked paid while it is OUTBOUND, AWAITING_HANDOFF, HANDED_OVER or WAITING_FOR_PAYMENT. '
       + 'It also backfills a sale that is already PAID but has no payment recorded (payout_date empty): the payout details are added and its status stays PAID. '
       + 'A sale already PAID with a payment recorded, or not yet shipped, is refused. '
@@ -1066,32 +1129,23 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     }
   });
 
-  const CATEGORY_HELP = `One of ${MANUAL_EXPENSE_CATEGORIES.map((c) => c.value).join(', ')} (a label such as "Proxies" or "Software / Tools" is turned into its code). Any other text is stored as given.`;
-  const expenseJson = (e, paymentMethodName, extra = {}) => ({
-    id: e.id,
-    ...extra,
-    description: e.name,
-    amount: toNum(decimal(e.amount)),
-    date: toDateOnly(e.date),
-    category: e.category,
-    paid_from_account: paymentMethodName,
-    notes: e.notes || null,
-    external_id: e.external_id || null,
-  });
-
+  const CATEGORY_HELP = `One of ${MANUAL_EXPENSE_CATEGORIES.map((c) => c.value).join(', ')} (a label such as "Proxies" or "Software / Tools" is turned into its code). Anything else is refused.`;
   server.registerTool('add_expense', {
-    description: 'Log a general business expense (shipping supplies, tools, subscriptions, proxies, etc.). Do NOT use this for a cost that belongs to one purchase or sale -- purchase tax/shipping/fees and a sale\'s shipping label or platform fee are entered on that purchase or sale (update_purchase / update_sale) and already appear on the Expenses tab automatically. The account must already exist. '
+    description: 'Log a general business expense (shipping supplies, tools, subscriptions, proxies, etc.). Do NOT use this for a cost that belongs to one purchase or sale -- purchase tax/shipping/fees and a sale\'s shipping label or platform fee are entered on that purchase or sale (update_purchase / update_sale) and already appear on the Expenses tab automatically. '
+      + 'Give vendor and order_number when you have them: find_records then finds this expense by them, so the same order is not logged twice. '
       + 'Pass external_id (the bank/card/Copilot transaction id) when importing from a statement: if an expense with that id is already recorded, nothing is added and that expense comes back with already_recorded: true, so importing the same line twice is safe.',
     inputSchema: {
       description: z.string().min(1),
       amount: z.number().nonnegative(),
       date: strictDate,
       category: z.string().optional().describe(CATEGORY_HELP),
-      paid_from_account: z.string().min(1).describe('Existing payment method name.'),
+      paid_from_account: z.string().nullable().optional().describe('Existing payment method name. Leave out (or pass null or "Unknown") when you don\'t know it; the result then has paid_from_account: null.'),
+      vendor: z.string().max(200).optional().describe('Where it was bought, e.g. "Amazon", "USPS".'),
+      order_number: z.string().max(100).optional().describe('The store\'s order number.'),
       notes: z.string().max(2000).optional(),
       external_id: z.string().max(200).optional().describe('Transaction id from your bank, card or Copilot. Unique per expense.'),
     },
-  }, async ({ description, amount, date, category, paid_from_account, notes, external_id }) => {
+  }, async ({ description, amount, date, category, paid_from_account, vendor, order_number, notes, external_id }) => {
     const alreadyRecorded = async (externalId) => {
       const existing = await findExpenseByExternalId(prisma, userId, externalId);
       if (!existing) return null;
@@ -1103,7 +1157,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       externalId = normalizeExternalId(external_id) ?? null;
       const duplicate = await alreadyRecorded(externalId);
       if (duplicate) return duplicate;
-      const paymentMethod = await findPaymentMethod(userId, paid_from_account);
+      const savedCategory = expenseCategoryToSave(category) ?? null;
+      const paymentMethod = await expenseAccount(paid_from_account);
       const { result: created, activity } = await prisma.$transaction((tx) => track(tx, {
         action: 'create', recordType: 'expense',
         refs: async (t, made) => ({ expense: made ? [made.id] : [] }),
@@ -1113,15 +1168,17 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           user_id: userId,
           name: description.trim(),
           amount,
-          category: normalizeExpenseCategory(category) ?? null,
+          category: savedCategory,
           date: localNoon(date),
-          payment_method_id: paymentMethod.id,
+          payment_method_id: paymentMethod?.id || null,
+          vendor: vendor?.trim() || null,
+          order_number: order_number?.trim() || null,
           notes: notes?.trim() || null,
           external_id: externalId,
         },
       })));
-      await logWrite(userId, apiKeyId, 'add_expense', { description, amount, date, category, paid_from_account, notes, external_id });
-      return jsonResult(expenseJson(created, paymentMethod.name, { already_recorded: false, activity_id: activity?.id ?? null }));
+      await logWrite(userId, apiKeyId, 'add_expense', { description, amount, date, category, paid_from_account, vendor, order_number, notes, external_id });
+      return jsonResult(expenseJson(created, paymentMethod?.name || null, { already_recorded: false, activity_id: activity?.id ?? null }));
     } catch (err) {
       // Two imports of the same line at once: the unique index stops the
       // second, which then reports the first as already recorded.
@@ -1134,7 +1191,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('update_expense', {
-    description: 'Edit a manual expense (from list_expenses): description, amount, date, category, the account it was paid from, notes, or external_id. Only the fields you pass change; an empty string clears notes, category or external_id. '
+    description: 'Edit a manual expense (from list_expenses): description, amount, date, category, the account it was paid from, vendor, order_number, notes, or external_id. Only the fields you pass change; an empty string clears vendor, order_number, notes, category or external_id, and null, "" or "Unknown" clears paid_from_account. '
       + 'Costs shown on the Expenses tab from a purchase or sale are not expenses -- edit them with update_purchase / update_sale. Logged in Activity and can be undone.',
     inputSchema: z.object({
       expense_id: z.string().uuid(),
@@ -1142,11 +1199,13 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       amount: z.number().nonnegative().optional(),
       date: strictDate.optional(),
       category: z.string().optional().describe(`${CATEGORY_HELP} Empty string clears it.`),
-      paid_from_account: z.string().min(1).optional().describe('Existing payment method name.'),
+      paid_from_account: z.string().nullable().optional().describe('Existing payment method name. null, "" or "Unknown" clears it.'),
+      vendor: z.string().max(200).optional(),
+      order_number: z.string().max(100).optional(),
       notes: z.string().max(2000).optional(),
       external_id: z.string().max(200).optional(),
     }).strict(),
-  }, async ({ expense_id, description, amount, date, category, paid_from_account, notes, external_id }) => {
+  }, async ({ expense_id, description, amount, date, category, paid_from_account, vendor, order_number, notes, external_id }) => {
     try {
       const existing = await prisma.expense.findUnique({ where: { id: expense_id } });
       if (!existing || existing.user_id !== userId) throw toolError('Expense not found or access denied');
@@ -1154,13 +1213,15 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       if (description !== undefined) data.name = description.trim();
       if (amount !== undefined) data.amount = amount;
       if (date !== undefined) data.date = localNoon(date);
-      if (category !== undefined) data.category = normalizeExpenseCategory(category);
+      if (category !== undefined) data.category = expenseCategoryToSave(category, existing.category);
+      if (vendor !== undefined) data.vendor = vendor.trim() || null;
+      if (order_number !== undefined) data.order_number = order_number.trim() || null;
       if (notes !== undefined) data.notes = notes.trim() || null;
       let paymentMethodName = null;
       if (paid_from_account !== undefined) {
-        const pm = await findPaymentMethod(userId, paid_from_account);
-        data.payment_method_id = pm.id;
-        paymentMethodName = pm.name;
+        const pm = await expenseAccount(paid_from_account);
+        data.payment_method_id = pm?.id || null;
+        paymentMethodName = pm?.name || null;
       }
       const externalId = normalizeExternalId(external_id);
       if (externalId !== undefined) {
@@ -1187,7 +1248,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       if (!paymentMethodName && updated.payment_method_id) {
         paymentMethodName = (await prisma.paymentMethod.findUnique({ where: { id: updated.payment_method_id } }))?.name || null;
       }
-      await logWrite(userId, apiKeyId, 'update_expense', { expense_id, description, amount, date, category, paid_from_account, notes, external_id });
+      await logWrite(userId, apiKeyId, 'update_expense', { expense_id, description, amount, date, category, paid_from_account, vendor, order_number, notes, external_id });
       return jsonResult(expenseJson(updated, paymentMethodName, { activity_id: activity?.id ?? null }));
     } catch (err) {
       if (isExternalIdConflict(err)) return errorResult('An expense with this external_id is already recorded.');
@@ -1943,7 +2004,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         items,
         total: out.length,
         truncated: items.length < out.length,
-        connections: connections.map(({ conn, result }) => ({ cashout: conn.displayName || conn.provider, synced_at: result.lastUpdated || conn.lastSyncedAt || null })),
+        connections: connections.map(({ conn, result }) => ({ cashout: cashoutName(conn), synced_at: result.lastUpdated || conn.lastSyncedAt || null })),
       });
     } catch (err) {
       return errorResult(err.message || 'Failed to match stock to cash-out deals');
@@ -2912,26 +2973,69 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   };
 
   server.registerTool('find_records', {
-    description: 'Look up purchases and sales by order number, tracking number (inbound or outbound), ASIN/UPC, or part of a product name -- a quick duplicate check before add_purchase or add_sale. '
+    description: 'Look up purchases, sales and expenses -- a quick duplicate check before add_purchase, add_sale or add_expense. '
+      + 'query searches order numbers, tracking numbers (inbound or outbound), ASIN/UPC, product names and notes, and on expenses also vendor, description and external_id. '
       + 'Identifiers match ignoring case, spaces and dashes. There is no separate ASIN/UPC field, so those are found in product names and notes. '
-      + 'Each row has its id, status, payout_status (sales), and the linked purchase_id (sales) or sale_ids (purchases), plus matched_on saying which field hit. Read-only.',
+      + 'amount and start_date/end_date narrow the results, or work on their own without a query. amount matches to the cent: an expense\'s amount, a purchase\'s receipt total or cost after refunds, a sale\'s price or net. '
+      + 'Each row has its type and id (for an expense, the expense_id update_expense takes), status and payout_status (sales), and the linked purchase_id (sales) or sale_ids (purchases), plus matched_on saying which field hit. Read-only.',
     inputSchema: z.object({
-      query: z.string().min(1).max(200),
-      fields: z.array(z.enum(bookkeeping.FIND_FIELDS)).min(1).optional().describe('Which fields to search. Default all: order_number, tracking_number, product_name, notes.'),
-      types: z.array(z.enum(['purchase', 'sale'])).min(1).optional().describe('Default both.'),
+      query: z.string().min(1).max(200).optional().describe('Needed unless you give amount, start_date or end_date.'),
+      fields: z.array(z.enum(bookkeeping.FIND_FIELDS)).min(1).optional().describe('Which fields query searches. Default all. external_id, vendor and description exist on expenses only.'),
+      types: z.array(z.enum(['purchase', 'sale', 'expense'])).min(1).optional().describe('Default all three.'),
+      amount: z.number().nonnegative().optional().describe('Exact amount in dollars.'),
+      start_date: strictDate.optional().describe('Inclusive: purchase, sale or expense date.'),
+      end_date: strictDate.optional().describe('Inclusive.'),
       limit: z.number().int().min(1).max(100).optional().describe('Default 25.'),
     }).strict(),
-  }, async ({ query, fields, types, limit }) => {
+  }, async ({ query, fields, types, amount, start_date, end_date, limit }) => {
     try {
-      if (!query.trim()) throw toolError('query cannot be blank');
-      const [inventories, notesByEntity] = await Promise.all([loadBooks(), loadNotesByEntity()]);
-      const found = bookkeeping.findRecords(inventories, { query, fields, notesByEntity, limit: 1000 });
-      const want = new Set(types && types.length ? types : ['purchase', 'sale']);
-      const rows = found.results.filter((r) => want.has(r.type));
-      const max = limit ?? 25;
-      return jsonResult({ results: rows.slice(0, max), total: rows.length, truncated: rows.length > max });
+      if (query !== undefined && !query.trim()) throw toolError('query cannot be blank');
+      if (query === undefined && amount === undefined && !start_date && !end_date) throw toolError('Give a query, an amount, or a date range.');
+      if (start_date && end_date && start_date > end_date) throw toolError('start_date must be on or before end_date');
+      const want = types && types.length ? types : ['purchase', 'sale', 'expense'];
+      const [inventories, expenses, notesByEntity] = await Promise.all([
+        want.some((t) => t !== 'expense') ? loadBooks() : [],
+        want.includes('expense') ? loadExpenses() : [],
+        loadNotesByEntity(),
+      ]);
+      return jsonResult(bookkeeping.findRecords(inventories, {
+        query, fields, types: want, notesByEntity, expenses, amount, startDate: start_date, endDate: end_date, limit: limit ?? 25,
+      }));
     } catch (err) {
       return errorResult(err.message || 'Failed to find records');
+    }
+  });
+
+  server.registerTool('get_profit_report', {
+    description: 'Profit over a date range, in total and by month, buyer (the sale\'s marketplace/cashout), store, card or product. Use this instead of adding up list_sales. '
+      + 'For the totals and each group: sale_count (sale records, one per item), units_sold, gross_revenue (price x qty), fees (platform_fees + shipping_labels + buyer_refunds), net_revenue (gross_revenue - fees), cogs (cost of the units sold, purchase tax, fees and inbound shipping included), gross_profit (net_revenue - cogs), expenses (manual business expenses dated in the range), net_profit (gross_profit - expenses). '
+      + 'realized_gross_profit is from sales paid or partly paid, unpaid_gross_profit from sales not paid yet; realized_net_profit = realized_gross_profit - expenses. A short-paid sale counts whole as realized. Card cashback is separate: cashback, and net_profit_with_cashback. '
+      + 'Expenses go to their month (group_by month) or the card that paid them (group_by card). They don\'t belong to a buyer, store or product, so for those groupings, and for an expense with no card, they are only in the totals, as expenses and unallocated_expenses; group net_profit is then before them. '
+      + 'date_basis sale_date (default) places a sale by its sale date; payout_date by the day it was paid, which leaves out unpaid sales (counted in unpaid_left_out). Expenses always use their own date. '
+      + 'Cancelled, returned and disputed sales are left out. With the default date_basis and include_unpaid, totals.net_revenue and totals.expenses equal get_cashflow_summary\'s period.sold and period.expenses for the same dates. Amounts are rounded once from exact sums, so a figure can differ by a cent from adding up rounded ones. Read-only.',
+    inputSchema: z.object({
+      start_date: strictDate.optional().describe('First day, included. Default: from the beginning.'),
+      end_date: strictDate.optional().describe('Last day, included. Default: today.'),
+      group_by: z.enum(PROFIT_GROUPS).optional().describe('Default month.'),
+      date_basis: z.enum(DATE_BASES).optional().describe('Default sale_date.'),
+      include_unpaid: z.boolean().optional().describe('Default true. false leaves unpaid sales out of every figure.'),
+    }).strict(),
+  }, async ({ start_date, end_date, group_by, date_basis, include_unpaid }) => {
+    try {
+      const endDate = end_date || new Date().toISOString().slice(0, 10);
+      if (start_date && start_date > endDate) throw toolError('start_date must be on or before end_date');
+      const [sales, expenses] = await Promise.all([
+        prisma.sales.findMany({
+          where: { inventory: { user_id: userId } },
+          include: { platform: true, inventory: { include: { vendor: true, payment_method: true } } },
+        }),
+        loadExpenses(),
+      ]);
+      return jsonResult(profitReport({ sales, expenses }, {
+        startDate: start_date || null, endDate, groupBy: group_by, dateBasis: date_basis, includeUnpaid: include_unpaid,
+      }));
+    } catch (err) {
+      return errorResult(err.message || 'Failed to build the profit report');
     }
   });
 
@@ -3016,22 +3120,30 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('match_deposit', {
-    description: 'Suggest which unpaid sales a deposit covers, so mark_sale_paid can be called with the right sale_ids. Looks for combinations of sales whose expected net adds up to the deposit: exact sums first (fewest platforms, then fewest sales, then oldest), and only when there is none, the closest sums with the difference. '
+    description: 'Before recording a deposit: checks whether it is already recorded, and if not, suggests which unpaid sales it covers, so mark_sale_paid can be called with the right sale_ids. '
+      + 'ALREADY RECORDED: payouts in the books that add up to the amount (to within $0.01) and, when date is given, were paid within date_window_days of it -- one recorded deposit, all one payer paid that day, a multi-item sale, or a single sale (match_basis says which). If there are any, possible_duplicate is true, warning says so, already_recorded lists them, and exact and closest are empty: sales that merely add up to the same amount are under unpaid_candidates. Don\'t record it again unless the user confirms it is a different deposit. '
+      + 'OTHERWISE exact lists combinations of unpaid sales whose expected payout adds up to the deposit, one payer before several, then fewest sales, then oldest; only when there is none, closest lists the nearest sums with the difference. Each list has at most max_results combinations (default 5, at most 20), each of at most max_sales sales. '
       + 'Candidates are sales mark_sale_paid would accept -- unpaid, not cancelled/returned/disputed, at a payable status (or already PAID with no payment recorded) -- sold on or before the deposit date. Short-paid (partial) sales and sales not yet shipped are left out and counted under excluded. '
-      + 'platform narrows to one marketplace/cashout; account narrows to the platforms that have paid into that account before (ignored if none have). Read-only: records nothing.',
+      + 'payer narrows everything, the already-recorded check included, to one buyer, cash-out or marketplace (payer_matched says which it took it for). platform does the same by marketplace/cashout name; account narrows the unpaid sales to the platforms that have paid into that account before (ignored if none have). Read-only: records nothing.',
     inputSchema: z.object({
       amount: z.number().positive(),
-      date: strictDate.describe('The day the deposit arrived.'),
+      date: strictDate.optional().describe('The day the deposit arrived. Give it whenever you know it: without it, any past payout of this amount counts as already recorded.'),
+      payer: z.string().min(1).max(200).optional().describe('Who paid, as the bank line shows it: part of a buyer, cash-out or marketplace name, any case, e.g. "Tradepost", "EB", "EarnFromBuying".'),
+      date_window_days: z.number().int().min(0).max(60).optional().describe('How many days from date a recorded payout may be and still count as this deposit. Default 7.'),
       platform: z.string().max(200).optional(),
       account: z.string().max(200).optional(),
       max_sales: z.number().int().min(1).max(15).optional().describe('Most sales in one combination. Default 8.'),
-      max_results: z.number().int().min(1).max(20).optional().describe('Default 5.'),
+      max_results: z.number().int().min(1).max(20).optional().describe('Most combinations in each list. Default 5.'),
     }).strict(),
-  }, async ({ amount, date, platform, account, max_sales, max_results }) => {
+  }, async ({ amount, date, payer, date_window_days, platform, account, max_sales, max_results }) => {
     try {
-      const inventories = await loadBooks();
-      return jsonResult(bookkeeping.matchDeposit(inventories, {
-        amount, date, platform, account, maxSales: max_sales ?? 8, maxResults: max_results ?? 5,
+      const [sales, connections] = await Promise.all([
+        prisma.sales.findMany({ where: { inventory: { user_id: userId } }, include: { inventory: true, platform: true, buyer: true } }),
+        payer ? prisma.cashoutConnection.findMany({ where: { user_id: userId }, select: { provider: true, display_name: true, platform_id: true } }) : [],
+      ]);
+      return jsonResult(matchDeposit(sales, {
+        amount, date, payer, platform, account, connections, windowDays: date_window_days ?? 7,
+        maxSales: max_sales ?? 8, maxResults: max_results ?? 5, similarity: bookkeeping.similarity,
       }));
     } catch (err) {
       return errorResult(err.message || 'Failed to match the deposit');
@@ -3244,7 +3356,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         total,
         truncated: filtered.length < total,
         connections: connections.map(({ conn }) => ({
-          cashout: conn.displayName || conn.provider,
+          cashout: cashoutName(conn),
           synced_at: conn.lastSyncedAt || null,
         })),
       });
@@ -3311,7 +3423,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       }
 
       const byCashout = connections.map(({ conn, result }) => ({
-        cashout: conn.displayName || conn.provider,
+        cashout: cashoutName(conn),
         deal_count: (result.deals || []).filter((d) => !d.expiresAt || new Date(d.expiresAt).getTime() > Date.now()).length,
         status: conn.status,
       }));
@@ -3338,6 +3450,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     return jsonResult(connections.map((c) => ({
       id: c.id,
       provider: c.provider,
+      // The name every other tool shows for it.
+      cashout: cashoutName(c),
       display_name: c.displayName,
       status: c.status,
       last_synced_at: c.lastSyncedAt,
@@ -3346,7 +3460,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('list_cashout_commitments', {
-    description: 'List this account\'s cashout commitments -- pledges already made to send units for a deal line item, at a price locked in regardless of later price changes. One row per purchase: buying more of an item already committed adds a row whose units are added to the same provider commitment when its tracking is added (quantity = that purchase\'s units, commitment_total = the provider commitment\'s total). "pending" rows are logged but not committed yet; commit_error says why one couldn\'t be (e.g. limit reached -- contact the cashout). Read from our own records (which also carry tracking info the provider itself can\'t give back), not a live provider call.',
+    description: 'List this account\'s cashout commitments -- pledges already made to send units for a deal line item, at a price locked in regardless of later price changes. One row per purchase: buying more of an item already committed adds a row whose units are added to the same provider commitment when its tracking is added. quantity is that one purchase\'s units; commitment_total_units is the units of the whole provider commitment, across every purchase in it (commitment_total is the old name for the same number; neither is money). '
+      + 'Each row keeps what the deal was after it has ended: deal_name, item_name, upc, model, asin (null when the cashout never gave one), unit_payout (dollars per unit), locked_payout (the same, once committed; null while pending or withdrawn), expected_total_payout (unit_payout x quantity), and deal_expires_at with deal_expired. deal_expires_at is when the deal itself ends; the cashouts give no arrival deadline. purchase_id, sale_id, sale_status and payout_status are the logged purchase and its sale (null when none was logged). '
+      + ' "pending" rows are logged but not committed yet; commit_error says why one couldn\'t be (e.g. limit reached -- contact the cashout). Read from our own records (which also carry tracking info the provider itself can\'t give back), not a live provider call.',
     inputSchema: {
       cashout: z.string().optional().describe('Filter to one connected cashout by display name or provider (case-insensitive, partial match).'),
       status: z.enum(['active', 'pending', 'withdrawn']).optional().describe('Omit for all.'),
@@ -3375,7 +3491,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       const conn = await resolveConnection(userId, cashout);
       await requireCashoutWrites(apiKeyId);
       const record = await cashoutCommits.createCommitment(userId, conn.id, { dealId: deal_id, itemId: item_id, quantity });
-      await logWrite(userId, apiKeyId, 'commit_cashout_deal', { cashout: conn.displayName || conn.provider, deal_id, item_id, quantity });
+      await logWrite(userId, apiKeyId, 'commit_cashout_deal', { cashout: cashoutName(conn), deal_id, item_id, quantity });
       return jsonResult(presentCommitment({ ...record, connection: conn }));
     } catch (err) {
       return errorResult(err.message || 'Failed to commit to this deal');
@@ -3429,7 +3545,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       const conn = await resolveConnection(userId, cashout);
       await requireCashoutWrites(apiKeyId);
       const result = await cashoutCommits.submitTracking(userId, conn.id, { trackingCodes, description, insuredValue });
-      await logWrite(userId, apiKeyId, 'submit_cashout_tracking', { cashout: conn.displayName || conn.provider, tracking_codes: trackingCodes });
+      await logWrite(userId, apiKeyId, 'submit_cashout_tracking', { cashout: cashoutName(conn), tracking_codes: trackingCodes });
       return jsonResult({ received_tracking_codes: result?.received_tracking_codes || [] });
     } catch (err) {
       return errorResult(err.message || 'Failed to submit tracking');
@@ -3470,7 +3586,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       const match = groups.find((g) => nameKey(g.name) === key);
       if (match) return match;
     }
-    throw Object.assign(new Error(`${conn.displayName || conn.provider} has no cashout group linked, so pass cashout_group: the group this sale goes to. Cashout groups: ${listed}. Nothing was saved or sent.`), { toolError: true });
+    throw Object.assign(new Error(`${cashoutName(conn)} has no cashout group linked, so pass cashout_group: the group this sale goes to. Cashout groups: ${listed}. Nothing was saved or sent.`), { toolError: true });
   }
 
   const connectionOf = (conn) => ({ displayName: conn.displayName ?? conn.display_name, provider: conn.provider });
@@ -3531,7 +3647,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         platformId: group ? group.id : undefined,
         activitySource: 'assistant',
       });
-      await logWrite(userId, apiKeyId, 'log_cashout_purchase', { cashout: conn.displayName || conn.provider, deal_id, item_id, cashout_group: cashoutGroup, quantity, tracking_codes: trackingCodes, order_number: orderNumber, store, account });
+      await logWrite(userId, apiKeyId, 'log_cashout_purchase', { cashout: cashoutName(conn), deal_id, item_id, cashout_group: cashoutGroup, quantity, tracking_codes: trackingCodes, order_number: orderNumber, store, account });
       const status = result.commitment?.status || null;
       // Something went to the cashout: a log-only entry, like the website's.
       const event = status === 'active'
