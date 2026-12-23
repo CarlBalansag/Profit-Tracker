@@ -113,6 +113,23 @@ describe('FriendsBoard', () => {
     expect(maya).toHaveTextContent('+$100');
   });
 
+  it('on a phone the numbers are a card per friend, not a table', async () => {
+    mount(false);
+    const numbers = (await screen.findByText('See the numbers')).closest('details');
+    expect(within(numbers).queryByRole('table')).toBeNull();
+    const cards = within(within(numbers).getByRole('list', { name: 'Profit numbers' })).getAllByRole('listitem');
+    const maya = cards.find((card) => card.textContent.includes('Maya Chen'));
+    expect(maya).toHaveTextContent('Last 7 days+$200');
+    expect(maya).toHaveTextContent('Last 30 days+$1,000');
+  });
+
+  it('the line chips and See the numbers are big enough to tap on a touch screen', async () => {
+    mount(false);
+    const chips = within(await screen.findByRole('group', { name: 'Lines shown' })).getAllByRole('button');
+    for (const chip of chips) expect(chip).toHaveClass('friends-tap');
+    expect(screen.getByText('See the numbers')).toHaveClass('friends-tap');
+  });
+
   it('names who is left out of the chart', async () => {
     reply = board({ trend: { days: DAYS, lines: LINES, left_out: [person('zoe', 'Zoe Park')] } });
     mount();

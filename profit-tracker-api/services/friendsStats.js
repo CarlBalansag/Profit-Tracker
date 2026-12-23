@@ -182,6 +182,7 @@ function bestFlips(sales, n = 3) {
   return sales
     .filter((s) => decimal(s.cost || 0).gt(0))
     .map((s) => ({
+      id: s.id,
       product_name: s.product_name,
       quantity: s.units,
       unit_price: cents(s.unit_price),

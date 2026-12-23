@@ -272,13 +272,17 @@ const pageQuery = z.object({
   today,
 }).strict();
 
-async function personPage(viewerId, ownerId, query) {
+// A person page's list. Only its first page sends `person` (later pages send
+// null): the header reads the 30 days for "last active", and Show more
+// shouldn't redo that.
+async function personPage(viewerId, ownerId, query, { preview = false } = {}) {
   const now = new Date();
   const win = windowOf(query, now);
-  const person = await personHeader(prisma, viewerId, ownerId, win, now);
+  const first = !query.cursor;
+  const person = await personHeader(prisma, viewerId, ownerId, win, now, { activity: first, preview });
   if (!person) return null;
   const page = await itemsFor(prisma, viewerId, ownerId, { type: query.type || 'buys', cursor: query.cursor || null, now, since: win.start });
-  return { person, items: page.items, next_cursor: page.next_cursor };
+  return { person: first ? person : null, items: page.items, next_cursor: page.next_cursor };
 }
 
 router.get('/people/:handle', isAuthenticated, validateQuery(pageQuery), async (req, res, next) => {
@@ -318,7 +322,7 @@ const followerOf = (followerId, followeeId) => prisma.follow.findUnique({
 router.get('/preview/:followerId', isAuthenticated, validateQuery(pageQuery), async (req, res, next) => {
   try {
     const follow = await followerOf(req.params.followerId, req.user.id);
-    const page = follow ? await personPage(req.params.followerId, req.user.id, req.query) : null;
+    const page = follow ? await personPage(req.params.followerId, req.user.id, req.query, { preview: true }) : null;
     if (!page) return fail(res, 404, NOT_A_FOLLOWER);
     res.json(page);
   } catch (err) {

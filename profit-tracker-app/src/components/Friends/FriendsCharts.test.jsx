@@ -2,7 +2,7 @@
 // where-they-buy bars, each with a plain table of its numbers.
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { PlaceBars, TrendChart, WeekBars } from './FriendsCharts';
 import { signedMoney, money, todayKey, weeksOf } from './friendsFormat';
@@ -20,6 +20,22 @@ const lines = [
 ];
 
 describe('TrendChart', () => {
+  it('two friends with the same name both show without a key clash', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const lines = [
+        { key: 'alex1', label: 'Alex Kim', short: 'Alex', color: 'var(--dp-friend-1)', values: ramp(2) },
+        { key: 'alex2', label: 'Alex Kim', short: 'Alex', color: 'var(--dp-friend-2)', values: ramp(3) },
+      ];
+      render(<TrendChart label="Profit" lines={lines} days={days} />);
+      fireEvent.keyDown(screen.getByRole('img', { name: /Profit/ }), { key: 'ArrowLeft' });
+      expect(screen.getByRole('status')).toBeInTheDocument();
+      expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('draws one line per friend with its end label', () => {
     const { container } = render(<TrendChart label="Profit by friend" lines={lines} days={days} format={signedMoney} />);
     expect(container.querySelectorAll('path[data-line]')).toHaveLength(2);
@@ -59,6 +75,17 @@ describe('WeekBars', () => {
 });
 
 describe('PlaceBars', () => {
+  it('two places with the same name both show without a key clash', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      render(<PlaceBars label="Where they buy" rows={[{ name: 'Other', value: 300 }, { name: 'Other', value: 100 }]} color="var(--dp-friend-1)" format={money} />);
+      expect(within(screen.getByRole('list', { name: 'Where they buy' })).getAllByRole('listitem')).toHaveLength(2);
+      expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('shows each place with its share', () => {
     render(<PlaceBars label="Where they buy" rows={[{ name: 'Target', value: 300 }, { name: 'Walmart', value: 100 }]} color="var(--dp-friend-1)" format={money} />);
     const list = screen.getByRole('list', { name: 'Where they buy' });

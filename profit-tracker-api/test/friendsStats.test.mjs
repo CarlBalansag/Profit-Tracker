@@ -133,6 +133,12 @@ describe('friendsStats', () => {
     expect(salesOnly.rows.every((r) => r.units_bought === null && r.avg_paid === null)).toBe(true);
   });
 
+  it('bestFlips keeps each sale apart by its id, even same product, day and price', () => {
+    const twins = [sale({ each: 150, profit: 50, cost: 100 }), sale({ each: 150, profit: 50, cost: 100 })];
+    const flips = stats.bestFlips(twins);
+    expect(flips.map((f) => f.id)).toEqual(twins.map((t) => t.id));
+  });
+
   it('bestFlips ranks single sales by ROI and skips free stock', () => {
     const sales = [20, 50, 10, 80].map((pct) => sale({ each: 100 + pct, profit: pct, cost: 100 }))
       .concat(sale({ each: 50, profit: 50, cost: 0 }));

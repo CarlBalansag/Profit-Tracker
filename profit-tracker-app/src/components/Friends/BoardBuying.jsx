@@ -50,7 +50,7 @@ function ProductButton({ item, open, onToggle }) {
 }
 
 const FriendLink = ({ p }) => (
-  <Link to={`/friends/${p.handle}`} className="font-semibold text-[var(--dp-text-primary)] hover:underline">{p.display_name}</Link>
+  <Link to={`/friends/${p.handle}`} className="friends-tap font-semibold text-[var(--dp-text-primary)] hover:underline">{p.display_name}</Link>
 );
 
 function FriendsTable({ item }) {

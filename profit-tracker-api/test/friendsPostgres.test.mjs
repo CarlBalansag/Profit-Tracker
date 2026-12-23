@@ -633,6 +633,45 @@ describe('friends routes: pages and followers', () => {
     expect(buys.body.items.map((i) => i.id)).toEqual([buy.id]);
   });
 
+  it('only the first page of a person list sends the header', async () => {
+    const cursor = Buffer.from(JSON.stringify({ t: new Date().toISOString(), id: '00000000-0000-4000-8000-000000000000' })).toString('base64url');
+    const later = await request('GET', `/api/friends/people/maya?cursor=${cursor}`);
+    expect(later.status).toBe(200);
+    expect(later.body.person).toBeNull();
+    expect(later.body.items.map((i) => i.id)).toEqual([buy.id]);
+    expect((await request('GET', `/api/friends/people/maya?cursor=${cursor}`, undefined, OWNER)).status).toBe(404);
+  });
+
+  it('a later page reads none of the 30 days for its header', async () => {
+    const { personHeader } = require('../services/friendsView');
+    const { windowFor } = require('../services/friendsStats');
+    const calls = [];
+    const counted = new Proxy(db, {
+      get(target, key) {
+        const model = target[key];
+        if (!['sales', 'inventory', 'follow'].includes(key)) return typeof model === 'function' ? model.bind(target) : model;
+        return new Proxy(model, {
+          get(m, op) {
+            if (op === 'findMany') return (...args) => { calls.push(key); return m.findMany(...args); };
+            return typeof m[op] === 'function' ? m[op].bind(m) : m[op];
+          },
+        });
+      },
+    });
+    const now = new Date();
+    const head = await personHeader(counted, VIEWER, OWNER, windowFor(null, now), now, { activity: false });
+    expect(head).toMatchObject({ handle: 'maya' });
+    expect(calls).toEqual([]);
+  });
+
+  it("the preview header never reads the follower's follow list", async () => {
+    // The viewer follows dev and maya, so maya is 2nd in their People list.
+    const res = await request('GET', `/api/friends/preview/${VIEWER}`, undefined, OWNER);
+    expect(res.status).toBe(200);
+    expect(res.body.person.color).toBe(7);
+    expect((await request('GET', '/api/friends/people/maya')).body.person.color).toBe(2);
+  });
+
   it("a person you don't follow is 404", async () => {
     const res = await request('GET', '/api/friends/people/jordan', undefined, OWNER);
     expect(res.status).toBe(404);
@@ -686,7 +725,10 @@ describe('friends routes: pages and followers', () => {
     const preview = await request('GET', `/api/friends/preview/${VIEWER}?type=buys`, undefined, OWNER);
     const real = await request('GET', '/api/friends/people/maya?type=buys');
     expect(preview.status).toBe(200);
-    expect(preview.body).toEqual(real.body);
+    // Everything but the colour: the preview always uses yours (7), since the
+    // follower's own colour for you would hint at who else they follow.
+    expect(preview.body.person.color).toBe(7);
+    expect({ ...preview.body, person: { ...preview.body.person, color: null } }).toEqual({ ...real.body, person: { ...real.body.person, color: null } });
     expect((await request('GET', `/api/friends/preview/${STRANGER}`, undefined, OWNER)).status).toBe(404);
   });
 });
@@ -1220,7 +1262,7 @@ describe('friend stats', () => {
     expect(out.daily[29]).toEqual({ date: win().today, spent: 1800, sales: 560, profit: 110 });
     expect(out.stores).toEqual([{ name: 'Walmart', value: 1800 }]);
     expect(out.marketplaces).toEqual([{ name: 'eBay', value: 560 }]);
-    expect(out.best_flips).toEqual([{ product_name: 'PS5 Pro', quantity: 1, unit_price: 560, where: 'eBay', date: win().today, roi: 24.4, profit: 110 }]);
+    expect(out.best_flips).toEqual([{ id: expect.any(String), product_name: 'PS5 Pro', quantity: 1, unit_price: 560, where: 'eBay', date: win().today, roi: 24.4, profit: 110 }]);
 
     await setFollow({ share_sales: false });
     out = await statsOf();

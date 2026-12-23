@@ -139,6 +139,21 @@ describe('FriendPerson', () => {
     expect(screen.getByRole('list', { name: 'Where they buy' })).toHaveTextContent('Walmart');
   });
 
+  it('two flips of the same product, day and price both show without a key clash', async () => {
+    const flip = { product_name: 'PS5 Pro', quantity: 1, unit_price: 560, where: 'eBay', date: DAYS[28], roi: 24.4, profit: 110 };
+    routes['/api/friends/people/mayaflips?type=buys'] = { person: { ...MAYA, shares: ALL }, items: [BUY], next_cursor: null };
+    routes['/api/friends/people/mayaflips/stats'] = statsWith(ALL, { best_flips: [{ ...flip, id: 's1' }, { ...flip, id: 's2' }] });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mount('/friends/mayaflips');
+      const flips = await screen.findByRole('region', { name: 'Best flips' });
+      expect(within(flips).getAllByText('+$110 profit')).toHaveLength(2);
+      expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('a section without its share says so', async () => {
     mount('/friends/mayaflips');
     expect(await screen.findAllByText("Maya doesn't share profit with you.")).toHaveLength(2);

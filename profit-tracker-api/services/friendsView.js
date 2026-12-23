@@ -439,18 +439,23 @@ async function peopleFor(db, viewerId, win, now = new Date()) {
 // The top of a person page: who they are, what they share, since when you
 // follow them and when they were last active in the window. Null when you
 // may not see them (no follow, or they blocked you).
-async function personHeader(db, viewerId, ownerId, win, now = new Date()) {
+// `activity: false` (a later page of the list, which only needs the access
+// check) skips the 30-day read and the colour. `preview: true` (you, as one
+// of your followers sees you) never reads that follower's follow list: the
+// colour would hint at who they follow, so it's 7, the colour for you.
+const YOU_COLOR = 7;
+async function personHeader(db, viewerId, ownerId, win, now = new Date(), { activity = true, preview = false } = {}) {
   const follow = await accessFor(db, viewerId, ownerId);
   if (!follow) return null;
   const [owner, settings, back, following] = await Promise.all([
     db.user.findUnique({ where: { id: ownerId }, select: { id: true, handle: true, display_name: true } }),
     loadSettings(db, ownerId),
     db.follow.findUnique({ where: { follower_id_followee_id: { follower_id: ownerId, followee_id: viewerId } }, select: { id: true } }),
-    visibleFollows(db, viewerId),
+    activity && !preview ? visibleFollows(db, viewerId) : [],
   ]);
   if (!owner) return null;
   const shares = effectiveShares(follow, settings);
-  const { buys, sales } = await windowRows(db, [{ owner: { id: ownerId }, settings, shares }], win, now);
+  const { buys, sales } = activity ? await windowRows(db, [{ owner: { id: ownerId }, settings, shares }], win, now) : { buys: [], sales: [] };
   const colors = colorsFor(following.map((p) => ({ owner_id: p.owner.id, display_name: p.owner.display_name })));
   return {
     user_id: owner.id,
@@ -460,7 +465,7 @@ async function personHeader(db, viewerId, ownerId, win, now = new Date()) {
     paused: settings.paused,
     shares,
     since: iso(follow.created_at),
-    color: colors.get(owner.id) || 1,
+    color: preview ? YOU_COLOR : (colors.get(owner.id) || 1),
     last_active_at: lastActive(buys, sales),
   };
 }

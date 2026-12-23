@@ -109,7 +109,7 @@ function Tooltip({ title, rows, x, width, format }) {
     >
       <b className="mb-1 block text-[var(--dp-text-primary)]">{title}</b>
       {rows.map((row) => (
-        <div key={row.label} className="flex justify-between gap-4 py-px">
+        <div key={row.key} className="flex justify-between gap-4 py-px">
           <span className="flex min-w-0 items-center gap-1.5 text-[var(--dp-text-secondary)]">
             <i className="h-2 w-2 shrink-0 rounded-full" style={{ background: row.color }} aria-hidden="true" />
             <span className="truncate">{row.label}</span>
@@ -128,7 +128,7 @@ function NumbersTable({ label, head, rows }) {
     <div className="sr-only">
       <table>
         <caption>{label}</caption>
-        <thead><tr>{head.map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
+        <thead><tr>{head.map((h, i) => <th key={`${h}-${i}`} scope="col">{h}</th>)}</tr></thead>
         <tbody>{rows.map((row) => <tr key={row[0]}>{row.map((cell, i) => (i === 0 ? <th key={i} scope="row">{cell}</th> : <td key={i}>{cell}</td>))}</tr>)}</tbody>
       </table>
     </div>
@@ -239,7 +239,7 @@ export function TrendChart({ label, lines, days, area = false, endLabels = true,
       {active !== null && lines.length > 0 && (
         <Tooltip
           title={feedDayLabel(days[active])}
-          rows={lines.map((l) => ({ label: l.label, color: l.color, value: l.values[active] ?? 0 })).sort((a, b) => b.value - a.value)}
+          rows={lines.map((l) => ({ key: l.key, label: l.label, color: l.color, value: l.values[active] ?? 0 })).sort((a, b) => b.value - a.value)}
           x={xAt(active)}
           width={width}
           format={format}
@@ -322,7 +322,7 @@ export function WeekBars({ label, weeks, series, format = money, height = 220 })
       {active !== null && (
         <Tooltip
           title={weeks[active].label}
-          rows={series.map((s) => ({ label: s.label, color: s.color, value: s.values[active] || 0 }))}
+          rows={series.map((s) => ({ key: s.label, label: s.label, color: s.color, value: s.values[active] || 0 }))}
           x={f.P.l + active * band + band / 2}
           width={width}
           format={format}
@@ -346,7 +346,7 @@ export function PlaceBars({ label, rows, color, format = money }) {
   return (
     <ul aria-label={label} className="grid gap-3">
       {rows.map((r, i) => (
-        <li key={r.name} className="min-w-0">
+        <li key={`${r.name}-${i}`} className="min-w-0">
           <div className="flex items-baseline justify-between gap-3 text-[13px]">
             <span className="min-w-0 truncate font-semibold text-[var(--dp-text-primary)]">{r.name}</span>
             <span className="shrink-0 tabular-nums">

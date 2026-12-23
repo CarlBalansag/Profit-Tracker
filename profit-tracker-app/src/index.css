@@ -1962,6 +1962,13 @@ nav[aria-label="Main"] :is(a, button):focus-visible {
   transition: transform 360ms var(--pt-ease-out);
 }
 @media (pointer: coarse) { .pt-form .pt-tabs > button[role="tab"], .inventory-tabs .pt-tabs > button[role="tab"], .friends-tabs .pt-tabs > button[role="tab"] { min-height: 44px; } }
+/* Friends: the trend's line chips, its See the numbers toggle and the friend
+   links in a product's drill-down are 44px tall on touch screens (px, not
+   rem: rem is smaller than 16px on phones). */
+@media (pointer: coarse) {
+  button.friends-tap, a.friends-tap { display: inline-flex; align-items: center; min-height: 44px; }
+  summary.friends-tap { line-height: 16px; padding-block: 14px; }
+}
 
 /* "Has this item been sold?" switch row. */
 .pt-switch-row {

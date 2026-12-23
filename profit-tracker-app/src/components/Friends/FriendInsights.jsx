@@ -171,7 +171,7 @@ export default function FriendInsights({ stats, name, preview = false, viewer = 
         {flips && flips.length > 0 && (
           <div className="grid gap-2">
             {flips.map((f) => (
-              <Card key={`${f.product_name}-${f.date}-${f.unit_price}`}>
+              <Card key={f.id}>
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="min-w-0 truncate font-semibold text-[var(--dp-text-primary)]">{f.product_name}</span>
                   <b className={`shrink-0 tabular-nums ${tone(f.roi)}`}>{f.roi}%</b>

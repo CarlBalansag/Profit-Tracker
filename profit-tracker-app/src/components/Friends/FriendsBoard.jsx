@@ -106,7 +106,10 @@ function RankingCard({ data, period, setPeriod, wide }) {
 
 // One running-total line per friend who shares profit, in their colour. Chips
 // hide and show lines; the numbers are also in a table under the chart.
-function TrendCard({ trend }) {
+// The day with the most profit (the first one on a tie).
+const bestDay = (daily) => daily.reduce((b, v, i) => (Number(v) > Number(daily[b]) ? i : b), 0);
+
+function TrendCard({ trend, wide }) {
   const [hidden, setHidden] = useState(() => new Set());
   const all = trend.lines.map((line) => ({
     key: line.handle,
@@ -141,7 +144,7 @@ function TrendCard({ trend }) {
                   type="button"
                   aria-pressed={on}
                   onClick={() => toggle(line.key)}
-                  className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-[opacity,color] ${on ? 'border-[color:var(--dp-border-hover)] text-[var(--dp-text-primary)]' : 'border-dashed border-[color:var(--dp-border-hover)] text-[var(--dp-text-label)] line-through opacity-60'}`}
+                  className={`friends-tap inline-flex min-h-[32px] items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-[opacity,color] ${on ? 'border-[color:var(--dp-border-hover)] text-[var(--dp-text-primary)]' : 'border-dashed border-[color:var(--dp-border-hover)] text-[var(--dp-text-label)] line-through opacity-60'}`}
                 >
                   <i className="h-2 w-2 shrink-0 rounded-full" style={{ background: line.color }} aria-hidden="true" />
                   {line.short}
@@ -160,7 +163,25 @@ function TrendCard({ trend }) {
       </div>
       {all.length > 0 && (
         <details className="border-t border-[color:var(--dp-border)] px-4 py-3 text-sm">
-          <summary className="cursor-pointer text-xs font-semibold text-[var(--dp-text-secondary)]">See the numbers</summary>
+          <summary className="friends-tap cursor-pointer text-xs font-semibold text-[var(--dp-text-secondary)]">See the numbers</summary>
+          {!wide && (
+            <ul aria-label="Profit numbers" className="mt-2 divide-y divide-[color:var(--dp-border)]">
+              {all.map((line) => {
+                const best = bestDay(line.daily);
+                return (
+                  <li key={line.key} className="grid min-w-0 grid-cols-1 gap-1.5 py-2.5">
+                    <span className="truncate font-semibold text-[var(--dp-text-primary)]">{line.label}</span>
+                    <dl className="grid grid-cols-3 gap-2 text-center">
+                      <div className="min-w-0"><dt className="text-[10px] font-semibold uppercase tracking-wider text-[var(--dp-text-label)]">Last 7 days</dt><dd className="mt-0.5 tabular-nums">{signedMoney(total(line.daily.slice(-7)))}</dd></div>
+                      <div className="min-w-0"><dt className="text-[10px] font-semibold uppercase tracking-wider text-[var(--dp-text-label)]">Last 30 days</dt><dd className="mt-0.5 tabular-nums">{signedMoney(total(line.daily))}</dd></div>
+                      <div className="min-w-0"><dt className="text-[10px] font-semibold uppercase tracking-wider text-[var(--dp-text-label)]">Best day</dt><dd className="mt-0.5 tabular-nums">{dayLabel(trend.days[best])}<br />{signedMoney(line.daily[best])}</dd></div>
+                    </dl>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {wide && (
           <div className="mt-2 overflow-x-auto">
             <table className="w-full border-collapse text-sm">
               <thead>
@@ -173,7 +194,7 @@ function TrendCard({ trend }) {
               </thead>
               <tbody>
                 {all.map((line) => {
-                  const best = line.daily.reduce((b, v, i) => (Number(v) > Number(line.daily[b]) ? i : b), 0);
+                  const best = bestDay(line.daily);
                   return (
                     <tr key={line.key} className="border-t border-[color:var(--dp-border)]">
                       <th scope="row" className="py-1.5 pr-3 text-left font-semibold text-[var(--dp-text-primary)]">{line.label}</th>
@@ -186,6 +207,7 @@ function TrendCard({ trend }) {
               </tbody>
             </table>
           </div>
+          )}
         </details>
       )}
     </section>
@@ -210,7 +232,7 @@ export default function FriendsBoard({ wide = true }) {
   return (
     <div className="grid gap-4 xl:grid-cols-2 xl:items-start">
       <RankingCard data={data} period={period} setPeriod={setPeriod} wide={wide} />
-      <TrendCard trend={data.trend} />
+      <TrendCard trend={data.trend} wide={wide} />
       <BoardBuying items={data.buying[period] || []} days={Number(period)} wide={wide} />
     </div>
   );
