@@ -12,22 +12,23 @@
 //   4. Sales: realized sales only.
 //   5. Profit only when both Sales and Profit are shared, worked out the way
 //      Goals and the Dashboard do (saleEconomics, Decimal).
-// Months and weeks are UTC, from goalWindow. Lists cover the last 60 days.
+// Everything covers the last 30 days (friendsStats.windowFor): the numbers,
+// the lists and the feed. The sums themselves live in friendsStats.js.
 const {
   Decimal, decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, saleEconomics, effectiveCashbackRate, heldSaleQuantity,
 } = require('./decimalFinance');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
-const { goalWindow, salesIn } = require('./goalProgress');
+const { goalWindow } = require('./goalProgress');
+const {
+  cents, windowFor, summarize, latestOf, mostBought, lastActive, colorsFor,
+} = require('./friendsStats');
 
 const DEFAULT_SETTINGS = Object.freeze({ default_buys: true, default_sales: true, default_profit: false, buy_delay_minutes: 0, paused: false });
 const DELAY_CHOICES = Object.freeze([0, 60, 360, 1440]);
 const PAGE_SIZE = 50;
-const LIST_DAYS = 60;
-const DAY = 24 * 60 * 60 * 1000;
 const SALE_BATCH = 100;
 
 const dayKey = (date) => new Date(date).toISOString().slice(0, 10);
-const { cents } = require('./friendsStats');
 const iso = (date) => (date ? new Date(date).toISOString() : null);
 
 function settingsFrom(row) {
@@ -136,11 +137,11 @@ const BUY_SELECT = Object.freeze({
 });
 const SALE_INCLUDE = Object.freeze({ inventory: { include: { payment_method: true, vendor: true } }, platform: true });
 
-async function buyPage(db, ownerId, settings, now, cursor) {
+async function buyPage(db, ownerId, settings, now, since, cursor) {
   const rows = await db.inventory.findMany({
     where: {
       user_id: ownerId,
-      purchase_date: { gte: new Date(now.getTime() - LIST_DAYS * DAY) },
+      purchase_date: { gte: since },
       created_at: { lte: delayCutoff(settings, now) },
       AND: [COUNTING_PURCHASE_WHERE, ...afterCursor('purchase_date', cursor)],
     },
@@ -155,14 +156,14 @@ async function buyPage(db, ownerId, settings, now, cursor) {
 
 // Realized sales are filtered after reading, so read in batches until a full
 // page (plus one, to know there is more) is found or the window runs out.
-async function salePage(db, ownerId, settings, now, cursor, showProfit) {
+async function salePage(db, ownerId, settings, now, since, cursor, showProfit) {
   const found = [];
   let from = cursor;
   for (;;) {
     const rows = await db.sales.findMany({
       where: {
         inventory: { user_id: ownerId, created_at: { lte: delayCutoff(settings, now) } },
-        sale_date: { gte: new Date(now.getTime() - LIST_DAYS * DAY) },
+        sale_date: { gte: since },
         AND: afterCursor('sale_date', from),
       },
       orderBy: [{ sale_date: 'desc' }, { id: 'desc' }],
@@ -182,14 +183,15 @@ async function salePage(db, ownerId, settings, now, cursor, showProfit) {
   };
 }
 
-async function itemsFor(db, viewerId, ownerId, { type = 'buys', cursor = null, now = new Date() } = {}) {
+// `since` is the first moment listed: the 30-day window's start.
+async function itemsFor(db, viewerId, ownerId, { type = 'buys', cursor = null, now = new Date(), since = windowFor(null, now).start } = {}) {
   const follow = await accessFor(db, viewerId, ownerId);
   if (!follow) return null;
   const settings = await loadSettings(db, ownerId);
   const shares = effectiveShares(follow, settings);
   const after = decodeCursor(cursor);
-  if (type === 'sales') return shares.sales ? salePage(db, ownerId, settings, now, after, shares.profit) : { items: [], next_cursor: null };
-  return shares.buys ? buyPage(db, ownerId, settings, now, after) : { items: [], next_cursor: null };
+  if (type === 'sales') return shares.sales ? salePage(db, ownerId, settings, now, since, after, shares.profit) : { items: [], next_cursor: null };
+  return shares.buys ? buyPage(db, ownerId, settings, now, since, after) : { items: [], next_cursor: null };
 }
 
 // --- Feed: everyone the viewer follows, in one list ---------------------------
@@ -216,6 +218,7 @@ async function visibleFollows(db, viewerId) {
       const settings = settingsBy.get(f.followee_id) || settingsFrom(null);
       return {
         owner: { id: f.followee.id, handle: f.followee.handle, display_name: f.followee.display_name },
+        since: iso(f.created_at),
         settings,
         shares: effectiveShares(f, settings),
       };
@@ -282,7 +285,7 @@ async function feedSales(db, people, { since, now, after, text }) {
 // Every buy and sale the viewer may see, from everyone they follow, newest
 // first. Each person's own rules apply exactly as on their page; the cursor
 // is the same (time, id) marker the person page uses.
-async function feedFor(db, viewerId, { type = 'all', handle = null, q = null, cursor = null, now = new Date() } = {}) {
+async function feedFor(db, viewerId, { type = 'all', handle = null, q = null, cursor = null, now = new Date(), since = windowFor(null, now).start } = {}) {
   let people = await visibleFollows(db, viewerId);
   if (handle) {
     const wanted = String(handle).trim().toLowerCase();
@@ -291,7 +294,7 @@ async function feedFor(db, viewerId, { type = 'all', handle = null, q = null, cu
   const buyers = type === 'sales' ? [] : people.filter((p) => p.shares.buys);
   const sellers = type === 'buys' ? [] : people.filter((p) => p.shares.sales);
   if (!buyers.length && !sellers.length) return { items: [], next_cursor: null };
-  const options = { since: new Date(now.getTime() - LIST_DAYS * DAY), now, after: decodeCursor(cursor), text: q ? String(q).trim() : '' };
+  const options = { since, now, after: decodeCursor(cursor), text: q ? String(q).trim() : '' };
   const [buys, sales] = await Promise.all([
     buyers.length ? feedBuys(db, buyers, options) : [],
     sellers.length ? feedSales(db, sellers, options) : [],
@@ -305,12 +308,165 @@ async function feedFor(db, viewerId, { type = 'all', handle = null, q = null, cu
   };
 }
 
-// --- Summary ---------------------------------------------------------------
+// --- The last 30 days, for everyone at once --------------------------------
 
-const inWindow = (date, w) => date >= w.from && date < w.toExclusive;
+const BUY_ROW_SELECT = Object.freeze({ ...BUY_SELECT, user_id: true });
 
-// Profit, ROI and units sold of realized sales, the way Goals and the
-// Dashboard count them. The person page and the Board both use this.
+// A buy as friendsStats adds it up (BuyRow): money stays Decimal.
+function buyRow(row) {
+  const inv = withExactFields(row, MAPPINGS.inventory);
+  const units = inv.qty_purchased || 0;
+  return {
+    owner_id: inv.user_id,
+    id: inv.id,
+    product_name: inv.product_name,
+    units,
+    total: decimal(inv.unit_purchase_cost || 0).times(units),
+    store: inv.vendor?.name ?? null,
+    date: dayKey(inv.purchase_date),
+    logged_at: new Date(inv.created_at),
+  };
+}
+
+// A realized sale (SaleRow): units kept, its sale total and its profit.
+// Sales have no time of their own, so the sale day stands in for it.
+function saleRow(sale) {
+  const unit = decimal(sale.unit_price || 0);
+  const units = heldSaleQuantity(sale);
+  const e = saleProfit(sale);
+  return {
+    owner_id: sale.inventory.user_id,
+    id: sale.id,
+    product_name: sale.inventory?.product_name ?? '',
+    units,
+    unit_price: unit,
+    total: unit.times(units),
+    where: sale.platform?.name ?? null,
+    date: dayKey(sale.sale_date),
+    at: new Date(sale.sale_date),
+    profit: e.profit,
+    cost: e.cost,
+  };
+}
+
+// The window's buys of everyone who shares buys and sales of everyone who
+// shares sales: two queries however many people. Each person's buy delay
+// hides their fresh buys and those buys' sales. `people` are visibleFollows
+// entries (or selfPerson).
+async function windowRows(db, people, win, now) {
+  const buyers = people.filter((p) => p.shares.buys);
+  const sellers = people.filter((p) => p.shares.sales);
+  const [buys, sales] = await Promise.all([
+    buyers.length ? db.inventory.findMany({
+      where: {
+        purchase_date: { gte: win.start, lt: win.end },
+        AND: [COUNTING_PURCHASE_WHERE, { OR: ownRecords(buyers, now) }],
+      },
+      select: BUY_ROW_SELECT,
+    }) : [],
+    sellers.length ? db.sales.findMany({
+      where: { sale_date: { gte: win.start, lt: win.end }, inventory: { OR: ownRecords(sellers, now) } },
+      include: SALE_INCLUDE,
+    }) : [],
+  ]);
+  return {
+    buys: buys.map(buyRow),
+    sales: sales.filter(isRealizedSale).map((row) => saleRow(exactSale(row))),
+  };
+}
+
+// Your own records, as a "person": everything, with no delay.
+const selfPerson = (viewerId) => ({
+  owner: { id: viewerId },
+  settings: DEFAULT_SETTINGS,
+  shares: { buys: true, sales: true, profit: true },
+});
+
+const byOwner = (rows) => {
+  const map = new Map();
+  for (const row of rows) {
+    if (!map.has(row.owner_id)) map.set(row.owner_id, []);
+    map.get(row.owner_id).push(row);
+  }
+  return map;
+};
+const byName = (a, b) => String(a.display_name || '').localeCompare(String(b.display_name || ''));
+const addUp = (rows, pick) => rows.reduce((sum, row) => (pick(row) === null ? sum : sum.plus(pick(row))), new Decimal(0));
+
+// The Friends page: one row per person you follow (who hasn't blocked you),
+// with their last 30 days as they share it, and the tiles' totals.
+async function peopleFor(db, viewerId, win, now = new Date()) {
+  const [people, followers] = await Promise.all([
+    visibleFollows(db, viewerId),
+    db.follow.findMany({ where: { followee_id: viewerId }, select: { follower_id: true } }),
+  ]);
+  const { buys, sales } = await windowRows(db, people, win, now);
+  const buysBy = byOwner(buys);
+  const salesBy = byOwner(sales);
+  const followsYou = new Set(followers.map((f) => f.follower_id));
+  const colors = colorsFor(people.map((p) => ({ owner_id: p.owner.id, display_name: p.owner.display_name })));
+  const rows = people.map((p) => {
+    const theirBuys = p.shares.buys ? (buysBy.get(p.owner.id) || []) : [];
+    const theirSales = p.shares.sales ? (salesBy.get(p.owner.id) || []) : [];
+    return {
+      user_id: p.owner.id,
+      handle: p.owner.handle,
+      display_name: p.owner.display_name,
+      follows_you: followsYou.has(p.owner.id),
+      paused: p.settings.paused,
+      shares: p.shares,
+      since: p.since,
+      color: colors.get(p.owner.id),
+      stats: summarize(theirBuys, theirSales, p.shares),
+      latest: latestOf(theirBuys, theirSales),
+      most_bought: mostBought(theirBuys),
+      last_active_at: lastActive(theirBuys, theirSales),
+    };
+  }).sort(byName);
+  return {
+    people: rows,
+    totals: {
+      following: rows.length,
+      followers: followers.length,
+      units_bought: addUp(rows, (r) => r.stats.units_bought).toNumber(),
+      units_sold: addUp(rows, (r) => r.stats.units_sold).toNumber(),
+      profit: cents(addUp(rows, (r) => r.stats.profit)),
+      sharing_profit: rows.filter((r) => r.shares.profit).length,
+    },
+  };
+}
+
+// The top of a person page: who they are, what they share, since when you
+// follow them and when they were last active in the window. Null when you
+// may not see them (no follow, or they blocked you).
+async function personHeader(db, viewerId, ownerId, win, now = new Date()) {
+  const follow = await accessFor(db, viewerId, ownerId);
+  if (!follow) return null;
+  const [owner, settings, back, following] = await Promise.all([
+    db.user.findUnique({ where: { id: ownerId }, select: { id: true, handle: true, display_name: true } }),
+    loadSettings(db, ownerId),
+    db.follow.findUnique({ where: { follower_id_followee_id: { follower_id: ownerId, followee_id: viewerId } }, select: { id: true } }),
+    visibleFollows(db, viewerId),
+  ]);
+  if (!owner) return null;
+  const shares = effectiveShares(follow, settings);
+  const { buys, sales } = await windowRows(db, [{ owner: { id: ownerId }, settings, shares }], win, now);
+  const colors = colorsFor(following.map((p) => ({ owner_id: p.owner.id, display_name: p.owner.display_name })));
+  return {
+    user_id: owner.id,
+    handle: owner.handle,
+    display_name: owner.display_name,
+    follows_you: Boolean(back),
+    paused: settings.paused,
+    shares,
+    since: iso(follow.created_at),
+    color: colors.get(owner.id) || 1,
+    last_active_at: lastActive(buys, sales),
+  };
+}
+
+// Profit, ROI and units sold of realized sales (used by the Board until it
+// moves to friendsStats).
 function profitOf(sales) {
   let profit = new Decimal(0);
   let cost = new Decimal(0);
@@ -328,78 +484,8 @@ function profitOf(sales) {
   };
 }
 
-async function summaryFor(db, viewerId, ownerId, now = new Date()) {
-  const follow = await accessFor(db, viewerId, ownerId);
-  if (!follow) return null;
-  const [owner, settings, back] = await Promise.all([
-    db.user.findUnique({ where: { id: ownerId }, select: { id: true, handle: true, display_name: true } }),
-    loadSettings(db, ownerId),
-    db.follow.findUnique({ where: { follower_id_followee_id: { follower_id: ownerId, followee_id: viewerId } }, select: { id: true } }),
-  ]);
-  if (!owner) return null;
-  const shares = effectiveShares(follow, settings);
-  const summary = {
-    user_id: owner.id,
-    handle: owner.handle,
-    display_name: owner.display_name,
-    follows_you: Boolean(back),
-    paused: settings.paused,
-    shares,
-    month: { buys: null, sales: null, profit: null, roi: null },
-    week: { units_bought: null, units_sold: null },
-    last_active_at: null,
-  };
-  if (!shares.buys && !shares.sales) return summary;
-
-  const today = dayKey(now);
-  const month = goalWindow({ repeat: 'month' }, today);
-  const week = goalWindow({ repeat: 'week' }, today);
-  const from = new Date(Math.min(month.from, week.from));
-  const toExclusive = new Date(Math.max(month.toExclusive, week.toExclusive));
-  const cutoff = delayCutoff(settings, now);
-  let lastActive = null;
-  const seen = (date) => { if (date && (!lastActive || date > lastActive)) lastActive = new Date(date); };
-
-  if (shares.buys) {
-    const buys = await db.inventory.findMany({
-      where: { user_id: ownerId, purchase_date: { gte: from, lt: toExclusive }, created_at: { lte: cutoff }, AND: [COUNTING_PURCHASE_WHERE] },
-      select: { qty_purchased: true, purchase_date: true },
-    });
-    summary.month.buys = buys.filter((b) => inWindow(b.purchase_date, month)).reduce((n, b) => n + (b.qty_purchased || 0), 0);
-    summary.week.units_bought = buys.filter((b) => inWindow(b.purchase_date, week)).reduce((n, b) => n + (b.qty_purchased || 0), 0);
-    const latest = await db.inventory.findFirst({
-      where: { user_id: ownerId, created_at: { lte: cutoff }, AND: [COUNTING_PURCHASE_WHERE] },
-      orderBy: { created_at: 'desc' },
-      select: { created_at: true },
-    });
-    seen(latest?.created_at);
-  }
-
-  if (shares.sales) {
-    const sales = (await salesIn(db, ownerId, from, toExclusive)).filter((s) => new Date(s.inventory.created_at) <= cutoff);
-    const monthly = profitOf(sales.filter((s) => inWindow(s.sale_date, month)));
-    summary.month.sales = monthly.units;
-    summary.week.units_sold = sales.filter((s) => inWindow(s.sale_date, week)).reduce((n, s) => n + heldSaleQuantity(s), 0);
-    if (shares.profit) {
-      summary.month.profit = monthly.profit;
-      summary.month.roi = monthly.roi;
-    }
-    const recent = await db.sales.findMany({
-      where: { inventory: { user_id: ownerId, created_at: { lte: cutoff } } },
-      orderBy: { sale_date: 'desc' },
-      take: 20,
-      select: { sale_date: true, status: true, workflow_status: true },
-    });
-    seen(recent.find(isRealizedSale)?.sale_date);
-  }
-
-  summary.last_active_at = iso(lastActive);
-  return summary;
-}
-
 // --- Board: profit ranking ------------------------------------------------
 
-const byName = (a, b) => String(a.display_name || '').localeCompare(String(b.display_name || ''));
 const boardRow = (person, you, totals) => ({ ...person, you, profit: totals.profit, roi: totals.roi, units_sold: totals.units });
 
 // Realized sales in [from, toExclusive) for several people at once, by
@@ -444,6 +530,7 @@ async function boardFor(db, viewerId, period = 'month', now = new Date()) {
 }
 
 module.exports = {
-  DEFAULT_SETTINGS, DELAY_CHOICES, PAGE_SIZE, LIST_DAYS,
-  loadSettings, accessFor, effectiveShares, summaryFor, itemsFor, visibleFollows, feedFor, boardFor,
+  DEFAULT_SETTINGS, DELAY_CHOICES, PAGE_SIZE,
+  loadSettings, accessFor, effectiveShares, itemsFor, visibleFollows, feedFor, boardFor,
+  peopleFor, personHeader,
 };

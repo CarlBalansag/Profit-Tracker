@@ -145,9 +145,16 @@ const ids = (page) => page.items.map((item) => item.id);
 
 describe('friendsView', () => {
   let view;
+  let stats;
   let seed;
 
-  beforeAll(() => { view = require('../services/friendsView'); });
+  beforeAll(() => {
+    view = require('../services/friendsView');
+    stats = require('../services/friendsStats');
+  });
+  const header = (viewer, owner) => { const now = new Date(); return view.personHeader(db, viewer, owner, stats.windowFor(null, now), now); };
+  const peopleOf = (viewer = VIEWER) => { const now = new Date(); return view.peopleFor(db, viewer, stats.windowFor(null, now), now); };
+  const mayaRow = async () => (await peopleOf()).people.find((p) => p.handle === 'maya');
 
   beforeEach(async () => {
     const walmart = await db.platform.create({ data: { user_id: OWNER, name: 'Walmart', type: 'Vendor' } });
@@ -167,20 +174,21 @@ describe('friendsView', () => {
   });
 
   it('returns null without a follow', async () => {
-    expect(await view.summaryFor(db, STRANGER, OWNER)).toBeNull();
+    expect(await header(STRANGER, OWNER)).toBeNull();
     expect(await view.itemsFor(db, STRANGER, OWNER, { type: 'buys' })).toBeNull();
   });
 
   it('returns null when the owner blocked the viewer', async () => {
     await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
-    expect(await view.summaryFor(db, VIEWER, OWNER)).toBeNull();
+    expect(await header(VIEWER, OWNER)).toBeNull();
+    expect((await peopleOf()).people).toEqual([]);
     expect(await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' })).toBeNull();
   });
 
   it('still lets a blocker see the person they blocked', async () => {
     await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
     await db.follow.create({ data: { follower_id: OWNER, followee_id: VIEWER } });
-    const summary = await view.summaryFor(db, OWNER, VIEWER);
+    const summary = await header(OWNER, VIEWER);
     expect(summary).not.toBeNull();
     expect(summary.handle).toBe('jordan');
   });
@@ -190,7 +198,7 @@ describe('friendsView', () => {
     const ps5 = page.items.find((item) => item.id === seed.ps5.id);
     expect(Object.keys(ps5).sort()).toEqual(['date', 'id', 'kind', 'logged_at', 'product_name', 'quantity', 'total', 'unit_price', 'where']);
     expect(ps5).toMatchObject({ kind: 'buy', product_name: 'PS5 Pro', quantity: 2, unit_price: 450, total: 900, where: 'Walmart' });
-    const text = JSON.stringify([page, await view.summaryFor(db, VIEWER, OWNER)]);
+    const text = JSON.stringify([page, await header(VIEWER, OWNER), await peopleOf()]);
     for (const marker of MARKERS) expect(text).not.toContain(marker);
   });
 
@@ -207,29 +215,30 @@ describe('friendsView', () => {
   it('hides an unshared type', async () => {
     await setFollow({ share_buys: false });
     expect(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' })).toEqual({ items: [], next_cursor: null });
-    const summary = await view.summaryFor(db, VIEWER, OWNER);
-    expect(summary.shares.buys).toBe(false);
-    expect(summary.month.buys).toBeNull();
-    expect(summary.week.units_bought).toBeNull();
-    expect(summary.month.sales).toBe(1);
+    const maya = await mayaRow();
+    expect(maya.shares.buys).toBe(false);
+    expect(maya.stats.units_bought).toBeNull();
+    expect(maya.stats.spent).toBeNull();
+    expect(maya.stats.units_sold).toBe(1);
   });
 
   it('profit is null unless sales and profit are both shared', async () => {
     await setFollow({ share_sales: false, share_profit: true });
-    let summary = await view.summaryFor(db, VIEWER, OWNER);
-    expect(summary.month.profit).toBeNull();
-    expect(summary.month.roi).toBeNull();
+    let summary = await mayaRow();
+    expect(summary.stats.profit).toBeNull();
+    expect(summary.stats.roi).toBeNull();
+    expect(summary.stats.units_sold).toBeNull();
     expect(summary.shares.profit).toBe(false);
     expect((await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' })).items).toEqual([]);
 
     await setFollow({ share_sales: true, share_profit: false });
     expect((await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' })).items[0].profit).toBeNull();
-    expect((await view.summaryFor(db, VIEWER, OWNER)).month.profit).toBeNull();
+    expect((await mayaRow()).stats.profit).toBeNull();
 
     await setFollow({ share_sales: true, share_profit: true });
-    summary = await view.summaryFor(db, VIEWER, OWNER);
-    expect(summary.month.profit).toBe(110);
-    expect(summary.month.roi).toBe(24.4);
+    summary = await mayaRow();
+    expect(summary.stats.profit).toBe(110);
+    expect(summary.stats.roi).toBe(24.4);
   });
 
   it('leaves out cancelled, returned and disputed rows', async () => {
@@ -243,20 +252,24 @@ describe('friendsView', () => {
     const sales = await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' });
     expect(ids(buys)).not.toContain(cancelled.id);
     for (const sale of bad) expect(ids(sales)).not.toContain(sale.id);
-    const summary = await view.summaryFor(db, VIEWER, OWNER);
-    expect(summary.month).toMatchObject({ buys: 5, sales: 1, profit: 110 });
-    expect(summary.week).toEqual({ units_bought: 5, units_sold: 1 });
+    const summary = await mayaRow();
+    expect(summary.stats).toMatchObject({ units_bought: 5, units_sold: 1, profit: 110 });
   });
 
-  it('delay hides fresh buys and their sales', async () => {
+  it('People: the buy delay hides a fresh buy and its sale from every number', async () => {
     await setSettings(OWNER, { buy_delay_minutes: 60 });
-    const fresh = await addBuy(OWNER, 'Fresh Buy', { qty: 4, created: new Date(Date.now() - 30 * MINUTE) });
-    const freshSale = await addSaleFor(fresh, { qty: 1, price: 999 });
+    const before = await mayaRow();
+    const fresh = await addBuy(OWNER, 'Fresh Buy', { qty: 4, cost: 10, created: new Date(Date.now() - 30 * MINUTE) });
+    const freshSale = await addSaleFor(fresh, { qty: 1, price: 999, date: new Date(Date.now() + MINUTE) });
     expect(ids(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' }))).not.toContain(fresh.id);
     expect(ids(await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' }))).not.toContain(freshSale.id);
-    const summary = await view.summaryFor(db, VIEWER, OWNER);
-    expect(summary.month).toMatchObject({ buys: 5, sales: 1, profit: 110 });
-    expect(summary.week).toEqual({ units_bought: 5, units_sold: 1 });
+    const after = await mayaRow();
+    expect(after.stats).toEqual(before.stats);
+    expect(after.stats).toMatchObject({ units_bought: 5, units_sold: 1, profit: 110 });
+    expect(after.most_bought.product_name).toBe('Switch OLED');
+    expect(after.latest).toEqual(before.latest);
+    expect(after.last_active_at).toBe(before.last_active_at);
+    expect((await peopleOf()).totals.units_bought).toBe(5);
   });
 
   it('shows a buy logged exactly at the delay cutoff', async () => {
@@ -268,26 +281,78 @@ describe('friendsView', () => {
 
   it('pause shows only who they are', async () => {
     await setSettings(OWNER, { paused: true });
-    const summary = await view.summaryFor(db, VIEWER, OWNER);
+    const summary = await header(VIEWER, OWNER);
     expect(summary).toMatchObject({ handle: 'maya', display_name: 'Maya Chen', paused: true });
     expect(summary.shares).toEqual({ buys: false, sales: false, profit: false });
-    expect(summary.month).toEqual({ buys: null, sales: null, profit: null, roi: null });
-    expect(summary.week).toEqual({ units_bought: null, units_sold: null });
     expect(summary.last_active_at).toBeNull();
+    const row = await mayaRow();
+    expect(row.stats).toEqual({ units_bought: null, spent: null, units_sold: null, sales: null, profit: null, roi: null });
+    expect(row.latest).toBeNull();
+    expect(row.most_bought).toBeNull();
+    expect(row.last_active_at).toBeNull();
     expect(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' })).toEqual({ items: [], next_cursor: null });
     expect(await view.itemsFor(db, VIEWER, OWNER, { type: 'sales' })).toEqual({ items: [], next_cursor: null });
   });
 
-  it('month profit matches Goals', async () => {
+  it('30-day profit matches Goals over the same days', async () => {
     await addSaleFor(seed.sw, { qty: 2, price: 355.55, commission_fee: 31.17, sale_shipping: 12.4 });
     await addSaleFor(seed.ps5, { qty: 1, price: 541.99 });
-    const { goalWindow, measure } = require('../services/goalProgress');
+    const { measure } = require('../services/goalProgress');
     const { roundCents } = await import('../../shared/finance.mjs');
-    const { from, toExclusive } = goalWindow({ repeat: 'month' }, new Date().toISOString().slice(0, 10));
-    const goals = roundCents(Number(await measure(db, OWNER, { metric: 'netProfit' }, from, toExclusive)));
-    const summary = await view.summaryFor(db, VIEWER, OWNER);
-    expect(summary.month.profit).toBe(goals);
-    expect(summary.month.sales).toBe(4);
+    const win = stats.windowFor(null, new Date());
+    const goals = roundCents(Number(await measure(db, OWNER, { metric: 'netProfit' }, win.start, win.end)));
+    const summary = await mayaRow();
+    expect(summary.stats.profit).toBe(goals);
+    expect(summary.stats.units_sold).toBe(4);
+  });
+
+  it('People: 30-day numbers per person, as shared', async () => {
+    const maya = await mayaRow();
+    expect(maya.stats).toEqual({ units_bought: 5, spent: 1800, units_sold: 1, sales: 560, profit: 110, roi: 24.4 });
+    expect(maya.latest).toMatchObject({ kind: 'sale', product_name: 'PS5 Pro' });
+    expect(maya.most_bought).toEqual({ product_name: 'Switch OLED', units: 3, store: 'Walmart' });
+    const follow = await db.follow.findFirst({ where: { follower_id: VIEWER, followee_id: OWNER } });
+    expect(maya.since).toBe(follow.created_at.toISOString());
+    expect(maya).toMatchObject({ user_id: OWNER, handle: 'maya', display_name: 'Maya Chen', follows_you: false, paused: false, color: 1 });
+    expect(maya.last_active_at).not.toBeNull();
+  });
+
+  it('People: nulls and no latest for what isn’t shared', async () => {
+    await setFollow({ share_buys: false, share_profit: false });
+    const maya = await mayaRow();
+    expect(maya.stats).toEqual({ units_bought: null, spent: null, units_sold: 1, sales: 560, profit: null, roi: null });
+    expect(maya.most_bought).toBeNull();
+    expect(maya.latest.kind).toBe('sale');
+  });
+
+  it('People: only the last 30 days, but a sale counts even when its buy is older', async () => {
+    await db.inventory.deleteMany({ where: { user_id: OWNER } });
+    await addBuy(OWNER, 'Outside', { qty: 7, date: noonDaysAgo(30) });
+    await addBuy(OWNER, 'Inside', { qty: 2, date: noonDaysAgo(29) });
+    const old = await addBuy(OWNER, 'Old Stock', { qty: 1, cost: 50, date: noonDaysAgo(40), created: noonDaysAgo(40) });
+    await addSaleFor(old, { qty: 1, price: 75, date: noonDaysAgo(3) });
+    const maya = await mayaRow();
+    expect(maya.stats).toMatchObject({ units_bought: 2, units_sold: 1, profit: 25 });
+    expect(maya.most_bought.product_name).toBe('Inside');
+  });
+
+  it('People: a partly returned sale counts only the units kept', async () => {
+    await addSaleFor(seed.sw, { qty: 3, price: 100, refunded_qty: 1 });
+    const maya = await mayaRow();
+    expect(maya.stats.units_sold).toBe(3);
+    expect(maya.stats.sales).toBe(760);
+  });
+
+  it('People: totals add up who shares what, and nobody’s private fields leak', async () => {
+    await db.follow.create({ data: { follower_id: VIEWER, followee_id: STRANGER, share_buys: true, share_sales: true, share_profit: false } });
+    await db.follow.create({ data: { follower_id: OWNER, followee_id: VIEWER } });
+    const out = await peopleOf();
+    expect(out.people.map((p) => p.handle)).toEqual(['dev', 'maya']);
+    expect(out.people.map((p) => p.color)).toEqual([1, 2]);
+    expect(out.totals).toEqual({ following: 2, followers: 1, units_bought: 7, units_sold: 2, profit: 110, sharing_profit: 1 });
+    expect(out.people.find((p) => p.handle === 'maya').follows_you).toBe(true);
+    const text = JSON.stringify(out);
+    for (const marker of MARKERS) expect(text).not.toContain(marker);
   });
 
   it("never shows another user's records", async () => {
@@ -318,12 +383,12 @@ describe('friendsView', () => {
 
   it('pages buys by date then id without repeats when the break falls inside one day', async () => {
     await db.inventory.deleteMany({ where: { user_id: OWNER } });
-    for (let i = 0; i < 40; i += 1) await addBuy(OWNER, `Day ${i}`, { date: noonDaysAgo(1 + i) });
-    for (let i = 0; i < 20; i += 1) await addBuy(OWNER, `Same day ${i}`, { date: noonDaysAgo(45) });
+    for (let i = 0; i < 20; i += 1) await addBuy(OWNER, `Day ${i}`, { date: noonDaysAgo(1 + i) });
+    for (let i = 0; i < 40; i += 1) await addBuy(OWNER, `Same day ${i}`, { date: noonDaysAgo(25) });
     const pages = await walk('buys');
     expect(pages.map((page) => page.items.length)).toEqual([50, 10]);
-    // The break splits the same-day group: 10 of its 20 on each page.
-    expect(pages[0].items.filter((item) => item.product_name.startsWith('Same day'))).toHaveLength(10);
+    // The break splits the same-day group: 30 of its 40 on the first page.
+    expect(pages[0].items.filter((item) => item.product_name.startsWith('Same day'))).toHaveLength(30);
     const all = pages.flatMap((page) => page.items);
     expect(new Set(all.map((item) => item.id)).size).toBe(60);
     expect(all.map((item) => item.id)).toEqual(newestFirst(all, (item) => item.date));
@@ -346,9 +411,9 @@ describe('friendsView', () => {
     expect(all.map((item) => item.id)).toEqual(newestFirst(all, (item) => item.date));
   });
 
-  it('lists only the last 60 days', async () => {
-    const old = await addBuy(OWNER, 'Too Old', { date: noonDaysAgo(61) });
-    const recent = await addBuy(OWNER, 'Recent Enough', { date: noonDaysAgo(59) });
+  it('lists only the last 30 days', async () => {
+    const old = await addBuy(OWNER, 'Too Old', { date: noonDaysAgo(30) });
+    const recent = await addBuy(OWNER, 'Recent Enough', { date: noonDaysAgo(29) });
     const listed = ids(await view.itemsFor(db, VIEWER, OWNER, { type: 'buys' }));
     expect(listed).not.toContain(old.id);
     expect(listed).toContain(recent.id);
@@ -763,7 +828,7 @@ describe('friends feed', () => {
     } while (cursor && pages.length < 6);
     return pages;
   };
-  // Stock bought long ago (outside the 60-day list), so only its sales show.
+  // Stock bought long ago (outside the 30-day list), so only its sales show.
   const oldStock = (userId, name, extra = {}) => addBuy(userId, name, { qty: 100, cost: 300, date: noonDaysAgo(70), created: new Date(Date.now() - 80 * DAY), ...extra });
 
   it('merges everyone you follow, newest first, with who it is', async () => {
@@ -854,9 +919,11 @@ describe('friends feed', () => {
 
   const sixtyItems = async () => {
     const stock = await oldStock(STRANGER, 'Stock');
-    for (let i = 1; i <= 30; i += 1) {
-      await addBuy(OWNER, `Buy ${i}`, { date: noonDaysAgo(i) });
-      await addSaleFor(stock, { date: noonDaysAgo(i) });
+    // 10:00 on each of the last 30 days (today included), so all are listed.
+    for (let i = 0; i < 30; i += 1) {
+      const at = new Date(noonDaysAgo(i).getTime() - 120 * MINUTE);
+      await addBuy(OWNER, `Buy ${i + 1}`, { date: at });
+      await addSaleFor(stock, { date: at });
     }
   };
 
@@ -871,8 +938,9 @@ describe('friends feed', () => {
 
   it('splits two items at the same moment across pages without losing either', async () => {
     await sixtyItems();
-    // One newer item, so page 1 (50) ends on the first of a tied buy and sale.
-    await addBuy(OWNER, 'Newest Buy', { date: noonDaysAgo(0) });
+    // One newer item (tomorrow, a day of its own), so page 1 (50) ends on the
+    // first of a tied buy and sale.
+    await addBuy(OWNER, 'Newest Buy', { date: noonDaysAgo(-1) });
     const pages = await walkFeed();
     expect(pages.map((page) => page.items.length)).toEqual([50, 11]);
     const [first, second] = pages;
@@ -897,9 +965,9 @@ describe('friends feed', () => {
     expect(second.next_cursor).toBeNull();
   });
 
-  it('lists only the last 60 days', async () => {
-    const old = await addBuy(OWNER, 'Too Old', { date: noonDaysAgo(61) });
-    const recent = await addBuy(OWNER, 'Recent Enough', { date: noonDaysAgo(59) });
+  it('lists only the last 30 days', async () => {
+    const old = await addBuy(OWNER, 'Too Old', { date: noonDaysAgo(30) });
+    const recent = await addBuy(OWNER, 'Recent Enough', { date: noonDaysAgo(29) });
     const listed = ids(await view.feedFor(db, VIEWER));
     expect(listed).not.toContain(old.id);
     expect(listed).toContain(recent.id);
