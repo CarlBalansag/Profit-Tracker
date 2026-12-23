@@ -18,9 +18,8 @@ const {
   Decimal, decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, saleEconomics, effectiveCashbackRate, heldSaleQuantity,
 } = require('./decimalFinance');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
-const { goalWindow } = require('./goalProgress');
 const {
-  cents, windowFor, summarize, latestOf, mostBought, lastActive, colorsFor,
+  cents, windowFor, summarize, latestOf, mostBought, lastActive, colorsFor, rankRows, trendLines, buyingItems,
 } = require('./friendsStats');
 
 const DEFAULT_SETTINGS = Object.freeze({ default_buys: true, default_sales: true, default_profit: false, buy_delay_minutes: 0, paused: false });
@@ -465,68 +464,64 @@ async function personHeader(db, viewerId, ownerId, win, now = new Date()) {
   };
 }
 
-// Profit, ROI and units sold of realized sales (used by the Board until it
-// moves to friendsStats).
-function profitOf(sales) {
-  let profit = new Decimal(0);
-  let cost = new Decimal(0);
-  let units = 0;
-  for (const sale of sales) {
-    const e = saleProfit(sale);
-    profit = profit.plus(e.profit);
-    cost = cost.plus(e.cost);
-    units += heldSaleQuantity(sale);
-  }
-  return {
-    profit: cents(profit),
-    roi: cost.greaterThan(0) ? profit.div(cost).times(100).toDecimalPlaces(1).toNumber() : 0,
-    units,
-  };
-}
+// --- Board: ranking, the profit trend and what friends are buying ----------
 
-// --- Board: profit ranking ------------------------------------------------
+const entryOf = (p, colors) => ({
+  owner_id: p.owner.id,
+  handle: p.owner.handle,
+  display_name: p.owner.display_name,
+  shares: p.shares,
+  color: colors.get(p.owner.id),
+});
+const rankRow = (person, you, stats) => ({
+  handle: person.handle ?? null,
+  display_name: person.display_name ?? null,
+  you,
+  profit: stats.profit,
+  roi: stats.roi,
+  units_sold: stats.units_sold,
+});
+const ALL_SALES = Object.freeze({ buys: false, sales: true, profit: true });
 
-const boardRow = (person, you, totals) => ({ ...person, you, profit: totals.profit, roi: totals.roi, units_sold: totals.units });
-
-// Realized sales in [from, toExclusive) for several people at once, by
-// owner: one query however many people, with the same rows salesIn reads.
-async function salesByOwner(db, ownerIds, from, toExclusive) {
-  const rows = await db.sales.findMany({
-    where: { inventory: { user_id: { in: ownerIds } }, sale_date: { gte: from, lt: toExclusive } },
-    include: SALE_INCLUDE,
-  });
-  const byOwner = new Map(ownerIds.map((id) => [id, []]));
-  for (const row of rows) {
-    const sale = exactSale(row);
-    if (isRealizedSale(sale)) byOwner.get(sale.inventory.user_id)?.push(sale);
-  }
-  return byOwner;
-}
-
-// The viewer and everyone they follow who shares profit with them, ranked
-// by profit for the UTC week (from Monday), month or year. People who don't
-// share profit (or are paused) are named in not_ranked; nobody's cost is
-// returned. With nobody to rank, there are no rows (not the viewer alone).
-async function boardFor(db, viewerId, period = 'month', now = new Date()) {
-  const { from, toExclusive } = goalWindow({ repeat: period }, dayKey(now));
+// The Board for the last 7 and 30 days at once, so switching asks nothing:
+// you and everyone who shares profit with you ranked by profit; one profit
+// line per friend who shares profit; and the products friends bought most,
+// each with every friend's side as they share it. Two reads for everyone
+// (buys and sales), each person's buy delay applied; your own sales are
+// yours, so nothing of them is hidden. With nobody sharing profit there is
+// no ranking or trend (not you alone), but the buying list stays.
+async function boardFor(db, viewerId, win, now = new Date()) {
   const people = await visibleFollows(db, viewerId);
   const ranked = people.filter((p) => p.shares.profit);
   const notRanked = people.filter((p) => !p.shares.profit).map(personOf).sort(byName);
-  if (!ranked.length) return { period, rows: [], not_ranked: notRanked };
-  const [me, sales] = await Promise.all([
+  const me = { ...selfPerson(viewerId), shares: ALL_SALES };
+  const [user, rows] = await Promise.all([
     db.user.findUnique({ where: { id: viewerId }, select: { handle: true, display_name: true } }),
-    salesByOwner(db, [viewerId, ...ranked.map((p) => p.owner.id)], from, toExclusive),
+    windowRows(db, ranked.length ? [me, ...people] : people, win, now),
   ]);
-  // Each person's buy delay hides their fresh buys' sales here too; your own
-  // row is yours, so nothing of it is hidden.
-  const theirs = ranked.map((p) => {
-    const cutoff = delayCutoff(p.settings, now);
-    const shown = sales.get(p.owner.id).filter((s) => new Date(s.inventory.created_at) <= cutoff);
-    return boardRow(personOf(p), false, profitOf(shown));
-  });
-  const rows = [boardRow({ handle: me?.handle ?? null, display_name: me?.display_name ?? null }, true, profitOf(sales.get(viewerId))), ...theirs]
-    .sort((a, b) => (b.profit - a.profit) || byName(a, b));
-  return { period, rows, not_ranked: notRanked };
+  const colors = colorsFor(people.map((p) => ({ owner_id: p.owner.id, display_name: p.owner.display_name })));
+  const entries = people.map((p) => entryOf(p, colors));
+  const salesBy = byOwner(rows.sales);
+  const rankingFrom = (from) => {
+    if (!ranked.length) return [];
+    const since = (list) => (list || []).filter((s) => s.date >= from);
+    return rankRows([
+      rankRow(user || {}, true, summarize([], since(salesBy.get(viewerId)), ALL_SALES)),
+      ...ranked.map((p) => rankRow(personOf(p), false, summarize([], since(salesBy.get(p.owner.id)), ALL_SALES))),
+    ]);
+  };
+  const friendSales = rows.sales.filter((s) => s.owner_id !== viewerId);
+  const { lines, left_out: leftOut } = trendLines(entries, friendSales, win.days);
+  return {
+    window: { from: win.from, to: win.to },
+    ranking: { 7: rankingFrom(win.from7), 30: rankingFrom(win.from) },
+    not_ranked: notRanked,
+    trend: { days: win.days, lines, left_out: leftOut },
+    buying: {
+      7: buyingItems(entries, rows.buys, friendSales, win.from7),
+      30: buyingItems(entries, rows.buys, friendSales, win.from),
+    },
+  };
 }
 
 module.exports = {

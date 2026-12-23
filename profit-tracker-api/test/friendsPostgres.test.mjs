@@ -981,8 +981,14 @@ describe('friends board', () => {
   const NOW = new Date('2026-12-22T12:00:00Z');
   const LONG_AGO = new Date('2026-01-01T00:00:00Z');
   let view;
+  let win;
 
-  beforeAll(() => { view = require('../services/friendsView'); });
+  beforeAll(() => {
+    view = require('../services/friendsView');
+    win = require('../services/friendsStats').windowFor(null, NOW);
+  });
+  const boardOf = (at = db) => view.boardFor(at, VIEWER, win, NOW);
+  const at = (on) => new Date(`${on}T12:00:00Z`);
 
   beforeEach(async () => {
     await db.follow.create({ data: { follower_id: VIEWER, followee_id: OWNER, share_buys: true, share_sales: true, share_profit: true } });
@@ -992,81 +998,128 @@ describe('friends board', () => {
   // One unit bought at `cost` long before NOW and sold for `price` on `on`.
   const sell = async (userId, on, { cost = 50, price = 70, created = LONG_AGO, ...extra } = {}) => {
     const buy = await addBuy(userId, `Item ${on}`, { qty: 1, cost, date: LONG_AGO, created });
-    return addSaleFor(buy, { qty: 1, price, date: new Date(`${on}T12:00:00Z`), ...extra });
+    return addSaleFor(buy, { qty: 1, price, date: at(on), ...extra });
   };
 
-  it('ranks you and the people who share profit, highest first', async () => {
-    await sell(OWNER, '2026-12-10', { cost: 80, price: 190 });
-    await sell(VIEWER, '2026-12-11', { cost: 60, price: 100 });
+  it('ranks you and profit sharers for 7 and 30 days', async () => {
+    await sell(OWNER, '2026-12-20', { cost: 80, price: 190 });
+    await sell(OWNER, '2026-12-02', { cost: 50, price: 100 });
+    await sell(OWNER, '2026-11-20', { cost: 50, price: 500 });
+    await sell(VIEWER, '2026-12-21', { cost: 60, price: 100 });
     await sell(STRANGER, '2026-12-12', { cost: 10, price: 900 });
 
-    const board = await view.boardFor(db, VIEWER, 'month', NOW);
-    expect(board.period).toBe('month');
-    expect(board.rows.map((r) => [r.handle, r.you])).toEqual([['maya', false], ['jordan', true]]);
-    expect(board.rows[0]).toEqual({ handle: 'maya', display_name: 'Maya Chen', you: false, profit: 110, roi: 137.5, units_sold: 1 });
-    expect(board.rows[1]).toEqual({ handle: 'jordan', display_name: 'Jordan Reyes', you: true, profit: 40, roi: 66.7, units_sold: 1 });
+    const board = await boardOf();
+    expect(board.window).toEqual({ from: '2026-11-23', to: '2026-12-22' });
+    expect(board.ranking[30].map((r) => [r.handle, r.profit, r.you])).toEqual([['maya', 160, false], ['jordan', 40, true]]);
+    expect(board.ranking[30][0]).toEqual({ handle: 'maya', display_name: 'Maya Chen', you: false, profit: 160, roi: 123.1, units_sold: 2 });
+    expect(board.ranking[7].map((r) => [r.handle, r.profit])).toEqual([['maya', 110], ['jordan', 40]]);
     expect(board.not_ranked).toEqual([{ handle: 'dev', display_name: 'Dev Patel' }]);
   });
 
-  it('matches the person page for the month', async () => {
+  it('matches the People row for the 30 days', async () => {
     await sell(OWNER, '2026-12-05', { cost: 300, price: 355.55, commission_fee: 31.17, sale_shipping: 12.4 });
     await sell(OWNER, '2026-12-18', { cost: 450, price: 541.99 });
-    const board = await view.boardFor(db, VIEWER, 'month', NOW);
-    const month = (await view.summaryFor(db, VIEWER, OWNER, NOW)).month;
-    const maya = board.rows.find((r) => r.handle === 'maya');
-    expect([maya.profit, maya.roi, maya.units_sold]).toEqual([month.profit, month.roi, month.sales]);
+    const maya = (await boardOf()).ranking[30].find((r) => r.handle === 'maya');
+    const row = (await view.peopleFor(db, VIEWER, win, NOW)).people.find((p) => p.handle === 'maya');
+    expect([maya.profit, maya.roi, maya.units_sold]).toEqual([row.stats.profit, row.stats.roi, row.stats.units_sold]);
     expect(maya.profit).toBe(103.97);
   });
 
-  it('uses UTC week, month and year', async () => {
-    for (const on of ['2026-12-21', '2026-12-02', '2026-03-03', '2025-12-30']) await sell(OWNER, on);
-    const units = async (period) => (await view.boardFor(db, VIEWER, period, NOW)).rows.find((r) => r.handle === 'maya').units_sold;
-    expect(await units('week')).toBe(1);
-    expect(await units('month')).toBe(2);
-    expect(await units('year')).toBe(3);
+  it('the trend has one line per profit sharer, not you', async () => {
+    await sell(OWNER, '2026-12-20', { cost: 80, price: 190 });
+    await sell(OWNER, '2026-12-02', { cost: 50, price: 100 });
+    await sell(VIEWER, '2026-12-21', { cost: 60, price: 100 });
+    const { trend } = await boardOf();
+    expect(trend.days).toHaveLength(30);
+    expect(trend.lines.map((l) => l.handle)).toEqual(['maya']);
+    const [maya] = trend.lines;
+    expect(maya.color).toBe(2);
+    expect(maya.daily[trend.days.indexOf('2026-12-20')]).toBe(110);
+    expect(maya.daily[trend.days.indexOf('2026-12-02')]).toBe(50);
+    expect(maya.daily.reduce((a, b) => a + b, 0)).toBe(160);
+    expect(trend.left_out).toEqual([]);
   });
 
-  it("applies each person's buy delay", async () => {
+  it('what friends are buying follows each person’s shares', async () => {
+    const mayaBuy = await addBuy(OWNER, 'PS5 Pro', { qty: 2, cost: 450, date: at('2026-12-19'), created: LONG_AGO });
+    await addSaleFor(mayaBuy, { qty: 1, price: 560, date: at('2026-12-20') });
+    const devBuy = await addBuy(STRANGER, 'ps5 pro', { qty: 1, cost: 440, date: at('2026-12-18'), created: LONG_AGO });
+    await addSaleFor(devBuy, { qty: 1, price: 580, date: at('2026-12-21') });
+    const { buying } = await boardOf();
+    for (const period of [7, 30]) {
+      const [item] = buying[period];
+      expect(item).toMatchObject({ product_name: 'PS5 Pro', buyers: 2, units_bought: 3, avg_paid: 446.67, avg_sold: 570 });
+      const maya = item.people.find((p) => p.handle === 'maya');
+      const dev = item.people.find((p) => p.handle === 'dev');
+      expect(maya).toMatchObject({ bought: { units: 2, avg_each: 450, total: 900, mixed_prices: false }, profit: 110 });
+      expect(dev.profit).toBeNull();
+      expect(dev.sold).toEqual({ units: 1, avg_each: 580, total: 580, mixed_prices: false });
+    }
+  });
+
+  it('the buy delay hides a fresh buy and its sale everywhere on the board', async () => {
     await setSettings(OWNER, { buy_delay_minutes: 60 });
-    await sell(OWNER, '2026-12-20', { cost: 50, price: 70 });
-    await sell(OWNER, '2026-12-22', { cost: 50, price: 999, created: new Date(NOW.getTime() - 30 * MINUTE) });
-    const maya = (await view.boardFor(db, VIEWER, 'month', NOW)).rows.find((r) => r.handle === 'maya');
-    expect(maya).toMatchObject({ profit: 20, units_sold: 1 });
+    const fresh = await addBuy(OWNER, 'Fresh Drop', { qty: 1, cost: 50, date: at('2026-12-22'), created: new Date(NOW.getTime() - 30 * MINUTE) });
+    await addSaleFor(fresh, { qty: 1, price: 999, date: at('2026-12-22') });
+    const board = await boardOf();
+    expect(board.ranking[30].find((r) => r.handle === 'maya')).toMatchObject({ profit: 0, units_sold: 0 });
+    expect(board.trend.lines[0].daily.every((v) => v === 0)).toBe(true);
+    expect(JSON.stringify(board.buying)).not.toContain('Fresh Drop');
   });
 
-  it('lists paused people as not ranked and leaves out people who blocked you', async () => {
-    await setSettings(OWNER, { paused: true });
-    let board = await view.boardFor(db, VIEWER, 'month', NOW);
-    expect(board.rows).toEqual([]);
-    expect(board.not_ranked.map((p) => p.handle)).toEqual(['dev', 'maya']);
+  it('with nobody sharing profit there is no ranking or trend, but buying stays', async () => {
+    await db.follow.update({ where: { follower_id_followee_id: { follower_id: VIEWER, followee_id: OWNER } }, data: { share_profit: false } });
+    await sell(VIEWER, '2026-12-11');
+    await addBuy(STRANGER, 'Switch OLED', { qty: 3, cost: 300, date: at('2026-12-10'), created: LONG_AGO });
+    const board = await boardOf();
+    expect(board.ranking).toEqual({ 7: [], 30: [] });
+    expect(board.trend.lines).toEqual([]);
+    expect(board.buying[30].map((i) => i.product_name)).toEqual(['Switch OLED']);
+    expect(board.buying[7]).toEqual([]);
+    expect(board.not_ranked).toEqual([{ handle: 'dev', display_name: 'Dev Patel' }, { handle: 'maya', display_name: 'Maya Chen' }]);
+  });
 
+  it('paused people are not ranked and people who blocked you are gone', async () => {
+    await addBuy(OWNER, 'Maya Only', { qty: 1, date: at('2026-12-10'), created: LONG_AGO });
+    await setSettings(OWNER, { paused: true });
+    let board = await boardOf();
+    expect(board.ranking[30]).toEqual([]);
+    expect(board.not_ranked.map((p) => p.handle)).toEqual(['dev', 'maya']);
+    expect(JSON.stringify(board.buying)).not.toContain('Maya Only');
+
+    await setSettings(OWNER, { paused: false });
     await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
-    board = await view.boardFor(db, VIEWER, 'month', NOW);
+    board = await boardOf();
     expect(board.not_ranked.map((p) => p.handle)).toEqual(['dev']);
+    expect(board.ranking[30]).toEqual([]);
+    expect(JSON.stringify(board.buying)).not.toContain('Maya Only');
   });
 
   it('ranks your row with no sales at zero, above a loss', async () => {
     await sell(OWNER, '2026-12-15', { cost: 100, price: 80 });
-    const board = await view.boardFor(db, VIEWER, 'month', NOW);
-    expect(board.rows).toEqual([
+    const board = await boardOf();
+    expect(board.ranking[30]).toEqual([
       { handle: 'jordan', display_name: 'Jordan Reyes', you: true, profit: 0, roi: 0, units_sold: 0 },
       { handle: 'maya', display_name: 'Maya Chen', you: false, profit: -20, roi: -20, units_sold: 1 },
     ]);
   });
 
-  // Counts db.sales.findMany calls made through it.
-  const countingSales = () => {
-    const calls = { sales: 0 };
-    const sales = new Proxy(db.sales, {
+  // Counts db.sales.findMany and db.inventory.findMany calls made through it.
+  const counting = () => {
+    const calls = { sales: 0, inventory: 0 };
+    const wrap = (model, name) => new Proxy(model, {
       get(target, key) {
-        if (key === 'findMany') return (...args) => { calls.sales += 1; return target.findMany(...args); };
+        if (key === 'findMany') return (...args) => { calls[name] += 1; return target.findMany(...args); };
         const value = target[key];
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
+    const sales = wrap(db.sales, 'sales');
+    const inventory = wrap(db.inventory, 'inventory');
     const counted = new Proxy(db, {
       get(target, key) {
         if (key === 'sales') return sales;
+        if (key === 'inventory') return inventory;
         const value = target[key];
         return typeof value === 'function' ? value.bind(target) : value;
       },
@@ -1074,7 +1127,7 @@ describe('friends board', () => {
     return { counted, calls };
   };
 
-  it("reads everyone's sales in one query, however many people are ranked", async () => {
+  it("reads everyone's buys and sales in one query each, however many people", async () => {
     await db.follow.update({ where: { follower_id_followee_id: { follower_id: VIEWER, followee_id: STRANGER } }, data: { share_profit: true } });
     await setSettings(STRANGER, { buy_delay_minutes: 60 });
     await sell(OWNER, '2026-12-10', { cost: 80, price: 190 });
@@ -1082,19 +1135,11 @@ describe('friends board', () => {
     await sell(STRANGER, '2026-12-22', { cost: 10, price: 900, created: new Date(NOW.getTime() - 30 * MINUTE) });
     await sell(VIEWER, '2026-12-11', { cost: 60, price: 100, created: new Date(NOW.getTime() - 5 * MINUTE) });
 
-    const { counted, calls } = countingSales();
-    const board = await view.boardFor(counted, VIEWER, 'month', NOW);
-    expect(calls.sales).toBe(1);
-    expect(board.rows.map((r) => [r.handle, r.profit, r.units_sold])).toEqual([['maya', 110, 1], ['dev', 50, 1], ['jordan', 40, 1]]);
+    const { counted, calls } = counting();
+    const board = await boardOf(counted);
+    expect(calls).toEqual({ sales: 1, inventory: 1 });
+    expect(board.ranking[30].map((r) => [r.handle, r.profit, r.units_sold])).toEqual([['maya', 110, 1], ['dev', 50, 1], ['jordan', 40, 1]]);
     expect(board.not_ranked).toEqual([]);
-  });
-
-  it('shows no rows when nobody shares profit', async () => {
-    await db.follow.update({ where: { follower_id_followee_id: { follower_id: VIEWER, followee_id: OWNER } }, data: { share_profit: false } });
-    await sell(VIEWER, '2026-12-11');
-    const board = await view.boardFor(db, VIEWER, 'month', NOW);
-    expect(board.rows).toEqual([]);
-    expect(board.not_ranked).toEqual([{ handle: 'dev', display_name: 'Dev Patel' }, { handle: 'maya', display_name: 'Maya Chen' }]);
   });
 });
 
