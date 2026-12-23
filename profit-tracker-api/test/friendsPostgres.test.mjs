@@ -582,10 +582,44 @@ describe('friends routes: pages and followers', () => {
     expect(res.body.set_up).toBe(true);
     expect(res.body.people.map((p) => p.handle)).toEqual(['dev', 'maya']);
     const maya = res.body.people.find((p) => p.handle === 'maya');
-    expect(maya.month.sales).toBeNull();
-    expect(maya.month.profit).toBeNull();
-    expect(maya.month.buys).toBe(2);
-    expect(res.body.totals).toEqual({ following: 2, followers: 0, units_bought_week: 3, units_sold_week: 1, profit_month: 20, sharing_profit: 1 });
+    expect(maya.stats.sales).toBeNull();
+    expect(maya.stats.profit).toBeNull();
+    expect(maya.stats.units_bought).toBe(2);
+    expect(res.body.totals).toEqual({ following: 2, followers: 0, units_bought: 3, units_sold: 1, profit: 20, sharing_profit: 1 });
+  });
+
+  it('GET / answers the 30-day People rows and window', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const res = await request('GET', '/api/friends');
+    expect(res.body.window.to).toBe(today);
+    expect(res.body.people.find((p) => p.handle === 'dev').stats).toEqual({ units_bought: 1, spent: 10, units_sold: 1, sales: 30, profit: 20, roi: 200 });
+    expect((await request('GET', '/api/friends?today=2026-1-5')).status).toBe(400);
+    expect((await request('GET', '/api/friends?period=month')).status).toBe(400);
+    const far = await request('GET', '/api/friends?today=2001-01-01');
+    expect(far.status).toBe(200);
+    expect(far.body.window.to).toBe(today);
+  });
+
+  it('GET /people/:handle/stats and the preview stats', async () => {
+    await addBuy(VIEWER, 'Lego Set', { qty: 1, cost: 70 });
+    const res = await request('GET', '/api/friends/people/maya/stats');
+    expect(res.status).toBe(200);
+    expect(res.body.stats).toMatchObject({ units_bought: 2, spent: 160, units_sold: null });
+    expect(res.body.both_bought).toEqual([{ product_name: 'Lego Set', you_paid: 70, they_paid: 80 }]);
+    expect(res.body.daily).toHaveLength(30);
+    expect((await request('GET', '/api/friends/people/nobody/stats')).status).toBe(404);
+    expect((await request('GET', '/api/friends/people/maya/stats?type=buys')).status).toBe(400);
+
+    const preview = await request('GET', `/api/friends/preview/${VIEWER}/stats`, undefined, OWNER);
+    expect(preview.status).toBe(200);
+    expect(preview.body.both_bought).toBeNull();
+    expect(preview.body.stats).toEqual(res.body.stats);
+    expect((await request('GET', `/api/friends/preview/${STRANGER}/stats`, undefined, OWNER)).status).toBe(404);
+  });
+
+  it('the stats reads need you signed in', async () => {
+    expect((await request('GET', '/api/friends/people/maya/stats', undefined, null)).status).toBe(401);
+    expect((await request('GET', `/api/friends/preview/${VIEWER}/stats`, undefined, null)).status).toBe(401);
   });
 
   it('opens a person page', async () => {
@@ -1279,13 +1313,16 @@ describe('friends routes: feed and board', () => {
     }
   });
 
-  it('GET /board defaults to month and refuses other periods', async () => {
+  it('GET /board answers both periods and refuses period', async () => {
     const res = await request('GET', '/api/friends/board');
     expect(res.status).toBe(200);
-    expect(res.body.period).toBe('month');
-    expect(res.body.rows.map((row) => row.handle)).toEqual(['jordan', 'maya']);
-    expect((await request('GET', '/api/friends/board?period=week')).body.period).toBe('week');
-    expect((await request('GET', '/api/friends/board?period=day')).status).toBe(400);
+    expect(res.body.ranking['30'].map((row) => row.handle)).toEqual(['jordan', 'maya']);
+    expect(res.body.ranking['7'].map((row) => row.handle)).toEqual(['jordan', 'maya']);
+    expect(res.body.trend.days).toHaveLength(30);
+    expect(Object.keys(res.body.buying)).toEqual(['7', '30']);
+    expect((await request('GET', '/api/friends/board?period=month')).status).toBe(400);
+    expect((await request('GET', `/api/friends/board?today=${res.body.window.to}`)).status).toBe(200);
+    expect((await request('GET', '/api/friends/board?today=soon')).status).toBe(400);
   });
 
   it('feed and board need you signed in', async () => {

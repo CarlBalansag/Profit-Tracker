@@ -7,7 +7,10 @@ const { validateBody, validateQuery } = require('../middleware/validate');
 const { friendsLimiter } = require('../middleware/rateLimiters');
 const { sendToUser } = require('../services/push');
 const { normalizeHandle, handleProblem, HANDLE_MESSAGES } = require('../services/friendsHandle');
-const { DELAY_CHOICES, loadSettings, summaryFor, itemsFor, feedFor, boardFor } = require('../services/friendsView');
+const {
+  DELAY_CHOICES, loadSettings, peopleFor, personHeader, itemsFor, feedFor, boardFor, statsFor,
+} = require('../services/friendsView');
+const { windowFor } = require('../services/friendsStats');
 
 // Friends (docs/superpowers/specs/2026-12-21-friends-design.md): follow people
 // by their exact username and see what they share with you. Everything a
@@ -209,33 +212,23 @@ router.delete('/follow/:handle', isAuthenticated, async (req, res, next) => {
 });
 
 // --- The Friends page and person pages --------------------------------------
+// Everything covers the last 30 days. The app sends its own date as `today`
+// (YYYY-MM-DD); the server uses it only within a day of its own date.
 
-const addUp = (people, pick) => people.reduce((sum, p) => (pick(p) === null ? sum : sum + pick(p)), 0);
+const today = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
+const todayQuery = z.object({ today }).strict();
+const windowOf = (query, now) => windowFor(query.today || null, now);
 
-router.get('/', isAuthenticated, async (req, res, next) => {
+router.get('/', isAuthenticated, validateQuery(todayQuery), async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const [me, follows, followers] = await Promise.all([
-      prisma.user.findUnique({ where: { id: userId }, select: { handle: true } }),
-      prisma.follow.findMany({ where: { follower_id: userId }, select: { followee_id: true } }),
-      prisma.follow.count({ where: { followee_id: userId } }),
-    ]);
     const now = new Date();
-    const people = (await Promise.all(follows.map((f) => summaryFor(prisma, userId, f.followee_id, now))))
-      .filter(Boolean)
-      .sort(byName);
-    res.json({
-      set_up: Boolean(me?.handle),
-      people,
-      totals: {
-        following: people.length,
-        followers,
-        units_bought_week: addUp(people, (p) => p.week.units_bought),
-        units_sold_week: addUp(people, (p) => p.week.units_sold),
-        profit_month: Math.round(addUp(people, (p) => p.month.profit) * 100) / 100,
-        sharing_profit: people.filter((p) => p.shares.profit).length,
-      },
-    });
+    const win = windowOf(req.query, now);
+    const [me, people] = await Promise.all([
+      prisma.user.findUnique({ where: { id: userId }, select: { handle: true } }),
+      peopleFor(prisma, userId, win, now),
+    ]);
+    res.json({ set_up: Boolean(me?.handle), window: { from: win.from, to: win.to }, people: people.people, totals: people.totals });
   } catch (err) {
     next(err);
   }
@@ -247,23 +240,27 @@ const feedQuery = z.object({
   handle: z.string().trim().min(1).max(40).optional(),
   q: z.string().trim().min(2).max(60).optional(),
   cursor: z.string().max(500).optional(),
+  today,
 }).strict();
 
 router.get('/feed', isAuthenticated, validateQuery(feedQuery), async (req, res, next) => {
   try {
     const { type, handle, q, cursor } = req.query;
-    res.json(await feedFor(prisma, req.user.id, { type: type || 'all', handle: handle || null, q: q || null, cursor: cursor || null }));
+    const now = new Date();
+    res.json(await feedFor(prisma, req.user.id, {
+      type: type || 'all', handle: handle || null, q: q || null, cursor: cursor || null, now, since: windowOf(req.query, now).start,
+    }));
   } catch (err) {
     next(err);
   }
 });
 
-// You and the people who share profit with you, ranked by profit.
-const boardQuery = z.object({ period: z.enum(['week', 'month', 'year']).optional() }).strict();
-
-router.get('/board', isAuthenticated, validateQuery(boardQuery), async (req, res, next) => {
+// You and the people who share profit with you, ranked by profit over the
+// last 7 and 30 days, the profit trend and what friends are buying.
+router.get('/board', isAuthenticated, validateQuery(todayQuery), async (req, res, next) => {
   try {
-    res.json(await boardFor(prisma, req.user.id, req.query.period || 'month'));
+    const now = new Date();
+    res.json(await boardFor(prisma, req.user.id, windowOf(req.query, now), now));
   } catch (err) {
     next(err);
   }
@@ -272,13 +269,15 @@ router.get('/board', isAuthenticated, validateQuery(boardQuery), async (req, res
 const pageQuery = z.object({
   type: z.enum(['buys', 'sales']).optional(),
   cursor: z.string().max(500).optional(),
+  today,
 }).strict();
 
 async function personPage(viewerId, ownerId, query) {
   const now = new Date();
-  const person = await summaryFor(prisma, viewerId, ownerId, now);
+  const win = windowOf(query, now);
+  const person = await personHeader(prisma, viewerId, ownerId, win, now);
   if (!person) return null;
-  const page = await itemsFor(prisma, viewerId, ownerId, { type: query.type || 'buys', cursor: query.cursor || null, now });
+  const page = await itemsFor(prisma, viewerId, ownerId, { type: query.type || 'buys', cursor: query.cursor || null, now, since: win.start });
   return { person, items: page.items, next_cursor: page.next_cursor };
 }
 
@@ -288,6 +287,21 @@ router.get('/people/:handle', isAuthenticated, validateQuery(pageQuery), async (
     const page = found && !found.self ? await personPage(req.user.id, found.user.id, req.query) : null;
     if (!page) return fail(res, 404, NOT_FOUND);
     res.json(page);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// The charts and sections of a person page, with what you both bought.
+router.get('/people/:handle/stats', isAuthenticated, validateQuery(todayQuery), async (req, res, next) => {
+  try {
+    const found = await findVisible(req.user.id, req.params.handle);
+    const now = new Date();
+    const out = found && !found.self
+      ? await statsFor(prisma, req.user.id, found.user.id, windowOf(req.query, now), now, { compare: true })
+      : null;
+    if (!out) return fail(res, 404, NOT_FOUND);
+    res.json(out);
   } catch (err) {
     next(err);
   }
@@ -307,6 +321,22 @@ router.get('/preview/:followerId', isAuthenticated, validateQuery(pageQuery), as
     const page = follow ? await personPage(req.params.followerId, req.user.id, req.query) : null;
     if (!page) return fail(res, 404, NOT_A_FOLLOWER);
     res.json(page);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// The preview's charts and sections. It never compares with the follower's
+// own buys, so nothing of theirs is read.
+router.get('/preview/:followerId/stats', isAuthenticated, validateQuery(todayQuery), async (req, res, next) => {
+  try {
+    const follow = await followerOf(req.params.followerId, req.user.id);
+    const now = new Date();
+    const out = follow
+      ? await statsFor(prisma, req.params.followerId, req.user.id, windowOf(req.query, now), now, { compare: false })
+      : null;
+    if (!out) return fail(res, 404, NOT_A_FOLLOWER);
+    res.json(out);
   } catch (err) {
     next(err);
   }
