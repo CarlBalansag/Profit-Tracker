@@ -27,7 +27,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const SALE_BATCH = 100;
 
 const dayKey = (date) => new Date(date).toISOString().slice(0, 10);
-const cents = (value) => decimal(value || 0).toDecimalPlaces(2).toNumber();
+const { cents } = require('./friendsStats');
 const iso = (date) => (date ? new Date(date).toISOString() : null);
 
 function settingsFrom(row) {
