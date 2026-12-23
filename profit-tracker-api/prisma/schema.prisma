@@ -56,6 +56,8 @@ model User {
   cashout_received_items CashoutReceivedItem[]
   cashout_write_logs     CashoutWriteLog[]
   todo_states            TodoState[]
+  card_bills             CardBill[]
+  card_payments          CardPayment[]
   reminders              Reminder[]
   push_subscriptions     PushSubscription[]
   notification_settings  NotificationSettings?
@@ -645,6 +647,55 @@ model PaymentMethod {
   payout_platforms              Platform[]         @relation("PlatformPayoutCard")
   reminders                     Reminder[]
   goals                         Goal[]
+  card_bills                    CardBill[]
+  card_payments                 CardPayment[]      @relation("CardPaymentCard")
+  card_payments_from            CardPayment[]      @relation("CardPaymentFrom")
+}
+
+// What a card's statement said, for the bill due on due_date. Only made once a
+// balance or minimum is known. Whether the bill is paid is not stored: it is
+// worked out from CardPayment and the To-Do state (services/cardBills.js).
+model CardBill {
+  id                String        @id @default(uuid())
+  user_id           String
+  user              User          @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  payment_method_id String
+  payment_method    PaymentMethod @relation(fields: [payment_method_id], references: [id], onDelete: Cascade)
+  // Local calendar date (YYYY-MM-DD), the same one the To-Do key uses.
+  due_date          String
+  statement_balance Decimal?      @db.Decimal(19, 2)
+  minimum_due       Decimal?      @db.Decimal(19, 2)
+  created_at        DateTime      @default(now())
+  updated_at        DateTime      @updatedAt
+
+  @@unique([payment_method_id, due_date])
+  @@index([user_id])
+}
+
+// A payment made to a card, towards the bill due on due_date. Linked to that
+// bill by card and due date, not by id, so undoing one record never removes
+// another. Not an expense: it is money moved, already counted as purchases.
+model CardPayment {
+  id                String         @id @default(uuid())
+  user_id           String
+  user              User           @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  payment_method_id String
+  payment_method    PaymentMethod  @relation("CardPaymentCard", fields: [payment_method_id], references: [id], onDelete: Cascade)
+  due_date          String
+  amount            Decimal        @db.Decimal(19, 2)
+  // Local calendar date (YYYY-MM-DD) it was paid.
+  date              String
+  paid_from_id      String?
+  paid_from         PaymentMethod? @relation("CardPaymentFrom", fields: [paid_from_id], references: [id], onDelete: SetNull)
+  // The bank or Copilot transaction id, so one payment can't be saved twice.
+  external_id       String?
+  notes             String?
+  created_at        DateTime       @default(now())
+  updated_at        DateTime       @updatedAt
+
+  @@unique([user_id, external_id])
+  @@index([payment_method_id, due_date])
+  @@index([paid_from_id])
 }
 
 // Money back on a purchase (inventory_id set) or to a buyer on a sale (sale_id
@@ -1019,6 +1070,9 @@ model CashoutCommitment {
   item_name              String?
   item_upc               String?
   item_model             String?
+  item_sku               String?
+  // The deal's own notes: coupon, where to deliver, any deadline it mentions.
+  deal_notes             String?
   item_asin              String?
   // What the cashout pays per unit: the payout logged with the purchase, then
   // the one locked in when it is committed.

@@ -59,14 +59,14 @@ describe('get_profit_report', () => {
   it('adds up one month, with the paid and unpaid parts', async () => {
     addSale(paid('2026-10-20', 200, { sale_date: day('2026-10-10') }));
     const { data } = await callTool('get_profit_report', RANGE);
-    expect(data.filters).toEqual({ ...RANGE, group_by: 'month', date_basis: 'sale_date', include_unpaid: true });
+    expect(data.filters).toMatchObject({ ...RANGE, group_by: 'month', date_basis: 'sale_date', include_unpaid: true, include_zero_months: false });
     expect(data.groups.map((g) => [g.key, g.label])).toEqual([['2026-09', 'September 2026'], ['2026-10', 'October 2026']]);
     expect(data.groups[0]).toMatchObject({
-      sale_count: 1, units_sold: 2, gross_revenue: 300, platform_fees: 15, shipping_labels: 12, buyer_refunds: 0, fees: 27,
-      net_revenue: 273, cogs: 208, gross_profit: 65, expenses: 25, net_profit: 40,
-      realized_gross_profit: 0, unpaid_gross_profit: 65, realized_net_profit: -25,
+      sale_count: 1, units_sold: 2, gross_revenue: 300, fees: 15, shipping: 12, refunds_to_buyers: 0,
+      net_revenue: 273, cost_of_units_sold: 208, gross_profit: 65, expenses: 25, net_profit: 40,
+      realized_gross_profit: 0, unpaid_gross_profit: 65, realized_net_profit: -25, realized_net_profit_with_cashback: -25, roi_pct: 19.23,
     });
-    expect(data.totals).toMatchObject({ sale_count: 2, units_sold: 3, net_revenue: 473, cogs: 312, gross_profit: 161, expenses: 25, net_profit: 136, realized_gross_profit: 96, unpaid_gross_profit: 65, realized_net_profit: 71, unallocated_expenses: 0 });
+    expect(data.totals).toMatchObject({ sale_count: 2, units_sold: 3, net_revenue: 473, cost_of_units_sold: 312, gross_profit: 161, expenses: 25, net_profit: 136, realized_gross_profit: 96, unpaid_gross_profit: 65, realized_net_profit: 71, unallocated_expenses: 0 });
     expect(data.totals.net_profit_with_cashback).toBeCloseTo(data.totals.net_profit + data.totals.cashback, 2);
     expect(writes()).toEqual([]);
   });
@@ -107,14 +107,36 @@ describe('get_profit_report', () => {
     addSale(paid('2026-11-02', 200, { sale_date: day('2026-10-10') }));
     const { data } = await callTool('get_profit_report', { ...RANGE, date_basis: 'payout_date' });
     expect(data.groups.map((g) => [g.key, g.sale_count])).toEqual([['2026-09', 0], ['2026-11', 1]]);
-    expect(data.unpaid_left_out).toEqual({ sale_count: 1, net_revenue: 273 });
+    expect(data.unpaid_excluded).toEqual({ sale_count: 1, net_revenue: 273 });
   });
 
   it('include_unpaid false leaves unpaid sales out; a short-paid one counts as realized', async () => {
     addSale(paid('2026-10-20', 180, { unit_price: 200, payout_short_amount: 20, sale_date: day('2026-10-10') }));
     const { data } = await callTool('get_profit_report', { ...RANGE, include_unpaid: false });
     expect(data.totals).toMatchObject({ sale_count: 1, net_revenue: 200, realized_gross_profit: 96, unpaid_gross_profit: 0 });
-    expect(data.unpaid_left_out.sale_count).toBe(1);
+    expect(data.unpaid_excluded.sale_count).toBe(1);
+  });
+
+  it('lists empty months only when asked, and warns about records that need a look', async () => {
+    addSale({ sale_date: day('2026-11-10'), workflow_status: 'PAID', paid_at: null, paid_amount: null });
+    addSale(paid('2026-11-20', 90, { sale_date: day('2026-11-11'), payout_short_amount: 10 }));
+    const plain = (await callTool('get_profit_report', RANGE)).data;
+    expect(plain.groups.map((g) => g.key)).toEqual(['2026-09', '2026-11']);
+    expect(plain.warnings.map((w) => [w.type, w.count]).sort()).toEqual([['paid_missing_details', 1], ['short_paid_sales', 1]]);
+    const all = (await callTool('get_profit_report', { ...RANGE, include_zero_months: true })).data;
+    expect(all.groups.map((g) => g.key)).toEqual(['2026-09', '2026-10', '2026-11', '2026-12']);
+    expect(all.groups[1]).toMatchObject({ net_profit: 0, roi_pct: null });
+    expect(all.totals).toEqual(plain.totals);
+  });
+
+  it('does the same sum as get_item_profit', async () => {
+    Object.assign(sale(), { refunded_amount: 20 });
+    const report = (await callTool('get_profit_report', { ...RANGE, group_by: 'product' })).data.groups[0];
+    const item = (await callTool('get_item_profit', { purchase_id: harness.ids.inventory })).data;
+    for (const key of ['fees', 'shipping', 'refunds_to_buyers', 'cost_of_units_sold', 'cashback']) expect(report[key], key).toBe(item[key]);
+    expect(report.gross_revenue).toBe(item.revenue);
+    expect(report.net_profit).toBe(item.profit_before_cashback);
+    expect(report.net_profit_with_cashback).toBe(item.net_profit);
   });
 
   it('handles an empty range and refuses a backwards or malformed one', async () => {
@@ -138,7 +160,7 @@ describe('match_deposit: already recorded, and payer', () => {
     expect(data.warning).toContain('2026-10-07');
     expect(data.already_recorded).toEqual([expect.objectContaining({
       payout_date: '2026-10-07', total_amount: 273, buyer_or_platform: 'QA Marketplace', payout_account: 'Chase', payout_reference: 'ACH 1',
-      sale_ids: [a, b], match_basis: 'deposit',
+      sale_ids: [a, b], match_reason: 'exact_group_sum', sale_count: 2,
     })]);
     expect(data.exact).toEqual([]);
     expect(data.closest).toEqual([]);
@@ -151,9 +173,9 @@ describe('match_deposit: already recorded, and payer', () => {
   it('finds it when each sale was recorded with its own reference, or as part of a day', async () => {
     addSale(paid('2026-10-07', 60, { paid_reference: 'a' }));
     addSale(paid('2026-10-07', 41, { paid_reference: 'b' }));
-    expect((await callTool('match_deposit', { amount: 101, date: '2026-10-08' })).data.already_recorded[0].match_basis).toBe('same_day_payer_total');
+    expect((await callTool('match_deposit', { amount: 101, date: '2026-10-08' })).data.already_recorded[0].match_reason).toBe('same_day_payer_total');
     addSale(paid('2026-10-07', 33, { paid_reference: 'c' }));
-    expect((await callTool('match_deposit', { amount: 101, date: '2026-10-08' })).data.already_recorded[0].match_basis).toBe('part_of_a_day');
+    expect((await callTool('match_deposit', { amount: 101, date: '2026-10-08' })).data.already_recorded[0].match_reason).toBe('part_of_a_day');
   });
 
   it('allows a cent of difference, and only looks date_window_days away', async () => {
@@ -180,7 +202,7 @@ describe('match_deposit: already recorded, and payer', () => {
     harness.db.cashoutConnection.length = 0;
     const none = await callTool('match_deposit', { amount: 80, payer: 'EB' });
     expect(none.isError).toBe(true);
-    expect(none.data).toContain('Known: ');
+    expect(none.data).toContain('leave payer out');
   });
 
   it('a new deposit is not a duplicate of one unit inside a bigger referenced deposit', async () => {
@@ -199,6 +221,23 @@ describe('match_deposit: already recorded, and payer', () => {
     addPlatform('EB (ElectronicsBuyer)', P1);
     addSale({ platform_id: P1 });
     expect((await callTool('match_deposit', { amount: 100, payer: 'eb' })).data.payer_matched).toEqual(['EB (ElectronicsBuyer)']);
+  });
+
+  it('knows a bank label from the payout references saved before, and platform decides when both are given', async () => {
+    addPlatform('Tradepost', P1);
+    addSale(paid('2026-08-07', 40, { platform_id: P1, paid_reference: 'COINFLOW 000123' }));
+    const open = addSale({ platform_id: P1, unit_price: 77 });
+    const byLabel = (await callTool('match_deposit', { amount: 77, date: '2026-10-08', payer: 'Coinflow' })).data;
+    expect(byLabel).toMatchObject({ payer_matched: ['Tradepost'], payer_matched_by: 'payout_reference', possible_duplicate: false });
+    expect(byLabel.exact[0].sale_ids).toEqual([open]);
+    expect((await callTool('match_deposit', { amount: 77, payer: 'Challeng' })).isError).toBe(true);
+    const both = (await callTool('match_deposit', { amount: 77, date: '2026-10-08', payer: 'Challeng', platform: 'Tradepost' })).data;
+    expect(both).toMatchObject({ payer_matched: [], payer_matched_by: null });
+    expect(both.exact[0].sale_ids).toEqual([open]);
+    // Same reference, other amount: shown, but not called a duplicate.
+    const memo = (await callTool('match_deposit', { amount: 77, date: '2026-08-08', payer: 'COINFLOW 000123' })).data;
+    expect(memo.possible_duplicate).toBe(false);
+    expect(memo.same_reference[0]).toMatchObject({ total_amount: 40, match_reason: 'payout_reference' });
   });
 
   it('puts one payer before a mix, and returns at most max_results', async () => {
@@ -256,24 +295,38 @@ describe('list_cashout_commitments', () => {
   it('keeps names, payout and sale after the deal has ended', async () => {
     addCommitment({
       sale_id: harness.ids.sale, deal_name: 'Console deal', item_name: 'Console, white', item_upc: '012345678905', item_asin: 'B0ABCDEFGH', unit_payout: 650.5,
+      deal_notes: 'Deliver To: Delaware Only\n\nDropship To:\nQA Dock\n1 Main St\nBear, DE 19701',
       deal_expires_at: day('2026-01-05'),
     });
     addCommitment({ quantity: 3, deal_name: 'Console deal' });
     const { data } = await callTool('list_cashout_commitments');
     const row = data.find((c) => c.id === 'commit-0');
     expect(row).toMatchObject({
-      cashout: 'ElectronicsBuyer', deal_name: 'Console deal', item_name: 'Console, white', upc: '012345678905', asin: 'B0ABCDEFGH', model: null,
-      quantity: 2, commitment_total_units: 5, commitment_total: 5, unit_payout: 650.5, locked_payout: 650.5, expected_total_payout: 1301,
+      cashout: 'ElectronicsBuyer', deal_name: 'Console deal', item_name: 'Console, white', item_identifiers: { asin: 'B0ABCDEFGH', upc: '012345678905', model: null, sku: null },
+      cashout_provider: 'eb', deal_active: false, due_date: null, delivery_restriction: 'Delaware Only', ship_to_address: expect.objectContaining({ city: 'Bear', state: 'DE' }),
+      quantity: 2, provider_commitment_units_total: 5, commitment_total: 5, unit_payout: 650.5, locked_payout: 650.5, expected_payout_total: 1301,
       deal_expired: true, purchase_id: harness.ids.inventory, sale_id: harness.ids.sale, payout_status: 'unpaid',
     });
     expect(row.sale_status).toBeTruthy();
-    expect(data.find((c) => c.id === 'commit-1')).toMatchObject({ purchase_id: null, sale_status: null, unit_payout: null, expected_total_payout: null });
+    expect(data.find((c) => c.id === 'commit-1')).toMatchObject({ purchase_id: null, sale_status: null, unit_payout: null, expected_payout_total: null });
   });
 
   it('falls back to the logged purchase and sale, and locks no price while pending', async () => {
     addCommitment({ sale_id: harness.ids.sale, status: 'pending', external_commitment_id: null });
     const { data } = await callTool('list_cashout_commitments');
-    expect(data[0]).toMatchObject({ item_name: inv().product_name, unit_payout: 150, locked_payout: null, expected_total_payout: 300, commitment_total_units: null });
+    expect(data[0]).toMatchObject({ item_name: inv().product_name, unit_payout: 150, locked_payout: null, expected_payout_total: 300, provider_commitment_units_total: null });
+  });
+
+  it('says whether the deal is still listed, fills gaps from that list, and only reads', async () => {
+    harness.db.cashoutConnection[0].id = 'conn-listed';
+    harness.db.cashoutConnection[0].cached_deals = [{ id: '5271', name: 'Console deal', status: 'active', items: [{ id: '10425', name: 'Console, white', upcs: ['012345678905'], purchaseLinks: [] }] }];
+    addCommitment({ connection_id: 'conn-listed' });
+    addCommitment({ connection_id: 'conn-listed', external_deal_id: '9', status: 'committing' });
+    harness.calls.length = 0;
+    const { data } = await callTool('list_cashout_commitments');
+    expect(data.find((c) => c.id === 'commit-0')).toMatchObject({ deal_active: true, deal_name: 'Console deal', item_name: 'Console, white' });
+    expect(data.find((c) => c.id === 'commit-1')).toMatchObject({ deal_active: false, status: 'committing', locked_payout: null });
+    expect(writes()).toEqual([]);
   });
 
   it('the to-do names the item, not its number', async () => {
@@ -319,6 +372,13 @@ describe('expenses: vendor, order number and search', () => {
     expect(edited).toMatchObject({ vendor: 'Best Buy', order_number: '111-7000000-1234567', paid_from_account: 'QA Credit Card' });
     const cleared = (await callTool('update_expense', { expense_id: data.id, vendor: '', order_number: '', paid_from_account: null })).data;
     expect(cleared).toMatchObject({ vendor: null, order_number: null, paid_from_account: null });
+  });
+
+  it('list_expenses finds expenses by account, and the ones with none', async () => {
+    const withCard = (await add({ paid_from_account: 'QA Credit Card', external_id: 'x-9' })).data;
+    expect((await callTool('list_expenses', { paid_from_account: 'credit' })).data).toEqual([expect.objectContaining({ id: withCard.id, external_id: 'x-9' })]);
+    expect((await callTool('list_expenses', { paid_from_account: 'Unknown' })).data.map((e) => e.id)).not.toContain(withCard.id);
+    expect((await callTool('find_records', { query: 'X9', fields: ['external_id'] })).data.results[0].id).toBe(withCard.id);
   });
 
   it('list_expenses shows only listed categories, keeping old text beside them', async () => {

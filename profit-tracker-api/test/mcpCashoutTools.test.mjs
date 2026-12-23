@@ -123,7 +123,7 @@ describe('MCP cashout tools', () => {
     expect(deal.items[0].remaining_percentage).toBe(96);
     expect(deal.avg_remaining_percentage).toBe(96);
     expect(deal.currency).toBe('USD');
-    expect(data.connections).toEqual([{ cashout: 'EB Primary', synced_at: expect.any(String) }]);
+    expect(data.connections).toEqual([{ cashout: 'EB Primary', cashout_provider: 'eb', synced_at: expect.any(String) }]);
   });
 
   it('rounds remaining percentages to 1 decimal place', async () => {
@@ -286,7 +286,7 @@ describe('MCP cashout tools', () => {
     expect(data.estimated_opportunity_at_full_limit).toBe(
       Math.round((240.01 * 100 + 5 * 10 + -5 * 5) * 100) / 100
     );
-    expect(data.by_cashout).toEqual([{ cashout: 'EB Primary', deal_count: 3, status: 'active' }]);
+    expect(data.by_cashout).toEqual([{ cashout: 'EB Primary', cashout_provider: 'eb', deal_count: 3, status: 'active' }]);
     expect(data.by_store).toEqual([]);
   });
 
@@ -334,7 +334,7 @@ describe('MCP cashout tools', () => {
     addConnection({ last_error: 'ElectronicsBuyer rate limit exceeded.' });
     const { data } = await callTool('list_cashout_connections', {});
     expect(data).toEqual([{
-      id: 'conn-1', provider: 'eb', cashout: 'EB Primary', display_name: 'EB Primary', status: 'active',
+      id: 'conn-1', provider: 'eb', cashout: 'EB Primary', cashout_provider: 'eb', display_name: 'EB Primary', status: 'active',
       last_synced_at: expect.any(String), last_error: 'ElectronicsBuyer rate limit exceeded.',
     }]);
     expect(JSON.stringify(data)).not.toContain('encrypted');

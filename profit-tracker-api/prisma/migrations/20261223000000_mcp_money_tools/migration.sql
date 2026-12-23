@@ -7,6 +7,8 @@ ALTER TABLE "CashoutCommitment" ADD COLUMN "deal_name" TEXT,
 ADD COLUMN "item_name" TEXT,
 ADD COLUMN "item_upc" TEXT,
 ADD COLUMN "item_model" TEXT,
+ADD COLUMN "item_sku" TEXT,
+ADD COLUMN "deal_notes" TEXT,
 ADD COLUMN "item_asin" TEXT,
 ADD COLUMN "unit_payout" DECIMAL(19,2);
 

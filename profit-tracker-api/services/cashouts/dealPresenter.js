@@ -202,6 +202,7 @@ function presentDeal(deal, connection) {
     name: deal.name,
     image_url: deal.imageUrl || null,
     cashout: cashoutName(connection),
+    cashout_provider: connection?.provider || null,
     currency: 'USD',
     payout,
     retail,

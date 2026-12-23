@@ -16,8 +16,10 @@ function dealDetails(deal, item) {
     deal_name: deal.name || null,
     item_name: item?.name || null,
     item_upc: upc,
-    item_model: item?.sku || codes.find((code) => code !== upc && !/^\d{12,13}$/.test(code)) || null,
+    item_model: codes.find((code) => code !== upc && !/^\d{12,13}$/.test(code)) || null,
+    item_sku: item?.sku ? String(item.sku) : null,
     item_asin: asin ? asin.toUpperCase() : null,
+    deal_notes: deal.notes || null,
   };
 }
 

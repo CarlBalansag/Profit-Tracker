@@ -577,7 +577,9 @@ async function removePendingWithPurchase(userId, commitmentRecordId) {
   });
 }
 
-async function listLocalCommitments(userId, { connectionId, saleId, status } = {}) {
+// settle: false only reads (the MCP list tool): a commit left half-way is shown
+// as it is instead of being checked with the provider.
+async function listLocalCommitments(userId, { connectionId, saleId, status, settle = true } = {}) {
   const where = {
     user_id: userId,
     ...(connectionId ? { connection_id: connectionId } : {}),
@@ -585,7 +587,7 @@ async function listLocalCommitments(userId, { connectionId, saleId, status } = {
     ...(status ? { status } : {}),
   };
   // Settle any commit left half-way before showing the list.
-  const stuck = await prisma.cashoutCommitment.findMany({ where: { ...where, status: 'committing' } });
+  const stuck = settle ? await prisma.cashoutCommitment.findMany({ where: { ...where, status: 'committing' } }) : [];
   for (const row of stuck) await recoverStuck(userId, row).catch(() => null);
   return prisma.cashoutCommitment.findMany({
     where,

@@ -17,6 +17,12 @@ const cents = (v) => decimal(v || 0).times(100).round().toNumber();
 const dateOnly = (d) => (d ? new Date(d).toISOString().slice(0, 10) : null);
 const dayNumber = (d) => Math.floor(new Date(d).getTime() / DAY_MS);
 const squash = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+// Whether a saved payout reference and a (squashed) bank memo are about the
+// same thing: one contains the other. Short scraps match nothing.
+const referenceMatches = (reference, term) => {
+  const saved = squash(reference);
+  return term.length >= 4 && saved.length >= 4 && (saved.includes(term) || (saved.length >= 6 && term.includes(saved)));
+};
 
 // ------------------------------------------------------------------- payer
 
@@ -30,6 +36,9 @@ const adapterNames = Object.entries(ADAPTERS).map(([provider, adapter]) => ({
 // Which payers (marketplaces, cashouts, buyers) a name means. A whole-name
 // match wins over a partial one, and a cashout's own short name never falls
 // back to a partial match, so "EB" is ElectronicsBuyer and never eBay.
+// Failing that, the payout references already saved: once a "Coinflow" payout is
+// recorded for Tradepost, "Coinflow" means Tradepost. Digits-only text is never
+// a name.
 // Returns { ids: Set of "platform:<id>" / "buyer:<id>", names, known }.
 function resolvePayer(sales, connections, query) {
   const payers = new Map();
@@ -57,8 +66,15 @@ function resolvePayer(sales, connections, query) {
   if (!hits.length && term && !adapterNames.some(({ names }) => names.has(term))) {
     hits = all.filter(([, p]) => [...p.aliases].some((a) => a.includes(term) || (a.length >= 4 && term.includes(a))));
   }
+  let byReference = false;
+  if (!hits.length && term.length >= 4 && /[a-z]{4}/.test(term)) {
+    const keys = new Set(sales.filter((s) => referenceMatches(s.paid_reference, term)).map((s) => (s.platform_id ? `platform:${s.platform_id}` : `buyer:${s.buyer_id}`)));
+    hits = all.filter(([key]) => keys.has(key));
+    byReference = hits.length > 0;
+  }
   return {
     ids: new Set(hits.map(([key]) => key)),
+    byReference,
     names: [...new Set(hits.map(([, p]) => p.label))],
     known: [...new Set(all.map(([, p]) => p.label))].sort(),
   };
@@ -72,7 +88,7 @@ function resolvePayer(sales, connections, query) {
 // that were part of a bigger deposit with its own reference are known to have
 // come in as that deposit, so they are returned apart, as `parts`: two units at
 // the same price must not make every new one look like a duplicate.
-function alreadyRecorded(sales, { target, depositDay, windowDays }) {
+function alreadyRecorded(sales, { target, depositDay, windowDays, memo = '' }) {
   const paid = sales.filter((s) => s.paid_at && s.paid_amount !== null && s.paid_amount !== undefined && cents(s.paid_amount) > 0
     && (depositDay === null || Math.abs(dayNumber(s.paid_at) - depositDay) <= windowDays));
   const payerOf = (s) => s.platform_id || s.buyer_id || 'none';
@@ -96,7 +112,7 @@ function alreadyRecorded(sales, { target, depositDay, windowDays }) {
     if (!found.has(key)) found.set(key, { rows, basis });
   };
   const days = groupsBy((s) => `${dateOnly(s.paid_at)}|${payerOf(s)}`);
-  deposits.filter(matches).forEach((rows) => keep(rows, 'deposit'));
+  deposits.filter(matches).forEach((rows) => keep(rows, 'exact_group_sum'));
   days.filter(matches).forEach((rows) => keep(rows, 'same_day_payer_total'));
   groupsBy((s) => s.sale_group_id && `${s.sale_group_id}|${dateOnly(s.paid_at)}`).filter(matches).forEach((rows) => keep(rows, 'multi_item_sale'));
   paid.filter((s) => matches([s])).forEach((s) => keep([s], 'single_sale'));
@@ -119,8 +135,9 @@ function alreadyRecorded(sales, { target, depositDay, windowDays }) {
     buyer_or_platform: distinct(rows.map((s) => s.platform?.name || s.buyer?.name)),
     payout_account: distinct(rows.map((s) => s.payout_account)),
     payout_reference: distinct(rows.map((s) => s.paid_reference)),
+    sale_count: rows.length,
     sale_ids: rows.map((s) => s.id),
-    match_basis: basis,
+    match_reason: basis,
     // The whole deposit these sales were recorded in, when it was bigger.
     recorded_deposit_total: depositTotals.get(depositKey(rows[0])) / 100,
     ...(depositDay === null ? {} : { days_apart: Math.abs(dayNumber(rows[0].paid_at) - depositDay) }),
@@ -128,7 +145,10 @@ function alreadyRecorded(sales, { target, depositDay, windowDays }) {
   const list = (part) => [...found.values()].filter(({ rows }) => isPart(rows) === part).map(describe)
     .sort((a, b) => (a.days_apart ?? 0) - (b.days_apart ?? 0) || b.payout_date.localeCompare(a.payout_date))
     .slice(0, MAX_ALREADY_RECORDED);
-  return { recorded: list(false), parts: list(true) };
+  // Deposits whose saved reference is in the memo, whatever they came to.
+  const sameReference = memo ? deposits.filter((rows) => !matches(rows) && referenceMatches(rows[0].paid_reference, memo))
+    .map((rows) => describe({ rows, basis: 'payout_reference' })).slice(0, MAX_ALREADY_RECORDED) : [];
+  return { recorded: list(false), parts: list(true), sameReference };
 }
 
 // ------------------------------------------------------------ combinations
@@ -180,21 +200,26 @@ function matchDeposit(sales, {
   const depositDay = date ? dayNumber(`${date}T12:00:00.000Z`) : null;
 
   let scope = sales;
-  let payerMatched;
-  if (payer) {
-    const found = resolvePayer(sales, connections, payer);
-    if (!found.ids.size) {
-      throw Object.assign(new Error(`No buyer, cash-out or marketplace matching "${payer}" has a sale. Known: ${found.known.join(', ') || '(none)'}.`), { toolError: true });
-    }
-    payerMatched = found.names;
-    scope = scope.filter((s) => found.ids.has(`platform:${s.platform_id}`) || found.ids.has(`buyer:${s.buyer_id}`));
-  }
   if (platform) {
     const wanted = String(platform).toLowerCase();
     scope = scope.filter((s) => similarity(s.platform?.name, platform) >= 0.5 || String(s.platform?.name || '').toLowerCase().includes(wanted));
   }
+  let payerMatched;
+  let payerMatchedBy;
+  if (payer) {
+    const found = resolvePayer(sales, connections, payer);
+    // With platform given, that decides whose sales these are, and payer (often
+    // just the bank's label) only narrows it further when it is one of them.
+    const isPayer = (s) => found.ids.has(`platform:${s.platform_id}`) || found.ids.has(`buyer:${s.buyer_id}`);
+    if (!found.ids.size && !platform) {
+      throw Object.assign(new Error(`No buyer, cash-out or marketplace matching "${payer}" has a sale, and no saved payout reference has it. Pass one of these as platform instead, or leave payer out: ${found.known.join(', ') || '(none)'}.`), { toolError: true });
+    }
+    payerMatched = found.names;
+    payerMatchedBy = !found.ids.size ? null : found.byReference ? 'payout_reference' : 'name';
+    if (!platform || scope.some(isPayer)) scope = scope.filter(isPayer);
+  }
 
-  const { recorded, parts } = alreadyRecorded(scope, { target, depositDay, windowDays });
+  const { recorded, parts, sameReference } = alreadyRecorded(scope, { target, depositDay, windowDays, memo: squash(payer) });
 
   // Platforms that have paid into this account before, so "account" can
   // narrow the search even though an unpaid sale has no account yet.
@@ -256,12 +281,13 @@ function matchDeposit(sales, {
   const duplicate = recorded.length > 0;
   return {
     deposit: { amount: target / 100, date },
-    ...(payerMatched ? { payer_matched: payerMatched } : {}),
+    ...(payerMatched ? { payer_matched: payerMatched, payer_matched_by: payerMatchedBy } : {}),
     possible_duplicate: duplicate,
-    ...(duplicate ? { warning: `A payout of this amount is already recorded (${recorded.map((r) => `${r.payout_date}, ${r.buyer_or_platform || 'no payer'}`).join('; ')}). Don't call mark_sale_paid for it unless the user confirms this is a different deposit.` } : {}),
+    ...(duplicate ? { warning: `A payout matching this amount and date window is already recorded (${recorded.map((r) => `${r.payout_date}, ${r.buyer_or_platform || 'no payer'}`).join('; ')}). Do not call mark_sale_paid unless you confirm this is a separate deposit.` } : {}),
     already_recorded: recorded,
     // Paid sales of this amount that came in as part of a bigger deposit.
     ...(parts.length ? { part_of_other_deposits: parts } : {}),
+    ...(sameReference.length ? { same_reference: sameReference } : {}),
     // With a likely duplicate nothing is suggested here; what would have been
     // is under unpaid_candidates.
     exact: duplicate ? [] : exact,

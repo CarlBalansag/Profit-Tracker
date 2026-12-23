@@ -25,7 +25,7 @@ async function syncDealEnds(userId, connectionId, deals) {
     where: { user_id: userId, connection_id: connectionId, status: { in: OPEN } },
     select: {
       id: true, external_deal_id: true, external_item_id: true, deal_expires_at: true,
-      deal_name: true, item_name: true, item_upc: true, item_model: true, item_asin: true,
+      deal_name: true, item_name: true, item_upc: true, item_model: true, item_sku: true, item_asin: true, deal_notes: true,
     },
   });
   let changed = 0;

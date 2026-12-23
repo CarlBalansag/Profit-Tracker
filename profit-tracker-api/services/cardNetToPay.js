@@ -46,7 +46,31 @@ function nextDueDate(dueDay, now = new Date()) {
 // with PaymentMethod.type = 'Credit' counts.
 async function computeCardDashboard(prisma, userId, monthParam) {
   const { monthStart, monthEnd, monthLabel } = resolveMonthRange(monthParam);
+  const rows = await loadCardRows(prisma, userId, monthStart, monthEnd);
+  return { month: monthLabel, ...cardTotals(rows, userId, monthStart, monthEnd) };
+}
 
+// The same Net to Pay for other date ranges, such as statement cycles, read
+// from the database once. windows: [{ start, end }] as YYYY-MM-DD, both
+// included. Returns, in the same order, a Map of card id -> Net to Pay.
+async function computeCardWindows(prisma, userId, windows) {
+  if (!windows.length) return [];
+  const range = ({ start, end }) => [new Date(`${start}T00:00:00.000Z`), new Date(Date.parse(`${end}T00:00:00.000Z`) + 24 * 60 * 60 * 1000)];
+  const ranges = windows.map(range);
+  const rows = await loadCardRows(
+    prisma, userId,
+    new Date(Math.min(...ranges.map(([from]) => from))), new Date(Math.max(...ranges.map(([, to]) => to))),
+  );
+  const done = new Map();
+  return ranges.map(([from, to]) => {
+    const key = `${+from}:${+to}`;
+    if (!done.has(key)) done.set(key, new Map(cardTotals(rows, userId, from, to).cards.map((card) => [card.id, card.amountToPay])));
+    return done.get(key);
+  });
+}
+
+// Everything on credit cards dated in [monthStart, monthEnd).
+async function loadCardRows(prisma, userId, monthStart, monthEnd) {
   const creditPaymentMethods = await prisma.paymentMethod.findMany({
     where: { user_id: userId, type: 'Credit' },
   });
@@ -66,6 +90,34 @@ async function computeCardDashboard(prisma, userId, monthParam) {
       sales: { include: { platform: true } },
     },
   });
+
+  // Shipping labels bought on a credit card (Sales.sale_shipping_payment_method_id).
+  const labelSales = await prisma.sales.findMany({
+    where: {
+      inventory: { user_id: userId },
+      sale_date: { gte: monthStart, lt: monthEnd },
+      sale_shipping_payment_method: { type: 'Credit' },
+    },
+    include: { inventory: true, sale_shipping_payment_method: true },
+  });
+  const refunds = await prisma.refund.findMany({
+    where: {
+      user_id: userId,
+      date: { gte: monthStart, lt: monthEnd },
+      inventory: { payment_method: { type: 'Credit' } },
+    },
+    include: { inventory: { include: { payment_method: true, vendor: true } } },
+  });
+  return { creditPaymentMethods, inventories, labelSales, refunds };
+}
+
+// The per-card figures for the loaded rows dated in [start, end).
+function cardTotals(loaded, userId, start, end) {
+  const inside = (date) => new Date(date) >= start && new Date(date) < end;
+  const { creditPaymentMethods } = loaded;
+  const inventories = loaded.inventories.filter((inv) => inside(inv.purchase_date));
+  const labelSales = loaded.labelSales.filter((sale) => inside(sale.sale_date));
+  const refunds = loaded.refunds.filter((refund) => inside(refund.date));
 
   const cardMap = {};
   for (const pm of creditPaymentMethods) {
@@ -191,14 +243,6 @@ async function computeCardDashboard(prisma, userId, monthParam) {
   // are card spend in the month of the sale, and earn the card's default rate --
   // there is no store to match a category rate against. Only realized sales
   // count, the same rule as every sale-side total.
-  const labelSales = await prisma.sales.findMany({
-    where: {
-      inventory: { user_id: userId },
-      sale_date: { gte: monthStart, lt: monthEnd },
-      sale_shipping_payment_method: { type: 'Credit' },
-    },
-    include: { inventory: true, sale_shipping_payment_method: true },
-  });
   for (const sale of labelSales) {
     if (!isRealizedSale(sale)) continue;
     const card = cardMap[sale.sale_shipping_payment_method_id];
@@ -227,14 +271,6 @@ async function computeCardDashboard(prisma, userId, monthParam) {
 
   // Store refunds on a credit card: a credit in the month the refund arrived,
   // taking back the matching share of the cashback that charge earned.
-  const refunds = await prisma.refund.findMany({
-    where: {
-      user_id: userId,
-      date: { gte: monthStart, lt: monthEnd },
-      inventory: { payment_method: { type: 'Credit' } },
-    },
-    include: { inventory: { include: { payment_method: true, vendor: true } } },
-  });
   for (const refund of refunds) {
     const inv = refund.inventory;
     const card = inv && cardMap[inv.payment_method_id];
@@ -309,7 +345,7 @@ async function computeCardDashboard(prisma, userId, monthParam) {
     Object.entries(summaryDecimal).map(([key, value]) => [key, money(value)])
   );
 
-  return { month: monthLabel, cards, summary };
+  return { cards, summary };
 }
 
-module.exports = { computeCardDashboard, resolveMonthRange, nextDueDate };
+module.exports = { computeCardDashboard, computeCardWindows, resolveMonthRange, nextDueDate };

@@ -6,7 +6,7 @@ export const CHANGELOG = [
   {
     version: '1.70',
     date: '2026-12-22',
-    notes: "AI assistants can now give you a profit report for any dates (by month, buyer, store, card or product), warn you when a deposit is already recorded, and find expenses by store or order number. What you're owed is now worked out the same way everywhere, and cash-out commitments keep their deal and item names after a deal ends.",
+    notes: "AI assistants can now give you a profit report for any dates (by month, buyer, store, card or product), warn you when a deposit is already recorded, keep track of card bills and payments, and find expenses by store or order number. What you're owed is now worked out the same way everywhere, and cash-out commitments keep their deal and item names after a deal ends.",
   },
   {
     version: '1.69',

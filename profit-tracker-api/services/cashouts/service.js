@@ -566,8 +566,22 @@ async function pullReceivedItems(userId, connectionId, { from, to } = {}) {
   return { source: conn.provider, rows: parseParsefileTableRows(conn.provider, rows, { from, to }) };
 }
 
+// The deals of these connections as last checked, without asking the provider or
+// saving anything: connection id -> deals, only for the ones with a saved list.
+async function lastKnownDeals(userId, connectionIds) {
+  const known = new Map();
+  for (const id of connectionIds) if (Array.isArray(dealsCache.get(id)?.deals)) known.set(id, dealsCache.get(id).deals);
+  const missing = connectionIds.filter((id) => !known.has(id));
+  if (missing.length) {
+    const saved = await prisma.cashoutConnection.findMany({ where: { user_id: userId, id: { in: missing } }, select: { id: true, cached_deals: true } });
+    for (const row of saved) if (Array.isArray(row.cached_deals)) known.set(row.id, row.cached_deals);
+  }
+  return known;
+}
+
 module.exports = {
   COMMIT_CHECK_MAX_AGE_MS,
+  lastKnownDeals,
   pullReceivedItems,
   listConnections,
   getConnection,
