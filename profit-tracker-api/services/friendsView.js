@@ -309,6 +309,25 @@ async function feedFor(db, viewerId, { type = 'all', handle = null, q = null, cu
 
 const inWindow = (date, w) => date >= w.from && date < w.toExclusive;
 
+// Profit, ROI and units sold of realized sales, the way Goals and the
+// Dashboard count them. The person page and the Board both use this.
+function profitOf(sales) {
+  let profit = new Decimal(0);
+  let cost = new Decimal(0);
+  let units = 0;
+  for (const sale of sales) {
+    const e = saleProfit(sale);
+    profit = profit.plus(e.profit);
+    cost = cost.plus(e.cost);
+    units += heldSaleQuantity(sale);
+  }
+  return {
+    profit: cents(profit),
+    roi: cost.greaterThan(0) ? profit.div(cost).times(100).toDecimalPlaces(1).toNumber() : 0,
+    units,
+  };
+}
+
 async function summaryFor(db, viewerId, ownerId, now = new Date()) {
   const follow = await accessFor(db, viewerId, ownerId);
   if (!follow) return null;
@@ -358,19 +377,12 @@ async function summaryFor(db, viewerId, ownerId, now = new Date()) {
 
   if (shares.sales) {
     const sales = (await salesIn(db, ownerId, from, toExclusive)).filter((s) => new Date(s.inventory.created_at) <= cutoff);
-    const monthSales = sales.filter((s) => inWindow(s.sale_date, month));
-    summary.month.sales = monthSales.reduce((n, s) => n + heldSaleQuantity(s), 0);
+    const monthly = profitOf(sales.filter((s) => inWindow(s.sale_date, month)));
+    summary.month.sales = monthly.units;
     summary.week.units_sold = sales.filter((s) => inWindow(s.sale_date, week)).reduce((n, s) => n + heldSaleQuantity(s), 0);
     if (shares.profit) {
-      let profit = new Decimal(0);
-      let cost = new Decimal(0);
-      for (const sale of monthSales) {
-        const e = saleProfit(sale);
-        profit = profit.plus(e.profit);
-        cost = cost.plus(e.cost);
-      }
-      summary.month.profit = cents(profit);
-      summary.month.roi = cost.greaterThan(0) ? profit.div(cost).times(100).toDecimalPlaces(1).toNumber() : 0;
+      summary.month.profit = monthly.profit;
+      summary.month.roi = monthly.roi;
     }
     const recent = await db.sales.findMany({
       where: { inventory: { user_id: ownerId, created_at: { lte: cutoff } } },
@@ -385,7 +397,36 @@ async function summaryFor(db, viewerId, ownerId, now = new Date()) {
   return summary;
 }
 
+// --- Board: profit ranking ------------------------------------------------
+
+const byName = (a, b) => String(a.display_name || '').localeCompare(String(b.display_name || ''));
+const boardRow = (person, you, totals) => ({ ...person, you, profit: totals.profit, roi: totals.roi, units_sold: totals.units });
+
+// The viewer and everyone they follow who shares profit with them, ranked
+// by profit for the UTC week (from Monday), month or year. People who don't
+// share profit (or are paused) are named in not_ranked; nobody's cost is
+// returned. With nobody to rank, there are no rows (not the viewer alone).
+async function boardFor(db, viewerId, period = 'month', now = new Date()) {
+  const { from, toExclusive } = goalWindow({ repeat: period }, dayKey(now));
+  const people = await visibleFollows(db, viewerId);
+  const ranked = people.filter((p) => p.shares.profit);
+  const notRanked = people.filter((p) => !p.shares.profit).map(personOf).sort(byName);
+  if (!ranked.length) return { period, rows: [], not_ranked: notRanked };
+  const [me, mySales, ...theirs] = await Promise.all([
+    db.user.findUnique({ where: { id: viewerId }, select: { handle: true, display_name: true } }),
+    salesIn(db, viewerId, from, toExclusive),
+    ...ranked.map(async (p) => {
+      const cutoff = delayCutoff(p.settings, now);
+      const sales = (await salesIn(db, p.owner.id, from, toExclusive)).filter((s) => new Date(s.inventory.created_at) <= cutoff);
+      return boardRow(personOf(p), false, profitOf(sales));
+    }),
+  ]);
+  const rows = [boardRow({ handle: me?.handle ?? null, display_name: me?.display_name ?? null }, true, profitOf(mySales)), ...theirs]
+    .sort((a, b) => (b.profit - a.profit) || byName(a, b));
+  return { period, rows, not_ranked: notRanked };
+}
+
 module.exports = {
   DEFAULT_SETTINGS, DELAY_CHOICES, PAGE_SIZE, LIST_DAYS,
-  loadSettings, accessFor, effectiveShares, summaryFor, itemsFor, visibleFollows, feedFor,
+  loadSettings, accessFor, effectiveShares, summaryFor, itemsFor, visibleFollows, feedFor, boardFor,
 };
