@@ -977,3 +977,42 @@ describe('friends board', () => {
     expect(board.not_ranked).toEqual([{ handle: 'dev', display_name: 'Dev Patel' }, { handle: 'maya', display_name: 'Maya Chen' }]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// /api/friends/feed and /api/friends/board
+// ---------------------------------------------------------------------------
+describe('friends routes: feed and board', () => {
+  beforeEach(async () => {
+    await db.follow.create({ data: { follower_id: VIEWER, followee_id: OWNER, share_buys: true, share_sales: true, share_profit: true } });
+  });
+
+  it('GET /feed answers items and a next cursor', async () => {
+    const buy = await addBuy(OWNER, 'Lego Set', { date: noonDaysAgo(1) });
+    const res = await request('GET', '/api/friends/feed');
+    expect(res.status).toBe(200);
+    expect(res.body.items.map((item) => [item.id, item.person.handle])).toEqual([[buy.id, 'maya']]);
+    expect(res.body.next_cursor).toBeNull();
+    const filtered = await request('GET', '/api/friends/feed?type=sales&handle=maya&q=lego');
+    expect(filtered).toEqual({ status: 200, body: { items: [], next_cursor: null } });
+  });
+
+  it('GET /feed refuses a bad type, a one-letter search and unknown fields', async () => {
+    for (const query of ['type=everything', 'q=a', 'page=2']) {
+      expect((await request('GET', `/api/friends/feed?${query}`)).status).toBe(400);
+    }
+  });
+
+  it('GET /board defaults to month and refuses other periods', async () => {
+    const res = await request('GET', '/api/friends/board');
+    expect(res.status).toBe(200);
+    expect(res.body.period).toBe('month');
+    expect(res.body.rows.map((row) => row.handle)).toEqual(['jordan', 'maya']);
+    expect((await request('GET', '/api/friends/board?period=week')).body.period).toBe('week');
+    expect((await request('GET', '/api/friends/board?period=day')).status).toBe(400);
+  });
+
+  it('feed and board need you signed in', async () => {
+    expect((await request('GET', '/api/friends/feed', undefined, null)).status).toBe(401);
+    expect((await request('GET', '/api/friends/board', undefined, null)).status).toBe(401);
+  });
+});

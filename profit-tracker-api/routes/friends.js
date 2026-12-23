@@ -7,7 +7,7 @@ const { validateBody, validateQuery } = require('../middleware/validate');
 const { friendsLimiter } = require('../middleware/rateLimiters');
 const { sendToUser } = require('../services/push');
 const { normalizeHandle, handleProblem, HANDLE_MESSAGES } = require('../services/friendsHandle');
-const { DELAY_CHOICES, loadSettings, summaryFor, itemsFor } = require('../services/friendsView');
+const { DELAY_CHOICES, loadSettings, summaryFor, itemsFor, feedFor, boardFor } = require('../services/friendsView');
 
 // Friends (docs/superpowers/specs/2026-12-21-friends-design.md): follow people
 // by their exact username and see what they share with you. Everything a
@@ -236,6 +236,34 @@ router.get('/', isAuthenticated, async (req, res, next) => {
         sharing_profit: people.filter((p) => p.shares.profit).length,
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Everything the people you follow share with you, newest first.
+const feedQuery = z.object({
+  type: z.enum(['all', 'buys', 'sales']).optional(),
+  handle: z.string().trim().min(1).max(40).optional(),
+  q: z.string().trim().min(2).max(60).optional(),
+  cursor: z.string().max(500).optional(),
+}).strict();
+
+router.get('/feed', isAuthenticated, validateQuery(feedQuery), async (req, res, next) => {
+  try {
+    const { type, handle, q, cursor } = req.query;
+    res.json(await feedFor(prisma, req.user.id, { type: type || 'all', handle: handle || null, q: q || null, cursor: cursor || null }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// You and the people who share profit with you, ranked by profit.
+const boardQuery = z.object({ period: z.enum(['week', 'month', 'year']).optional() }).strict();
+
+router.get('/board', isAuthenticated, validateQuery(boardQuery), async (req, res, next) => {
+  try {
+    res.json(await boardFor(prisma, req.user.id, req.query.period || 'month'));
   } catch (err) {
     next(err);
   }
