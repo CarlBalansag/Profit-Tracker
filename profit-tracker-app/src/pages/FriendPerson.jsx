@@ -1,16 +1,53 @@
 import { useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { ArrowLeft, Eye, Lock } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import StatCard from '../components/UI/StatCard';
+import CountUp from '../components/UI/CountUp';
+import { Rise, RiseItem } from '../components/Analytics/Motion';
+import FriendInsights from '../components/Friends/FriendInsights';
 import FriendItems from '../components/Friends/FriendItems';
-import { NotShared } from '../components/Friends/FriendBits';
-import { firstName, monthShort, signedMoney } from '../components/Friends/friendsFormat';
-import { useFriendPerson, useFriendPreview, useFriendsActions, useFriendsMe } from '../hooks/useFriends';
+import { activeLabel, firstName, friendColor, money, signedMoney } from '../components/Friends/friendsFormat';
+import { useFriendPerson, useFriendPreview, useFriendPreviewStats, useFriendStats, useFriendsActions, useFriendsMe } from '../hooks/useFriends';
 import { useMatchMedia } from '../hooks/useMatchMedia';
 
 const PANEL = 'rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)]';
-const tileValue = (value, render = (v) => v) => (value === null || value === undefined ? <NotShared className="text-sm" /> : render(value));
+const hidden = (value) => value === null || value === undefined;
+const sinceText = (iso) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+// "@maya · friends since Nov 1, 2026 · active today · last 30 days".
+function headerLine(person, preview) {
+  const parts = [`@${person.handle}`];
+  if (!preview && person.since) parts.push(`friends since ${sinceText(person.since)}`);
+  if (!preview) {
+    if (!person.last_active_at) return [...parts, 'not active in the last 30 days'].join(' · ');
+    parts.push(`active ${activeLabel(person.last_active_at).toLowerCase()}`);
+  }
+  return [...parts, 'last 30 days'].join(' · ');
+}
+
+// Spent, Sales, Profit and ROI for the 30 days; a dash and "Not shared" for
+// what isn't shared.
+function Tiles({ stats }) {
+  const tile = (label, value, text, sub, toneClass = 'text-[var(--dp-text-primary)]') => (
+    <StatCard
+      data-testid="friend-tile"
+      label={label}
+      value={hidden(value) ? <span className="text-[var(--dp-text-label)]">—</span> : <CountUp value={text} />}
+      sub={hidden(value) ? 'Not shared' : sub}
+      tone={hidden(value) ? '' : toneClass}
+    />
+  );
+  return (
+    <div className="grid grid-cols-2 gap-3 text-center lg:grid-cols-4">
+      {tile('Spent', stats.spent, money(stats.spent), `${stats.units_bought} units bought`)}
+      {tile('Sales', stats.sales, money(stats.sales), `${stats.units_sold} units sold`)}
+      {tile('Profit', stats.profit, signedMoney(stats.profit), 'after fees', Number(stats.profit) < 0 ? 'text-[var(--dp-red-text)]' : 'text-[var(--dp-green-text)]')}
+      {tile('ROI', stats.roi, `${stats.roi}%`, 'profit ÷ cost of what sold')}
+    </div>
+  );
+}
 
 // A person you follow (/friends/:handle), or the preview of what one of your
 // followers sees of you (/friends/preview/:followerId). Both come from the
@@ -21,7 +58,6 @@ const FriendPerson = () => {
   const navigate = useNavigate();
   const wide = useMatchMedia('(min-width: 768px)');
   const [chosen, setChosen] = useState(null);
-  const month = monthShort();
 
   // Both hooks are always called; only the one with an id runs.
   const type = chosen || 'buys';
@@ -32,6 +68,11 @@ const FriendPerson = () => {
   // Open on Sales when they share sales but not buys.
   if (!chosen && person && !person.shares.buys && person.shares.sales) setChosen('sales');
   const listLoading = list.isLoading || list.isPlaceholderData;
+
+  const personStats = useFriendStats(preview ? null : handle);
+  const previewStats = useFriendPreviewStats(preview ? followerId : null);
+  const statsQuery = preview ? previewStats : personStats;
+  const stats = statsQuery.data;
 
   const me = useFriendsMe();
   const { unfollow } = useFriendsActions();
@@ -93,25 +134,38 @@ const FriendPerson = () => {
         </button>
       );
     };
+    const name = firstName(person.display_name);
+    const viewer = firstName(follower?.display_name) || 'this follower';
+    let insights;
+    if (statsQuery.isError) insights = <div className={`${PANEL} p-8 text-center text-sm text-[var(--dp-red-text)]`}>The charts couldn&apos;t load. Check your connection and try again.</div>;
+    else if (!stats) insights = <div className={`${PANEL} p-8 text-center text-xs text-[var(--dp-text-secondary)]`}>Loading…</div>;
+    else {
+      insights = (
+        <>
+          <Tiles stats={stats.stats} />
+          <FriendInsights stats={stats} name={name} preview={preview} viewer={viewer} wide={wide} color={friendColor(preview ? 7 : person.color)} />
+        </>
+      );
+    }
     body = (
       <>
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <StatCard data-testid="friend-tile" label={`Buys · ${month}`} value={tileValue(person.month.buys)} sub="units bought" compact />
-          <StatCard data-testid="friend-tile" label={`Sales · ${month}`} value={tileValue(person.month.sales)} sub="units sold" compact />
-          <StatCard data-testid="friend-tile" label={`Profit · ${month}`} value={tileValue(person.month.profit, signedMoney)} tone={person.month.profit < 0 ? 'red' : 'green'} compact />
-          <StatCard data-testid="friend-tile" label={`ROI · ${month}`} value={tileValue(person.month.roi, (v) => `${v}%`)} compact />
-        </div>
-        <div className="space-y-3">
+        {insights}
+        <section className="space-y-3" aria-labelledby="friend-every-heading">
+          <h2 id="friend-every-heading" className="pt-2 text-base font-bold text-[var(--dp-text-primary)]">Every buy and sale</h2>
           <div role="group" aria-label="Show" className="inline-flex gap-1 rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] p-1">
             {tab('buys', 'Buys')}
             {tab('sales', 'Sales')}
           </div>
           {listLoading ? (
             <div className={`${PANEL} p-8 text-center text-xs text-[var(--dp-text-secondary)]`}>Loading…</div>
-          ) : items.length ? (
-            <FriendItems items={items} kind={type} wide={wide} />
           ) : (
-            <div className={`${PANEL} p-8 text-center text-sm text-[var(--dp-text-secondary)]`}>No {type} in the last 60 days.</div>
+            <Rise key={type}>
+              <RiseItem>
+                {items.length
+                  ? <FriendItems items={items} kind={type} wide={wide} />
+                  : <div className={`${PANEL} p-8 text-center text-sm text-[var(--dp-text-secondary)]`}>No {type} in the last 30 days.</div>}
+              </RiseItem>
+            </Rise>
           )}
           {!listLoading && list.hasNextPage && (
             <div className="flex justify-center">
@@ -120,7 +174,7 @@ const FriendPerson = () => {
               </button>
             </div>
           )}
-        </div>
+        </section>
       </>
     );
   }
@@ -145,7 +199,7 @@ const FriendPerson = () => {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <h1 className="break-words text-2xl font-bold tracking-tight text-[var(--dp-text-primary)]">{person.display_name}</h1>
-              <p className="mt-1 text-sm text-[var(--dp-text-label)]">@{person.handle}</p>
+              <p className="mt-1 text-sm text-[var(--dp-text-label)]">{headerLine(person, preview)}</p>
             </div>
             {!preview && (
               <div className="flex flex-wrap gap-2">
@@ -175,7 +229,7 @@ const FriendPerson = () => {
             </div>
           </div>
         )}
-        {body}
+        <MotionConfig reducedMotion="user">{body}</MotionConfig>
       </div>
     </div>
   );

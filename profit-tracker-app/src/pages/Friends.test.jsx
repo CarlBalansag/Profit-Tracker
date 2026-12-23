@@ -151,7 +151,7 @@ describe('Friends page', () => {
     expect(maya).toHaveTextContent('21% ROI');
     expect(maya).toHaveTextContent('Most bought: PS5 Pro ×4 · mostly at Walmart');
     const jordan = cards.find((card) => card.textContent.includes('Jordan Reyes'));
-    expect(jordan).toHaveTextContent('active not in the last 30 days');
+    expect(jordan).toHaveTextContent('not active in the last 30 days');
     expect(within(jordan).getAllByText('Not shared')).toHaveLength(2);
   });
 

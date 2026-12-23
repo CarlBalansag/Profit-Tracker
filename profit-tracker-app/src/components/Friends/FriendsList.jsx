@@ -11,8 +11,8 @@ const profitTone = (value) => (Number(value) < 0 ? LOSS : GAIN);
 const roiText = (roi) => (roi === null || roi === undefined ? '' : `${roi}% ROI`);
 const NOTHING = 'Nothing shared in the last 30 days';
 
-// "active today", "active Dec 18", or "not in the last 30 days".
-const activeText = (iso) => (iso ? `active ${activeLabel(iso).toLowerCase()}` : 'active not in the last 30 days');
+// "active today", "active Dec 18", or "not active in the last 30 days".
+const activeText = (iso) => (iso ? `active ${activeLabel(iso).toLowerCase()}` : 'not active in the last 30 days');
 
 const mostBoughtText = (most) => (most
   ? `Most bought: ${most.product_name} ×${most.units}${most.store ? ` · mostly at ${most.store}` : ''}`
