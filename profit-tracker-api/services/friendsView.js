@@ -30,8 +30,7 @@ const dayKey = (date) => new Date(date).toISOString().slice(0, 10);
 const cents = (value) => decimal(value || 0).toDecimalPlaces(2).toNumber();
 const iso = (date) => (date ? new Date(date).toISOString() : null);
 
-async function loadSettings(db, userId) {
-  const row = await db.friendSettings.findUnique({ where: { user_id: userId } });
+function settingsFrom(row) {
   if (!row) return { ...DEFAULT_SETTINGS };
   return {
     default_buys: row.default_buys,
@@ -40,6 +39,10 @@ async function loadSettings(db, userId) {
     buy_delay_minutes: row.buy_delay_minutes,
     paused: row.paused,
   };
+}
+
+async function loadSettings(db, userId) {
+  return settingsFrom(await db.friendSettings.findUnique({ where: { user_id: userId } }));
 }
 
 // The follow that lets viewer see owner, or null.
@@ -127,6 +130,12 @@ function saleItem(sale, showProfit) {
   };
 }
 
+const BUY_SELECT = Object.freeze({
+  id: true, product_name: true, qty_purchased: true, unit_purchase_cost: true, unit_purchase_cost_decimal: true,
+  purchase_date: true, created_at: true, vendor: { select: { name: true } },
+});
+const SALE_INCLUDE = Object.freeze({ inventory: { include: { payment_method: true, vendor: true } }, platform: true });
+
 async function buyPage(db, ownerId, settings, now, cursor) {
   const rows = await db.inventory.findMany({
     where: {
@@ -137,10 +146,7 @@ async function buyPage(db, ownerId, settings, now, cursor) {
     },
     orderBy: [{ purchase_date: 'desc' }, { id: 'desc' }],
     take: PAGE_SIZE + 1,
-    select: {
-      id: true, product_name: true, qty_purchased: true, unit_purchase_cost: true, unit_purchase_cost_decimal: true,
-      purchase_date: true, created_at: true, vendor: { select: { name: true } },
-    },
+    select: BUY_SELECT,
   });
   const page = rows.slice(0, PAGE_SIZE);
   const last = page[page.length - 1];
@@ -161,7 +167,7 @@ async function salePage(db, ownerId, settings, now, cursor, showProfit) {
       },
       orderBy: [{ sale_date: 'desc' }, { id: 'desc' }],
       take: SALE_BATCH,
-      include: { inventory: { include: { payment_method: true, vendor: true } }, platform: true },
+      include: SALE_INCLUDE,
     });
     for (const row of rows) if (isRealizedSale(row)) found.push(exactSale(row));
     if (found.length > PAGE_SIZE || rows.length < SALE_BATCH) break;
@@ -184,6 +190,119 @@ async function itemsFor(db, viewerId, ownerId, { type = 'buys', cursor = null, n
   const after = decodeCursor(cursor);
   if (type === 'sales') return shares.sales ? salePage(db, ownerId, settings, now, after, shares.profit) : { items: [], next_cursor: null };
   return shares.buys ? buyPage(db, ownerId, settings, now, after) : { items: [], next_cursor: null };
+}
+
+// --- Feed: everyone the viewer follows, in one list ---------------------------
+
+// The people the viewer follows who haven't blocked them, with what each one
+// shares (a paused person shares nothing). Three reads however many people.
+async function visibleFollows(db, viewerId) {
+  if (!viewerId) return [];
+  const follows = await db.follow.findMany({
+    where: { follower_id: viewerId },
+    include: { followee: { select: { id: true, handle: true, display_name: true } } },
+  });
+  const ownerIds = follows.map((f) => f.followee_id);
+  if (!ownerIds.length) return [];
+  const [blocks, rows] = await Promise.all([
+    db.followBlock.findMany({ where: { blocker_id: { in: ownerIds }, blocked_id: viewerId }, select: { blocker_id: true } }),
+    db.friendSettings.findMany({ where: { user_id: { in: ownerIds } } }),
+  ]);
+  const blocked = new Set(blocks.map((b) => b.blocker_id));
+  const settingsBy = new Map(rows.map((row) => [row.user_id, settingsFrom(row)]));
+  return follows
+    .filter((f) => f.followee && !blocked.has(f.followee_id))
+    .map((f) => {
+      const settings = settingsBy.get(f.followee_id) || settingsFrom(null);
+      return {
+        owner: { id: f.followee.id, handle: f.followee.handle, display_name: f.followee.display_name },
+        settings,
+        shares: effectiveShares(f, settings),
+      };
+    });
+}
+
+const personOf = (p) => ({ handle: p.owner.handle, display_name: p.owner.display_name });
+// Prisma passes `contains` to ILIKE as is, so %, _ and \ in what someone
+// types would act as wildcards. Escaped, they match themselves.
+const like = (text) => ({ contains: text.replace(/[\\%_]/g, (c) => `\\${c}`), mode: 'insensitive' });
+// Each person's own records, minus what their buy delay still hides.
+const ownRecords = (people, now) => people.map((p) => ({ user_id: p.owner.id, created_at: { lte: delayCutoff(p.settings, now) } }));
+const newestFirst = (a, b) => (b.at - a.at) || (a.item.id < b.item.id ? 1 : a.item.id > b.item.id ? -1 : 0);
+
+async function feedBuys(db, people, { since, now, after, text }) {
+  const byId = new Map(people.map((p) => [p.owner.id, p]));
+  const rows = await db.inventory.findMany({
+    where: {
+      purchase_date: { gte: since },
+      AND: [
+        COUNTING_PURCHASE_WHERE,
+        { OR: ownRecords(people, now) },
+        ...afterCursor('purchase_date', after),
+        ...(text ? [{ OR: [{ product_name: like(text) }, { vendor: { name: like(text) } }] }] : []),
+      ],
+    },
+    orderBy: [{ purchase_date: 'desc' }, { id: 'desc' }],
+    take: PAGE_SIZE + 1,
+    select: { ...BUY_SELECT, user_id: true },
+  });
+  return rows.map((row) => ({ at: new Date(row.purchase_date), item: { ...buyItem(row), person: personOf(byId.get(row.user_id)) } }));
+}
+
+// Like salePage: realized sales are picked out after reading, in batches.
+async function feedSales(db, people, { since, now, after, text }) {
+  const byId = new Map(people.map((p) => [p.owner.id, p]));
+  const found = [];
+  let from = after;
+  for (;;) {
+    const rows = await db.sales.findMany({
+      where: {
+        sale_date: { gte: since },
+        inventory: { OR: ownRecords(people, now) },
+        AND: [
+          ...afterCursor('sale_date', from),
+          ...(text ? [{ OR: [{ inventory: { product_name: like(text) } }, { platform: { name: like(text) } }] }] : []),
+        ],
+      },
+      orderBy: [{ sale_date: 'desc' }, { id: 'desc' }],
+      take: SALE_BATCH,
+      include: SALE_INCLUDE,
+    });
+    for (const row of rows) if (isRealizedSale(row)) found.push(exactSale(row));
+    if (found.length > PAGE_SIZE || rows.length < SALE_BATCH) break;
+    const last = rows[rows.length - 1];
+    from = { date: last.sale_date, id: last.id };
+  }
+  return found.slice(0, PAGE_SIZE + 1).map((sale) => {
+    const p = byId.get(sale.inventory.user_id);
+    return { at: new Date(sale.sale_date), item: { ...saleItem(sale, p.shares.profit), person: personOf(p) } };
+  });
+}
+
+// Every buy and sale the viewer may see, from everyone they follow, newest
+// first. Each person's own rules apply exactly as on their page; the cursor
+// is the same (time, id) marker the person page uses.
+async function feedFor(db, viewerId, { type = 'all', handle = null, q = null, cursor = null, now = new Date() } = {}) {
+  let people = await visibleFollows(db, viewerId);
+  if (handle) {
+    const wanted = String(handle).trim().toLowerCase();
+    people = people.filter((p) => p.owner.handle === wanted);
+  }
+  const buyers = type === 'sales' ? [] : people.filter((p) => p.shares.buys);
+  const sellers = type === 'buys' ? [] : people.filter((p) => p.shares.sales);
+  if (!buyers.length && !sellers.length) return { items: [], next_cursor: null };
+  const options = { since: new Date(now.getTime() - LIST_DAYS * DAY), now, after: decodeCursor(cursor), text: q ? String(q).trim() : '' };
+  const [buys, sales] = await Promise.all([
+    buyers.length ? feedBuys(db, buyers, options) : [],
+    sellers.length ? feedSales(db, sellers, options) : [],
+  ]);
+  const merged = [...buys, ...sales].sort(newestFirst);
+  const page = merged.slice(0, PAGE_SIZE);
+  const last = page[page.length - 1];
+  return {
+    items: page.map((entry) => entry.item),
+    next_cursor: merged.length > PAGE_SIZE ? encodeCursor(last.at, last.item.id) : null,
+  };
 }
 
 // --- Summary ---------------------------------------------------------------
@@ -268,5 +387,5 @@ async function summaryFor(db, viewerId, ownerId, now = new Date()) {
 
 module.exports = {
   DEFAULT_SETTINGS, DELAY_CHOICES, PAGE_SIZE, LIST_DAYS,
-  loadSettings, accessFor, effectiveShares, summaryFor, itemsFor,
+  loadSettings, accessFor, effectiveShares, summaryFor, itemsFor, visibleFollows, feedFor,
 };

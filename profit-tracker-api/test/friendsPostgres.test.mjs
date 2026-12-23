@@ -721,3 +721,170 @@ describe('friend invites', () => {
     expect(await db.follow.count()).toBe(2);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The Feed: everyone you follow, merged into one list (friendsView.feedFor)
+// ---------------------------------------------------------------------------
+const NOBODY = '00000000-0000-4000-8000-0000000000f4';
+const FEED_BUY_KEYS = ['date', 'id', 'kind', 'logged_at', 'person', 'product_name', 'quantity', 'total', 'unit_price', 'where'];
+const FEED_SALE_KEYS = ['date', 'id', 'kind', 'person', 'product_name', 'profit', 'quantity', 'total', 'unit_price', 'where'];
+// Newest first by day, then id: every test row sits at noon UTC, so the day
+// key orders them the same way the timestamp does.
+const feedOrder = (items) => [...items].sort((a, b) => (`${a.date}|${a.id}` < `${b.date}|${b.id}` ? 1 : -1)).map((item) => item.id);
+
+describe('friends feed', () => {
+  let view;
+  let shop;
+
+  beforeAll(() => { view = require('../services/friendsView'); });
+
+  beforeEach(async () => {
+    await db.user.create({ data: { id: NOBODY, username: 'nobody-private', email: 'nobody@example.invalid', handle: 'nina', display_name: 'Nina Alvarez' } });
+    shop = {
+      walmart: await db.platform.create({ data: { user_id: OWNER, name: 'Walmart', type: 'Vendor' } }),
+      ownerEbay: await db.platform.create({ data: { user_id: OWNER, name: 'eBay', type: 'Marketplace' } }),
+      target: await db.platform.create({ data: { user_id: STRANGER, name: 'Target', type: 'Vendor' } }),
+      ebay: await db.platform.create({ data: { user_id: STRANGER, name: 'eBay', type: 'Marketplace' } }),
+    };
+    await addBuy(NOBODY, 'Nina Private Buy', { date: noonDaysAgo(1) });
+    for (const followee_id of [OWNER, STRANGER]) {
+      await db.follow.create({ data: { follower_id: VIEWER, followee_id, share_buys: true, share_sales: true, share_profit: true } });
+    }
+  });
+
+  const follow = (followee_id, data) => db.follow.update({ where: { follower_id_followee_id: { follower_id: VIEWER, followee_id } }, data });
+  const walkFeed = async (options = {}) => {
+    const pages = [];
+    let cursor = null;
+    do {
+      const page = await view.feedFor(db, VIEWER, { ...options, cursor });
+      pages.push(page);
+      cursor = page.next_cursor;
+    } while (cursor && pages.length < 6);
+    return pages;
+  };
+  // Stock bought long ago (outside the 60-day list), so only its sales show.
+  const oldStock = (userId, name, extra = {}) => addBuy(userId, name, { qty: 100, cost: 300, date: noonDaysAgo(70), created: new Date(Date.now() - 80 * DAY), ...extra });
+
+  it('merges everyone you follow, newest first, with who it is', async () => {
+    const ownerStock = await oldStock(OWNER, 'Lego Set', { cost: 80 });
+    const strangerStock = await oldStock(STRANGER, 'Switch OLED');
+    const ownerBuy = await addBuy(OWNER, 'PS5 Pro', { date: noonDaysAgo(1), vendor_id: shop.walmart.id, notes: 'SECRET-NOTE', order_number: 'ORDER-123', tracking_number: '1Z999SECRET' });
+    const strangerSale = await addSaleFor(strangerStock, { date: noonDaysAgo(0), price: 350, platform_id: shop.ebay.id, notes: 'SALE-SECRET', payout_account: 'PAYOUT-SECRET' });
+    const ownerSale = await addSaleFor(ownerStock, { date: noonDaysAgo(2), price: 120, platform_id: shop.ownerEbay.id });
+
+    const page = await view.feedFor(db, VIEWER);
+    expect(ids(page)).toEqual([strangerSale.id, ownerBuy.id, ownerSale.id]);
+    expect(page.next_cursor).toBeNull();
+    expect(page.items[0]).toMatchObject({ kind: 'sale', product_name: 'Switch OLED', where: 'eBay', profit: 50, person: { handle: 'dev', display_name: 'Dev Patel' } });
+    expect(page.items[1]).toMatchObject({ kind: 'buy', product_name: 'PS5 Pro', where: 'Walmart', person: { handle: 'maya', display_name: 'Maya Chen' } });
+    expect(Object.keys(page.items[0].person).sort()).toEqual(['display_name', 'handle']);
+    for (const item of page.items) expect(Object.keys(item).sort()).toEqual(item.kind === 'buy' ? FEED_BUY_KEYS : FEED_SALE_KEYS);
+    const text = JSON.stringify(page);
+    for (const marker of [...MARKERS, 'nobody-private', 'viewer@example.invalid']) expect(text).not.toContain(marker);
+  });
+
+  it('shows only what each person shares with you', async () => {
+    await follow(OWNER, { share_sales: false });
+    await follow(STRANGER, { share_buys: false, share_profit: false });
+    const ownerBuy = await addBuy(OWNER, 'Owner Buy', { date: noonDaysAgo(1) });
+    const ownerSale = await addSaleFor(await oldStock(OWNER, 'Owner Stock'), { date: noonDaysAgo(1) });
+    const strangerBuy = await addBuy(STRANGER, 'Stranger Buy', { date: noonDaysAgo(1) });
+    const strangerSale = await addSaleFor(await oldStock(STRANGER, 'Stranger Stock'), { date: noonDaysAgo(1), price: 400 });
+
+    const page = await view.feedFor(db, VIEWER);
+    expect(ids(page).sort()).toEqual([ownerBuy.id, strangerSale.id].sort());
+    expect(ids(page)).not.toContain(ownerSale.id);
+    expect(ids(page)).not.toContain(strangerBuy.id);
+    expect(page.items.find((item) => item.id === strangerSale.id).profit).toBeNull();
+  });
+
+  it('leaves out paused people, people who blocked you and people you do not follow', async () => {
+    await addBuy(OWNER, 'Owner Buy', { date: noonDaysAgo(1) });
+    await addBuy(STRANGER, 'Stranger Buy', { date: noonDaysAgo(1) });
+    expect((await view.feedFor(db, VIEWER)).items.map((item) => item.product_name).sort()).toEqual(['Owner Buy', 'Stranger Buy']);
+
+    await setSettings(STRANGER, { paused: true });
+    await db.followBlock.create({ data: { blocker_id: OWNER, blocked_id: VIEWER } });
+    expect(await view.feedFor(db, VIEWER)).toEqual({ items: [], next_cursor: null });
+  });
+
+  it("hides fresh buys and their sales by each person's delay", async () => {
+    await setSettings(OWNER, { buy_delay_minutes: 60 });
+    const ownerFresh = await addBuy(OWNER, 'Owner Fresh', { created: new Date(Date.now() - 30 * MINUTE) });
+    const ownerFreshSale = await addSaleFor(ownerFresh, { price: 99 });
+    const strangerFresh = await addBuy(STRANGER, 'Stranger Fresh', { created: new Date(Date.now() - 30 * MINUTE) });
+
+    const listed = ids(await view.feedFor(db, VIEWER));
+    expect(listed).not.toContain(ownerFresh.id);
+    expect(listed).not.toContain(ownerFreshSale.id);
+    expect(listed).toContain(strangerFresh.id);
+  });
+
+  it('filters by type and by one person', async () => {
+    const ownerBuy = await addBuy(OWNER, 'Owner Buy', { date: noonDaysAgo(1) });
+    await addSaleFor(ownerBuy, { date: noonDaysAgo(1) });
+    const strangerBuy = await addBuy(STRANGER, 'Stranger Buy', { date: noonDaysAgo(2) });
+    const strangerSale = await addSaleFor(strangerBuy, { date: noonDaysAgo(2) });
+    const kinds = async (options) => [...new Set((await view.feedFor(db, VIEWER, options)).items.map((item) => item.kind))];
+
+    expect(await kinds({ type: 'buys' })).toEqual(['buy']);
+    expect(await kinds({ type: 'sales' })).toEqual(['sale']);
+    expect(ids(await view.feedFor(db, VIEWER, { handle: 'DEV' })).sort()).toEqual([strangerBuy.id, strangerSale.id].sort());
+    expect(ids(await view.feedFor(db, VIEWER, { handle: 'dev', type: 'sales' }))).toEqual([strangerSale.id]);
+    expect(await view.feedFor(db, VIEWER, { handle: 'nina' })).toEqual({ items: [], next_cursor: null });
+    expect(await view.feedFor(db, VIEWER, { handle: 'nobody-here' })).toEqual({ items: [], next_cursor: null });
+  });
+
+  it('searches product and store names in any case, with % and _ as plain text', async () => {
+    const ps5 = await addBuy(OWNER, 'PS5 Pro', { date: noonDaysAgo(1), vendor_id: shop.walmart.id });
+    const bundle = await addBuy(OWNER, '50% Off Bundle', { date: noonDaysAgo(2), vendor_id: shop.walmart.id });
+    const sale = await addSaleFor(await oldStock(STRANGER, 'Switch OLED', { vendor_id: shop.target.id }), { date: noonDaysAgo(1), platform_id: shop.ebay.id });
+    const found = async (q) => ids(await view.feedFor(db, VIEWER, { q }));
+
+    expect(await found('ps5')).toEqual([ps5.id]);
+    expect(await found('EBAY')).toEqual([sale.id]);
+    expect(await found('walmart')).toEqual([ps5.id, bundle.id]);
+    expect(await found('oled')).toEqual([sale.id]);
+    expect(await found('50%')).toEqual([bundle.id]);
+    expect(await found('%')).toEqual([bundle.id]);
+    expect(await found('_')).toEqual([]);
+    expect(await found('\\')).toEqual([]);
+  });
+
+  const sixtyItems = async () => {
+    const stock = await oldStock(STRANGER, 'Stock');
+    for (let i = 1; i <= 30; i += 1) {
+      await addBuy(OWNER, `Buy ${i}`, { date: noonDaysAgo(i) });
+      await addSaleFor(stock, { date: noonDaysAgo(i) });
+    }
+  };
+
+  it('pages across people without repeats, including two items at the same moment', async () => {
+    await sixtyItems();
+    const pages = await walkFeed();
+    expect(pages.map((page) => page.items.length)).toEqual([50, 10]);
+    const all = pages.flatMap((page) => page.items);
+    expect(new Set(all.map((item) => item.id)).size).toBe(60);
+    expect(all.map((item) => item.id)).toEqual(feedOrder(all));
+  });
+
+  it('drops a person who pauses between pages', async () => {
+    await sixtyItems();
+    const first = await view.feedFor(db, VIEWER);
+    const ownerOnFirst = first.items.filter((item) => item.person.handle === 'maya').length;
+    await setSettings(STRANGER, { paused: true });
+    const second = await view.feedFor(db, VIEWER, { cursor: first.next_cursor });
+    expect(second.items.every((item) => item.person.handle === 'maya')).toBe(true);
+    expect(second.items).toHaveLength(30 - ownerOnFirst);
+    expect(second.next_cursor).toBeNull();
+  });
+
+  it('lists only the last 60 days', async () => {
+    const old = await addBuy(OWNER, 'Too Old', { date: noonDaysAgo(61) });
+    const recent = await addBuy(OWNER, 'Recent Enough', { date: noonDaysAgo(59) });
+    const listed = ids(await view.feedFor(db, VIEWER));
+    expect(listed).not.toContain(old.id);
+    expect(listed).toContain(recent.id);
+  });
+});
