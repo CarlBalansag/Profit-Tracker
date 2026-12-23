@@ -85,6 +85,16 @@ describe('MCP cashout tools', () => {
     expect(data).toEqual({ deals: [], total: 0, truncated: false, connections: [] });
   });
 
+  it('list_cashout_deals takes a cashout by its code or proper name when the connection has no name', async () => {
+    addConnection({ display_name: null });
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([{ id: '1', name: 'PS5 Pro', payout: 10, retail: 5, expiresAt: futureIso(5), status: 'active', items: [{ id: '2', name: 'PS5 Pro', upcs: [], purchaseLinks: [] }] }]);
+    for (const cashout of ['eb', 'EB', 'electronics']) {
+      const { data } = await callTool('list_cashout_deals', { cashout });
+      expect(data.deals.map((d) => d.cashout)).toEqual(['ElectronicsBuyer']);
+    }
+    expect((await callTool('list_cashout_deals', { cashout: 'p4d' })).data.total).toBe(0);
+  });
+
   it('list_cashout_deals returns live deals with raw numbers for the AI to do its own math', async () => {
     addConnection();
     vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([

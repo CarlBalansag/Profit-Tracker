@@ -273,7 +273,7 @@ function connectionItems(connections) {
       type: 'reconnect_cashout',
       group: 'cashout',
       urgency: 'today',
-      title: `Reconnect ${conn.display_name || conn.platform?.name || conn.provider}`,
+      title: `Reconnect ${conn.display_name || conn.platform?.name || cashoutName(conn)}`,
       detail: conn.last_error || 'The cash-out stopped accepting this connection.',
       link: { kind: 'page', to: '/cashout' },
     }));
@@ -1133,8 +1133,11 @@ function waitingPayments(receivables, today) {
     let oldest = 0;
     let overdueSales = 0;
     let overdueTotal = decimal(0);
+    let shortSales = 0;
     for (const { sale, amount, owed_now: owedNow } of payer.sales) {
       if (!owedNow) continue;
+      // The payer did pay, just short: owed, but not a payment that is late.
+      if (payoutStatus(sale) === 'partial') { shortSales += 1; continue; }
       const since = dateStr(sale.workflow_status_changed_at) || dateStr(sale.sale_date);
       const days = since ? daysBetween(since, today) : 0;
       oldest = Math.max(oldest, days);
@@ -1154,6 +1157,7 @@ function waitingPayments(receivables, today) {
       oldest_days: oldest,
       overdue_sales: overdueSales,
       overdue_total: overdueTotal.toDecimalPlaces(2).toNumber(),
+      ...(shortSales ? { short_paid_sales: shortSales } : {}),
     };
   }).sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
 }

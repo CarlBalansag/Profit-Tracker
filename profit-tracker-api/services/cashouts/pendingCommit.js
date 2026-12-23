@@ -33,6 +33,7 @@ const { fetchConnectionDeals, COMMIT_CHECK_MAX_AGE_MS } = require('./service');
 const { dealClosedReason } = require('./dealEnds');
 const { itemPrices } = require('./dealPresenter');
 const { dealDetails } = require('./dealDetails');
+const { cashoutName } = require('./cashoutName');
 const { appCommitsPaused } = require('./appCommits');
 const { CONNECTION_NAME_SELECT } = require('./connectionSelect');
 
@@ -84,7 +85,7 @@ async function previewPending(userId, commitmentId) {
     // Already committed for this item: this purchase raises that commitment.
     adds_to: group ? { committed: group.total, new_total: group.total + record.quantity } : null,
     commit_error: record.commit_error || null,
-    cashout: record.connection?.display_name || record.connection?.provider || 'the cashout',
+    cashout: cashoutName(record.connection) || 'the cashout',
     deal_name: offer.deal?.name || null,
     // EB's own name for the item it will commit to (it names the color), not
     // the purchase's product name, which can be edited.
@@ -122,7 +123,7 @@ async function commitPending(userId, commitmentId, { insuredValue, extraTracking
   const tracking = cleanTrackingCode(record.sale.tracking_number);
   const insured = cleanInsuredValue(insuredValue);
   const quantity = cleanQuantity(record.quantity);
-  const cashout = record.connection?.display_name || record.connection?.provider || 'The cashout';
+  const cashout = cashoutName(record.connection) || 'The cashout';
 
   const offer = await currentOffer(userId, record);
   if (!offer.available) {
@@ -354,7 +355,7 @@ async function pendingForPurchase(inventoryId, trackingNumber) {
     ask_direct: {
       sale_id: record.sale_id,
       tracking_number: trackingNumber,
-      cashout: record.connection?.display_name || record.connection?.provider || 'the cashout',
+      cashout: cashoutName(record.connection) || 'the cashout',
     },
   };
 }

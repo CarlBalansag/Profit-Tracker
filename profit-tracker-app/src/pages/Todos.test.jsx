@@ -611,6 +611,18 @@ describe('Before the push: payers, until paid, this week', () => {
     expect(fine).not.toHaveTextContent('3+ weeks');
   });
 
+  it('says which sales were paid short', () => {
+    todos = { ...response([]), waiting_payments: [
+      { platform_id: 'p1', name: 'TradePost', cashout: true, total: 120, sales: 2, oldest_days: 3, overdue_sales: 0, overdue_total: 0, short_paid_sales: 1 },
+      { platform_id: 'p2', name: 'eBay', cashout: false, total: 0.4, sales: 1, oldest_days: 0, overdue_sales: 0, overdue_total: 0, short_paid_sales: 1 },
+    ] };
+    mount();
+    expect(within(screen.getByRole('region', { name: 'Waiting on payment' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'TradePost1 sale · oldest 3 days · 1 paid short$120.00',
+      'eBay1 paid short$0.40',
+    ]);
+  });
+
   it('hides a late payout until it is paid', () => {
     todos = response([entry({ key: 'payout:1', type: 'payout_late', title: 'Payout late', actions: ['until_paid', 'snooze', 'dismiss'] })]);
     mount();

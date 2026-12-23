@@ -38,7 +38,7 @@ const { earnsText, storeRates, catalogSummary, resellingPerks } = require('../se
 const transactionNotes = require('../services/transactionNotes');
 const cashoutService = require('../services/cashouts/service');
 const { presentDeal } = require('../services/cashouts/dealPresenter');
-const { cashoutName } = require('../services/cashouts/cashoutName');
+const { cashoutName, cashoutMatches } = require('../services/cashouts/cashoutName');
 const cashoutCommits = require('../services/cashouts/commits');
 const { logPurchase } = require('../services/cashouts/logPurchase');
 const { checkAmazonOrderNumber } = require('../services/amazonOrderRule');
@@ -147,9 +147,7 @@ async function resolveConnection(userId, cashoutQuery) {
       ? 'No cashout is connected.'
       : 'More than one cashout is connected -- pass "cashout" to say which one.'), { toolError: true });
   }
-  const query = cashoutQuery.toLowerCase();
-  const match = connections.find((c) => (c.displayName || '').toLowerCase().includes(query) || c.provider.toLowerCase().includes(query))
-    || connections.find((c) => cashoutName(c).toLowerCase().includes(query));
+  const match = connections.find((c) => cashoutMatches(c, cashoutQuery));
   if (!match) throw Object.assign(new Error(`No connected cashout matches "${cashoutQuery}".`), { toolError: true });
   return match;
 }
@@ -1941,10 +1939,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     try {
       const { matchName, prepareCandidate } = await import('../../shared/stockMatch.mjs');
       const { deals, connections } = await loadLiveCashoutDeals(userId);
-      const query = (cashout || '').toLowerCase();
       const candidates = [];
-      for (const { deal } of deals) {
-        if (query && !deal.cashout.toLowerCase().includes(query)) continue;
+      for (const { deal, connection } of deals) {
+        if (cashout && !cashoutMatches(connection, cashout)) continue;
         // The same words as the app's My cash-outs tab (stockDeals.js dealState).
         let state = 'Open';
         if (deal.capacity?.full) state = 'Full';
@@ -3011,7 +3008,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       + 'For the totals and each group: sale_count (sale records, one per item), units_sold, gross_revenue (price x qty), fees (platform_fees + shipping_labels + buyer_refunds), net_revenue (gross_revenue - fees), cogs (cost of the units sold, purchase tax, fees and inbound shipping included), gross_profit (net_revenue - cogs), expenses (manual business expenses dated in the range), net_profit (gross_profit - expenses). '
       + 'realized_gross_profit is from sales paid or partly paid, unpaid_gross_profit from sales not paid yet; realized_net_profit = realized_gross_profit - expenses. A short-paid sale counts whole as realized. Card cashback is separate: cashback, and net_profit_with_cashback. '
       + 'Expenses go to their month (group_by month) or the card that paid them (group_by card). They don\'t belong to a buyer, store or product, so for those groupings, and for an expense with no card, they are only in the totals, as expenses and unallocated_expenses; group net_profit is then before them. '
-      + 'date_basis sale_date (default) places a sale by its sale date; payout_date by the day it was paid, which leaves out unpaid sales (counted in unpaid_left_out). Expenses always use their own date. '
+      + 'date_basis sale_date (default) places a sale by its sale date; payout_date by the day it was paid, which leaves out unpaid sales (unpaid_left_out counts the ones sold in the range). Expenses always use their own date. '
       + 'Cancelled, returned and disputed sales are left out. With the default date_basis and include_unpaid, totals.net_revenue and totals.expenses equal get_cashflow_summary\'s period.sold and period.expenses for the same dates. Amounts are rounded once from exact sums, so a figure can differ by a cent from adding up rounded ones. Read-only.',
     inputSchema: z.object({
       start_date: strictDate.optional().describe('First day, included. Default: from the beginning.'),
@@ -3075,7 +3072,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
 
   server.registerTool('list_all_costs', {
     description: 'Every cost in a date range, the same set the website\'s Expenses tab shows: manual expenses (source "expense"), costs entered on purchases -- sales tax, inbound shipping, purchase fees, and gift-card credit as a negative line (source "purchase") -- and costs on realized sales -- shipping labels and platform fees (source "sale"). '
-      + 'Totals by month (YYYY-MM), by category and by source. Purchase and sale lines are already counted in profit (in cost and net), so do not add them again as expenses. Read-only.',
+      + 'Totals by month (YYYY-MM), by category (an older expense\'s free-text category as it was saved) and by source. Purchase and sale lines are already counted in profit (in cost and net), so do not add them again as expenses. Read-only.',
     inputSchema: z.object({
       start_date: strictDate.optional().describe('Inclusive.'),
       end_date: strictDate.optional().describe('Inclusive.'),
@@ -3121,7 +3118,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
 
   server.registerTool('match_deposit', {
     description: 'Before recording a deposit: checks whether it is already recorded, and if not, suggests which unpaid sales it covers, so mark_sale_paid can be called with the right sale_ids. '
-      + 'ALREADY RECORDED: payouts in the books that add up to the amount (to within $0.01) and, when date is given, were paid within date_window_days of it -- one recorded deposit, all one payer paid that day, a multi-item sale, or a single sale (match_basis says which). If there are any, possible_duplicate is true, warning says so, already_recorded lists them, and exact and closest are empty: sales that merely add up to the same amount are under unpaid_candidates. Don\'t record it again unless the user confirms it is a different deposit. '
+      + 'ALREADY RECORDED: payouts in the books that add up to the amount (to within $0.01) and, when date is given, were paid within date_window_days of it -- one recorded deposit, all one payer paid that day, a multi-item sale, a single sale, or a few of one day\'s sales when it had ten or fewer (match_basis says which). Sales that were part of a bigger deposit with its own payout_reference don\'t count: they are only mentioned in part_of_other_deposits. If there are any, possible_duplicate is true, warning says so, already_recorded lists them, and exact and closest are empty: sales that merely add up to the same amount are under unpaid_candidates. Don\'t record it again unless the user confirms it is a different deposit. '
       + 'OTHERWISE exact lists combinations of unpaid sales whose expected payout adds up to the deposit, one payer before several, then fewest sales, then oldest; only when there is none, closest lists the nearest sums with the difference. Each list has at most max_results combinations (default 5, at most 20), each of at most max_sales sales. '
       + 'Candidates are sales mark_sale_paid would accept -- unpaid, not cancelled/returned/disputed, at a payable status (or already PAID with no payment recorded) -- sold on or before the deposit date. Short-paid (partial) sales and sales not yet shipped are left out and counted under excluded. '
       + 'payer narrows everything, the already-recorded check included, to one buyer, cash-out or marketplace (payer_matched says which it took it for). platform does the same by marketplace/cashout name; account narrows the unpaid sales to the platforms that have paid into that account before (ignored if none have). Read-only: records nothing.',
@@ -3325,10 +3322,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       const { deals, connections } = await loadLiveCashoutDeals(userId);
       const query = (search || '').toLowerCase();
       const storeQuery = (store || '').toLowerCase();
-      const cashoutQuery = (cashout || '').toLowerCase();
-      let filtered = deals.filter(({ deal }) => {
+      let filtered = deals.filter(({ deal, connection }) => {
         if (!includeExpired && deal.is_expired) return false;
-        if (cashoutQuery && !deal.cashout.toLowerCase().includes(cashoutQuery)) return false;
+        if (cashout && !cashoutMatches(connection, cashout)) return false;
         if (storeQuery && !deal.items.some((item) => item.stores.some((s) => s.name.toLowerCase().includes(storeQuery)))) return false;
         if (category === 'above_retail' && !(deal.spread_vs_retail && deal.spread_vs_retail.amount > 0)) return false;
         if (category === 'close_to_retail' && !(!deal.spread_vs_retail || deal.spread_vs_retail.amount <= 0)) return false;

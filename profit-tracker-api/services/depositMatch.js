@@ -52,6 +52,8 @@ function resolvePayer(sales, connections, query) {
   const term = squash(query);
   const all = [...payers.entries()];
   let hits = all.filter(([, p]) => p.aliases.has(term));
+  // "EB" in a group named "EB (ElectronicsBuyer)" that no connection is linked to.
+  if (!hits.length && term) hits = all.filter(([, p]) => p.label.toLowerCase().split(/[^a-z0-9]+/).includes(term));
   if (!hits.length && term && !adapterNames.some(({ names }) => names.has(term))) {
     hits = all.filter(([, p]) => [...p.aliases].some((a) => a.includes(term) || (a.length >= 4 && term.includes(a))));
   }
@@ -66,7 +68,10 @@ function resolvePayer(sales, connections, query) {
 
 // Payouts already in the books that this deposit could be: a whole recorded
 // deposit (same day, account and reference), everything one payer paid that
-// day, a sale of several items, one sale, or a few of one day's sales.
+// day, a sale of several items, one sale, or a few of one day's sales. Sales
+// that were part of a bigger deposit with its own reference are known to have
+// come in as that deposit, so they are returned apart, as `parts`: two units at
+// the same price must not make every new one look like a duplicate.
 function alreadyRecorded(sales, { target, depositDay, windowDays }) {
   const paid = sales.filter((s) => s.paid_at && s.paid_amount !== null && s.paid_amount !== undefined && cents(s.paid_amount) > 0
     && (depositDay === null || Math.abs(dayNumber(s.paid_at) - depositDay) <= windowDays));
@@ -95,18 +100,20 @@ function alreadyRecorded(sales, { target, depositDay, windowDays }) {
   days.filter(matches).forEach((rows) => keep(rows, 'same_day_payer_total'));
   groupsBy((s) => s.sale_group_id && `${s.sale_group_id}|${dateOnly(s.paid_at)}`).filter(matches).forEach((rows) => keep(rows, 'multi_item_sale'));
   paid.filter((s) => matches([s])).forEach((s) => keep([s], 'single_sale'));
-  if (!found.size) {
+  const isPart = (rows) => rows.every((s) => s.paid_reference && depositKey(s) === depositKey(rows[0]))
+    && Math.abs(depositTotals.get(depositKey(rows[0])) - target) > 1;
+  if (![...found.values()].some(({ rows }) => !isPart(rows))) {
     for (const rows of days) {
       if (rows.length < 3 || rows.length > MAX_DAY_SUBSET) continue;
       for (let mask = 1; mask < 2 ** rows.length; mask++) {
         const subset = rows.filter((_, i) => mask & (1 << i));
-        if (matches(subset)) { keep(subset, 'part_of_a_day'); break; }
+        if (matches(subset) && !isPart(subset)) { keep(subset, 'part_of_a_day'); break; }
       }
     }
   }
 
   const distinct = (values) => [...new Set(values.filter(Boolean))].join(', ') || null;
-  return [...found.values()].map(({ rows, basis }) => ({
+  const describe = ({ rows, basis }) => ({
     payout_date: dateOnly(rows[0].paid_at),
     total_amount: sum(rows) / 100,
     buyer_or_platform: distinct(rows.map((s) => s.platform?.name || s.buyer?.name)),
@@ -117,8 +124,11 @@ function alreadyRecorded(sales, { target, depositDay, windowDays }) {
     // The whole deposit these sales were recorded in, when it was bigger.
     recorded_deposit_total: depositTotals.get(depositKey(rows[0])) / 100,
     ...(depositDay === null ? {} : { days_apart: Math.abs(dayNumber(rows[0].paid_at) - depositDay) }),
-  })).sort((a, b) => (a.days_apart ?? 0) - (b.days_apart ?? 0) || b.payout_date.localeCompare(a.payout_date))
+  });
+  const list = (part) => [...found.values()].filter(({ rows }) => isPart(rows) === part).map(describe)
+    .sort((a, b) => (a.days_apart ?? 0) - (b.days_apart ?? 0) || b.payout_date.localeCompare(a.payout_date))
     .slice(0, MAX_ALREADY_RECORDED);
+  return { recorded: list(false), parts: list(true) };
 }
 
 // ------------------------------------------------------------ combinations
@@ -184,7 +194,7 @@ function matchDeposit(sales, {
     scope = scope.filter((s) => similarity(s.platform?.name, platform) >= 0.5 || String(s.platform?.name || '').toLowerCase().includes(wanted));
   }
 
-  const recorded = alreadyRecorded(scope, { target, depositDay, windowDays });
+  const { recorded, parts } = alreadyRecorded(scope, { target, depositDay, windowDays });
 
   // Platforms that have paid into this account before, so "account" can
   // narrow the search even though an unpaid sale has no account yet.
@@ -250,6 +260,8 @@ function matchDeposit(sales, {
     possible_duplicate: duplicate,
     ...(duplicate ? { warning: `A payout of this amount is already recorded (${recorded.map((r) => `${r.payout_date}, ${r.buyer_or_platform || 'no payer'}`).join('; ')}). Don't call mark_sale_paid for it unless the user confirms this is a different deposit.` } : {}),
     already_recorded: recorded,
+    // Paid sales of this amount that came in as part of a bigger deposit.
+    ...(parts.length ? { part_of_other_deposits: parts } : {}),
     // With a likely duplicate nothing is suggested here; what would have been
     // is under unpaid_candidates.
     exact: duplicate ? [] : exact,

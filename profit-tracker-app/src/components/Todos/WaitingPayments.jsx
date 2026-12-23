@@ -9,7 +9,7 @@ const ageText = (days) => (days <= 0 ? 'today' : days === 1 ? '1 day' : `${days}
 
 // Money owed to the user, by who owes it (api services/todos.js
 // waitingPayments): every sale that reached the buyer and isn't paid yet,
-// late or not. A payer with sales owed three weeks or more gets a warning
+// late or not, plus what's missing on sales paid short. A payer with sales owed three weeks or more gets a warning
 // line: they may have stopped paying. Shared by the To-Do page and the
 // Dashboard card, which pass their own text colors (`tone`).
 export default function WaitingPayments({ payers, tone = {}, className = '', headingLevel = 2 }) {
@@ -29,13 +29,21 @@ export default function WaitingPayments({ payers, tone = {}, className = '', hea
       <ul className="mt-2 space-y-2">
         {shown.map((payer) => {
           const late = payer.oldest_days >= LATE_DAYS;
+          const short = payer.short_paid_sales || 0;
+          const unpaid = payer.sales - short;
           return (
             <li key={payer.platform_id || payer.name} className="flex items-start justify-between gap-3">
               <span className="min-w-0">
                 <span className={`block truncate text-[13px] font-medium ${strong}`}>{payer.name}</span>
                 <span className={`block text-xs ${muted}`}>
-                  {payer.sales} {payer.sales === 1 ? 'sale' : 'sales'} · oldest{' '}
-                  <span style={late ? { color: 'var(--dp-warning-text)' } : undefined}>{ageText(payer.oldest_days)}</span>
+                  {unpaid > 0 && (
+                    <>
+                      {unpaid} {unpaid === 1 ? 'sale' : 'sales'} · oldest{' '}
+                      <span style={late ? { color: 'var(--dp-warning-text)' } : undefined}>{ageText(payer.oldest_days)}</span>
+                    </>
+                  )}
+                  {unpaid > 0 && short > 0 && ' · '}
+                  {short > 0 && `${short} paid short`}
                 </span>
                 {payer.overdue_sales > 0 && (
                   <span className="mt-0.5 flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--dp-red-text)' }}>

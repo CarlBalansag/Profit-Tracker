@@ -168,19 +168,37 @@ describe('match_deposit: already recorded, and payer', () => {
 
   it('payer narrows both the check and the candidates, and EB never means eBay', async () => {
     addPlatform('eBay', P1);
-    addPlatform('My EB sales', P2);
+    addPlatform('Group two', P2);
     harness.db.cashoutConnection.push({ id: 'conn-eb', user_id: harness.ids.user, provider: 'eb', display_name: null, platform_id: P2, status: 'active' });
     addSale(paid('2026-10-07', 80, { platform_id: P1 }));
     const eb = addSale({ platform_id: P2, unit_price: 80 });
     const byEb = (await callTool('match_deposit', { amount: 80, date: '2026-10-08', payer: 'EB' })).data;
-    expect(byEb).toMatchObject({ payer_matched: ['My EB sales'], possible_duplicate: false });
+    expect(byEb).toMatchObject({ payer_matched: ['Group two'], possible_duplicate: false });
     expect(byEb.exact.map((c) => c.sale_ids)).toEqual([[eb]]);
-    expect((await callTool('match_deposit', { amount: 80, date: '2026-10-08', payer: 'ELECTRONICSBUYER' })).data.payer_matched).toEqual(['My EB sales']);
+    expect((await callTool('match_deposit', { amount: 80, date: '2026-10-08', payer: 'ELECTRONICSBUYER' })).data.payer_matched).toEqual(['Group two']);
     expect((await callTool('match_deposit', { amount: 80, date: '2026-10-08', payer: 'eba' })).data).toMatchObject({ payer_matched: ['eBay'], possible_duplicate: true });
     harness.db.cashoutConnection.length = 0;
     const none = await callTool('match_deposit', { amount: 80, payer: 'EB' });
     expect(none.isError).toBe(true);
     expect(none.data).toContain('Known: ');
+  });
+
+  it('a new deposit is not a duplicate of one unit inside a bigger referenced deposit', async () => {
+    const ref = { payout_account: 'Chase', paid_reference: 'ACH 9' };
+    for (let i = 0; i < 3; i++) addSale(paid('2026-10-07', 65, ref));
+    const fresh = addSale({ unit_price: 65 });
+    const { data } = await callTool('match_deposit', { amount: 65, date: '2026-10-08' });
+    expect(data).toMatchObject({ possible_duplicate: false, already_recorded: [] });
+    expect(data.exact[0].sale_ids).toEqual([fresh]);
+    expect(data.part_of_other_deposits[0]).toMatchObject({ total_amount: 65, recorded_deposit_total: 195 });
+    expect((await callTool('match_deposit', { amount: 130, date: '2026-10-08' })).data.possible_duplicate).toBe(false);
+    expect((await callTool('match_deposit', { amount: 195, date: '2026-10-08' })).data.possible_duplicate).toBe(true);
+  });
+
+  it('reads EB in a group name that no connection is linked to', async () => {
+    addPlatform('EB (ElectronicsBuyer)', P1);
+    addSale({ platform_id: P1 });
+    expect((await callTool('match_deposit', { amount: 100, payer: 'eb' })).data.payer_matched).toEqual(['EB (ElectronicsBuyer)']);
   });
 
   it('puts one payer before a mix, and returns at most max_results', async () => {
@@ -219,6 +237,9 @@ describe('money owed is the same in every tool', () => {
     expect(flow.unsold_inventory_cost).toBe(flow.on_hand_value);
     expect(todos.waiting_payments.reduce((t, p) => t + p.total, 0)).toBe(160);
     expect(todos.waiting_payments_summary).toMatchObject({ filtered_total: 160, on_the_way_total: 273, all_unpaid_total: 433, all_unpaid_sale_count: 4 });
+    // The $20 short part is owed, but only the two unpaid sales can be overdue.
+    expect(todos.waiting_payments[0]).toMatchObject({ sales: 3, short_paid_sales: 1 });
+    expect(todos.waiting_payments[0].overdue_sales).toBeLessThanOrEqual(2);
     expect(todos.waiting_payments_summary.filter_applied).toMatch(/taken in/);
   });
 });

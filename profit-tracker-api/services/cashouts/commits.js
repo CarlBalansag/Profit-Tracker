@@ -11,6 +11,7 @@
 // tools and Log Purchase all get the same rules.
 const { dealEndOf, dealClosedReason } = require('./dealEnds');
 const { dealDetails } = require('./dealDetails');
+const { cashoutName } = require('./cashoutName');
 const { itemPrices } = require('./dealPresenter');
 const prisma = require('../../prisma');
 const { decryptKey } = require('./crypto');
@@ -717,7 +718,7 @@ async function trackingChangedForSale(saleId, trackingNumber) {
   return {
     commitment_id: record.id,
     tracking_number: value,
-    cashout: record.connection?.display_name || record.connection?.provider || 'the cashout',
+    cashout: cashoutName(record.connection) || 'the cashout',
     account: record.sale?.inventory?.account?.name || null,
   };
 }
@@ -736,7 +737,7 @@ async function lowerOfferForSale(saleId) {
   const total = group && group.externalId === record.external_commitment_id ? group.total : record.quantity;
   return {
     commitment_id: record.id,
-    cashout: record.connection?.display_name || record.connection?.provider || 'the cashout',
+    cashout: cashoutName(record.connection) || 'the cashout',
     quantity: record.quantity,
     account: record.sale?.inventory?.account?.name || null,
     total,

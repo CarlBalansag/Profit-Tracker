@@ -85,9 +85,9 @@ function profitReport({ sales, expenses }, {
     const unpaid = payoutStatus(sale) === 'unpaid';
     const econ = saleEconomics(sale.inventory, sale);
     // An unpaid sale has no payout date, so a report by payout date can't
-    // place it: it is counted in unpaid_left_out instead of vanishing.
+    // place it: it is counted in unpaid_left_out, by its sale date.
     if (unpaid && (!includeUnpaid || dateBasis === 'payout_date')) {
-      if (dateBasis === 'payout_date' || inside(dayOf(sale.sale_date))) {
+      if (inside(dayOf(sale.sale_date))) {
         leftOut.sale_count += 1;
         leftOut.net_revenue = leftOut.net_revenue.plus(econ.revenue);
       }

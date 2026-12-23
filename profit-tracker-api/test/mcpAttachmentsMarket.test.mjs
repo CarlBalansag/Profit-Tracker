@@ -248,7 +248,7 @@ describe('get_cashflow_summary market fields', () => {
   it('keeps the original fields and their values on the base fixture', async () => {
     const { data } = await callTool('get_cashflow_summary');
     expect(Object.keys(data)).toEqual([
-      'owed_to_me', 'coming_back', 'spent', 'on_hand_value', 'by_buyer',
+      'owed_to_me', 'unpaid_receivables', 'owed_now', 'on_the_way', 'unpaid_sale_count', 'unsold_inventory_cost', 'coming_back', 'spent', 'on_hand_value', 'by_buyer',
       'market_value_on_hand', 'priced_cost_basis', 'unrealized_profit', 'unpriced_items',
     ]);
     expect(data.spent).toBe(520);
