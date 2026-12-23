@@ -869,6 +869,23 @@ describe('friends feed', () => {
     expect(all.map((item) => item.id)).toEqual(feedOrder(all));
   });
 
+  it('splits two items at the same moment across pages without losing either', async () => {
+    await sixtyItems();
+    // One newer item, so page 1 (50) ends on the first of a tied buy and sale.
+    await addBuy(OWNER, 'Newest Buy', { date: noonDaysAgo(0) });
+    const pages = await walkFeed();
+    expect(pages.map((page) => page.items.length)).toEqual([50, 11]);
+    const [first, second] = pages;
+    const lastOfFirst = first.items[49];
+    const firstOfSecond = second.items[0];
+    expect(lastOfFirst.date).toBe(firstOfSecond.date);
+    expect(new Set([lastOfFirst.kind, firstOfSecond.kind])).toEqual(new Set(['buy', 'sale']));
+    const all = pages.flatMap((page) => page.items);
+    expect(all).toHaveLength(61);
+    expect(new Set(all.map((item) => item.id)).size).toBe(61);
+    expect(all.map((item) => item.id)).toEqual(feedOrder(all));
+  });
+
   it('drops a person who pauses between pages', async () => {
     await sixtyItems();
     const first = await view.feedFor(db, VIEWER);
@@ -967,6 +984,41 @@ describe('friends board', () => {
       { handle: 'jordan', display_name: 'Jordan Reyes', you: true, profit: 0, roi: 0, units_sold: 0 },
       { handle: 'maya', display_name: 'Maya Chen', you: false, profit: -20, roi: -20, units_sold: 1 },
     ]);
+  });
+
+  // Counts db.sales.findMany calls made through it.
+  const countingSales = () => {
+    const calls = { sales: 0 };
+    const sales = new Proxy(db.sales, {
+      get(target, key) {
+        if (key === 'findMany') return (...args) => { calls.sales += 1; return target.findMany(...args); };
+        const value = target[key];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const counted = new Proxy(db, {
+      get(target, key) {
+        if (key === 'sales') return sales;
+        const value = target[key];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    return { counted, calls };
+  };
+
+  it("reads everyone's sales in one query, however many people are ranked", async () => {
+    await db.follow.update({ where: { follower_id_followee_id: { follower_id: VIEWER, followee_id: STRANGER } }, data: { share_profit: true } });
+    await setSettings(STRANGER, { buy_delay_minutes: 60 });
+    await sell(OWNER, '2026-12-10', { cost: 80, price: 190 });
+    await sell(STRANGER, '2026-12-12', { cost: 10, price: 60 });
+    await sell(STRANGER, '2026-12-22', { cost: 10, price: 900, created: new Date(NOW.getTime() - 30 * MINUTE) });
+    await sell(VIEWER, '2026-12-11', { cost: 60, price: 100, created: new Date(NOW.getTime() - 5 * MINUTE) });
+
+    const { counted, calls } = countingSales();
+    const board = await view.boardFor(counted, VIEWER, 'month', NOW);
+    expect(calls.sales).toBe(1);
+    expect(board.rows.map((r) => [r.handle, r.profit, r.units_sold])).toEqual([['maya', 110, 1], ['dev', 50, 1], ['jordan', 40, 1]]);
+    expect(board.not_ranked).toEqual([]);
   });
 
   it('shows no rows when nobody shares profit', async () => {

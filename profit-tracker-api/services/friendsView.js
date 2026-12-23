@@ -402,6 +402,21 @@ async function summaryFor(db, viewerId, ownerId, now = new Date()) {
 const byName = (a, b) => String(a.display_name || '').localeCompare(String(b.display_name || ''));
 const boardRow = (person, you, totals) => ({ ...person, you, profit: totals.profit, roi: totals.roi, units_sold: totals.units });
 
+// Realized sales in [from, toExclusive) for several people at once, by
+// owner: one query however many people, with the same rows salesIn reads.
+async function salesByOwner(db, ownerIds, from, toExclusive) {
+  const rows = await db.sales.findMany({
+    where: { inventory: { user_id: { in: ownerIds } }, sale_date: { gte: from, lt: toExclusive } },
+    include: SALE_INCLUDE,
+  });
+  const byOwner = new Map(ownerIds.map((id) => [id, []]));
+  for (const row of rows) {
+    const sale = exactSale(row);
+    if (isRealizedSale(sale)) byOwner.get(sale.inventory.user_id)?.push(sale);
+  }
+  return byOwner;
+}
+
 // The viewer and everyone they follow who shares profit with them, ranked
 // by profit for the UTC week (from Monday), month or year. People who don't
 // share profit (or are paused) are named in not_ranked; nobody's cost is
@@ -412,16 +427,18 @@ async function boardFor(db, viewerId, period = 'month', now = new Date()) {
   const ranked = people.filter((p) => p.shares.profit);
   const notRanked = people.filter((p) => !p.shares.profit).map(personOf).sort(byName);
   if (!ranked.length) return { period, rows: [], not_ranked: notRanked };
-  const [me, mySales, ...theirs] = await Promise.all([
+  const [me, sales] = await Promise.all([
     db.user.findUnique({ where: { id: viewerId }, select: { handle: true, display_name: true } }),
-    salesIn(db, viewerId, from, toExclusive),
-    ...ranked.map(async (p) => {
-      const cutoff = delayCutoff(p.settings, now);
-      const sales = (await salesIn(db, p.owner.id, from, toExclusive)).filter((s) => new Date(s.inventory.created_at) <= cutoff);
-      return boardRow(personOf(p), false, profitOf(sales));
-    }),
+    salesByOwner(db, [viewerId, ...ranked.map((p) => p.owner.id)], from, toExclusive),
   ]);
-  const rows = [boardRow({ handle: me?.handle ?? null, display_name: me?.display_name ?? null }, true, profitOf(mySales)), ...theirs]
+  // Each person's buy delay hides their fresh buys' sales here too; your own
+  // row is yours, so nothing of it is hidden.
+  const theirs = ranked.map((p) => {
+    const cutoff = delayCutoff(p.settings, now);
+    const shown = sales.get(p.owner.id).filter((s) => new Date(s.inventory.created_at) <= cutoff);
+    return boardRow(personOf(p), false, profitOf(shown));
+  });
+  const rows = [boardRow({ handle: me?.handle ?? null, display_name: me?.display_name ?? null }, true, profitOf(sales.get(viewerId))), ...theirs]
     .sort((a, b) => (b.profit - a.profit) || byName(a, b));
   return { period, rows, not_ranked: notRanked };
 }
