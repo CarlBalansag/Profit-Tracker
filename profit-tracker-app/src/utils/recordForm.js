@@ -62,6 +62,17 @@ export function writtenFields(entry) {
   return out;
 }
 
+// Where the record is today, whatever step this change was:
+// "On Hand, 1 of 2 sold", or a sale's own status. '' when it isn't known.
+export function currentStatusText(entry) {
+  const { purchase, sale } = entry.record || {};
+  if (sale) return displayLabel(sale.workflow_status);
+  if (!purchase) return '';
+  if (purchase.cancelled) return 'Cancelled';
+  const { sold_qty: sold, kept_qty: kept } = purchase;
+  return [displayLabel(purchase.receiving_status), sold > 0 ? `${sold} of ${kept} sold` : ''].filter(Boolean).join(', ');
+}
+
 // True when there's a purchase or sale to draw for this change.
 export function hasRecordForm(entry) {
   if (entry.record) return true;

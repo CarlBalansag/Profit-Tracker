@@ -116,6 +116,83 @@ describe('Amazon shipped without tracking', () => {
     expect(await prisma.activityLog.count({ where: { source: 'email', record_id: r.id } })).toBe(0);
   });
 
+  const UPS = '1Z999AA10123456784';
+  const step = (r, action) => prisma.activityLog.findFirst({ where: { record_id: r.id, detail: { path: ['action'], equals: action }, reverts_id: null } });
+
+  it('a sold-out purchase is not moved to Inbound; a tracking number is still saved', async () => {
+    const bare = await row({ qty_on_hand: 0 });
+    const numbered = await row({ qty_on_hand: 0 });
+    const own = await row({ qty_on_hand: 0, tracking_number: 'MINE' });
+    const partly = await row({ qty_on_hand: 1 });
+    await linkedOrder([bare]);
+    await linkedOrder([numbered, own, partly], { merchant: 'target', order_number: '902000000000001', tracking_numbers: [UPS] });
+    await run();
+    const state = async (r) => { const x = await rowOf(r); return [x.receiving_status, x.tracking_number]; };
+    expect(await state(bare)).toEqual(['PURCHASED', null]);
+    expect(await state(numbered)).toEqual(['PURCHASED', UPS]);
+    expect(await state(own)).toEqual(['PURCHASED', 'MINE']);
+    expect(await state(partly)).toEqual(['INBOUND', UPS]);
+    const saved = await prisma.activityLog.findFirst({ where: { record_id: numbered.id } });
+    await require('../services/activityLog.js').undoActivity(user.id, saved.id);
+    expect(await state(numbered)).toEqual(['PURCHASED', null]);
+    // The To-Do's own number follows the same rule.
+    const o = await prisma.emailOrder.findFirst({ where: { merchant: 'amazon' } });
+    expect((await send('POST', `/api/email/orders/${o.id}/tracking`, { tracking_number: UPS })).body).toEqual({ updated: 1 });
+    expect(await state(bare)).toEqual(['PURCHASED', UPS]);
+  });
+
+  it('a step the purchase moved past leaves To check, and comes back when the later step is reverted', async () => {
+    const { toConfirmCount, revertEntry } = require('../services/automation.js');
+    const r = await row();
+    const untouched = await row();
+    await linkedOrder([r], { status: 'delivered', merchant: 'target', order_number: '902000000000002', tracking_numbers: [UPS] });
+    await linkedOrder([untouched], { merchant: 'target', order_number: '902000000000003', tracking_numbers: ['1Z999AA10123456785'] });
+    await run();
+    expect((await rowOf(r)).receiving_status).toBe('ON_HAND');
+    expect(await step(r, 'add_tracking')).toMatchObject({ review_state: 'confirmed', review_via: 'replaced' });
+    expect((await step(r, 'mark_delivered')).review_state).toBeNull();
+    expect((await step(untouched, 'add_tracking')).review_state).toBeNull();
+
+    await revertEntry(user.id, (await step(r, 'mark_delivered')).id);
+    expect((await rowOf(r)).receiving_status).toBe('INBOUND');
+    expect(await step(r, 'add_tracking')).toMatchObject({ review_state: null, review_via: null });
+
+    // The user moving it themselves counts too, and what they checked stays as they left it.
+    const before = await toConfirmCount(user.id);
+    expect((await send('POST', `/api/inventory/${untouched.id}/actions/mark_on_hand`, {})).status).toBe(200);
+    expect(await step(untouched, 'add_tracking')).toMatchObject({ review_via: 'replaced' });
+    expect(await toConfirmCount(user.id)).toBe(before - 1);
+  });
+
+  it('the migration clears only waiting steps whose record has moved on', async () => {
+    const { readFileSync } = await import('node:fs');
+    const sql = readFileSync(new URL('../prisma/migrations/20261222200000_clear_replaced_steps/migration.sql', import.meta.url), 'utf8');
+    const moved = await row({ receiving_status: 'ON_HAND' });
+    const still = await row({ receiving_status: 'INBOUND' });
+    const sale = await prisma.sales.create({ data: { inventory_id: moved.id, quantity: 1, unit_price: 30, sale_date: new Date(), workflow_type: 'CASHOUT', workflow_status: 'PAID' } });
+    const add = (record_id, record_type, to, extra = {}) => prisma.activityLog.create({ data: { user_id: user.id, kind: 'status', record_type, record_id, source: 'email', detail: { action: 'x', from: 'PURCHASED', to }, ...extra } });
+    const old = await add(moved.id, 'purchase', 'INBOUND');
+    const oldSale = await add(sale.id, 'sale', 'OUTBOUND');
+    const keep = [await add(moved.id, 'purchase', 'ON_HAND'), await add(still.id, 'purchase', 'INBOUND'), await add(sale.id, 'sale', 'PAID'), await add(moved.id, 'purchase', 'INBOUND', { source: 'web' })];
+    const mine = await add(moved.id, 'purchase', 'INBOUND', { review_state: 'confirmed', review_via: 'one' });
+    for (const statement of sql.split(';').filter((x) => /UPDATE/.test(x))) await prisma.$executeRawUnsafe(statement);
+    const via = async (e) => (await prisma.activityLog.findUnique({ where: { id: e.id } })).review_via;
+    expect([await via(old), await via(oldSale), await via(mine)]).toEqual(['replaced', 'replaced', 'one']);
+    for (const e of keep) expect(await via(e)).toBeNull();
+    await prisma.sales.deleteMany({});
+  });
+
+  it('the Details window gets the purchase as it is today', async () => {
+    const r = await row({ receiving_status: 'ON_HAND', qty_on_hand: 1 });
+    await prisma.sales.create({ data: { inventory_id: r.id, quantity: 1, unit_price: 30, sale_date: new Date(), workflow_type: 'CASHOUT', workflow_status: 'OUTBOUND' } });
+    await prisma.sales.create({ data: { inventory_id: r.id, quantity: 1, unit_price: 30, sale_date: new Date(), workflow_type: 'CASHOUT', workflow_status: 'CANCELLED' } });
+    const entry = { id: 'e', kind: 'status', record_type: 'purchase', record_id: r.id, source: 'carrier', detail: { to: 'INBOUND' } };
+    const { attachRecords } = require('../services/email/review.js');
+    expect((await attachRecords(user.id, [entry]))[0].record.purchase).toMatchObject({ receiving_status: 'ON_HAND', sold_qty: 1, kept_qty: 2, cancelled: false });
+    expect((await attachRecords(other.id, [entry]))[0].record).toBeUndefined();
+    await prisma.sales.deleteMany({});
+  });
+
   it('a purchase already On Hand is left alone', async () => {
     const r = await row({ receiving_status: 'ON_HAND' });
     await linkedOrder([r]);
@@ -306,7 +383,7 @@ describe('Amazon shipped without tracking', () => {
       const o = await linkedOrder([a], { status: 'delivered', tracking_numbers: ['1ZEXAMPLE0000001'] });
       await run();
       expect((await prisma.sales.findUnique({ where: { id: sale.id } })).workflow_status).toBe('DELIVERED_TO_PROVIDER');
-      expect(await rowOf(a)).toMatchObject({ receiving_status: 'INBOUND', qty_on_hand: 0, qty_purchased: 2 });
+      expect(await rowOf(a)).toMatchObject({ receiving_status: 'PURCHASED', qty_on_hand: 0, qty_purchased: 2 });
       expect((await prisma.emailOrder.findUnique({ where: { id: o.id } })).attention).toBeNull();
       expect((await listTodos(prisma, user.id, '2026-11-30')).items.find((t) => t.key === `email-delivered_away:${o.id}`)).toBeUndefined();
     } finally {

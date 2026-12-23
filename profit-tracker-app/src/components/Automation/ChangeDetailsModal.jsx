@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ArrowRight, ExternalLink, Mail, X } from 'lucide-react';
 import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { changeDetails } from '../../utils/changeDetails';
-import { hasRecordForm } from '../../utils/recordForm';
+import { currentStatusText, hasRecordForm } from '../../utils/recordForm';
 import RecordForm from './RecordForm';
 
 // Details of one automatic change, laid out like the Review & link window:
@@ -119,6 +119,7 @@ export default function ChangeDetailsModal({ entry, change, actions, why, onClos
   if (!entry) return null;
   const { sections, note } = changeDetails(entry);
   const asForm = hasRecordForm(entry);
+  const now = currentStatusText(entry);
 
   // Into the workspace root (as Cashout's modals do), above the sidebar and
   // with the theme's variables.
@@ -145,6 +146,11 @@ export default function ChangeDetailsModal({ entry, change, actions, why, onClos
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          {now && (
+            <p className="rounded-xl bg-white/[0.03] px-3.5 py-2.5 text-sm text-gray-300">
+              Now: <span className="font-semibold text-[var(--dp-text-primary)]">{now}</span>
+            </p>
+          )}
           {why && <p className="text-sm text-gray-300 [overflow-wrap:anywhere]">Why: {why}</p>}
           {entry.purchase?.placeholder && onName && <NameForm purchase={entry.purchase} busy={busy} onName={onName} />}
           {entry.email_source && <SourceEmail source={entry.email_source} />}

@@ -27,11 +27,13 @@ export const isOpen = (entry) => !entry.review_state && !entry.undone_at;
 // undone within Undo's window. Ones already undone can't.
 // The sync's own repair (taking back an On Hand) isn't offered: undoing it would
 // put the cash-out item On Hand again. Undo the cash-out delivery instead.
-export const canUndo = (entry) => !takenBack(entry) && entry.review_via !== 'repair' && entry.detail?.action !== 'carrier_problem' && (entry.kind === 'event' || entry.undo_state === 'available');
+// A step the record has since moved past isn't either: only its latest step
+// can be taken back.
+export const canUndo = (entry) => !takenBack(entry) && entry.review_via !== 'repair' && entry.review_via !== 'replaced' && entry.detail?.action !== 'carrier_problem' && (entry.kind === 'event' || entry.undo_state === 'available');
 export const takenBack = (entry) => entry.review_state === 'rejected' || Boolean(entry.undone_at);
 
 // How a change in Done was marked as looking right.
-const VIA_TEXT = { one: 'You checked it', all: 'All look right', link: 'You linked it', repair: 'Fixed by a later sync' };
+const VIA_TEXT = { one: 'You checked it', all: 'All look right', link: 'You linked it', repair: 'Fixed by a later sync', replaced: 'Moved on since' };
 export const confirmedVia = (entry) => VIA_TEXT[entry.review_via] || 'Looks right';
 
 export const dayKey = (iso) => new Date(iso).toDateString();

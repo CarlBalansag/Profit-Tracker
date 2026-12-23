@@ -96,7 +96,43 @@ async function write(tx, userId, { kind, recordType, recordId, detail, source = 
     },
   });
   if (revertsId) await markUndone(tx, userId, revertsId, entry.id);
+  await settleReplacedSteps(tx, userId, entry);
   return entry;
+}
+
+// The status each purchase or sale in this entry was left at.
+function statusMoves(entry) {
+  const d = entry.detail || {};
+  if (entry.kind === 'status') return d.to && d.from !== d.to ? [{ type: entry.record_type, id: entry.record_id, status: d.to }] : [];
+  if (entry.kind !== 'change') return [];
+  return (d.rows || []).flatMap((row) => {
+    const status = row.model === 'inventory' ? row.fields?.receiving_status?.after : row.model === 'sales' ? row.fields?.workflow_status?.after : null;
+    return row.op === 'update' && status ? [{ type: row.model === 'sales' ? 'sale' : 'purchase', id: row.id, status }] : [];
+  });
+}
+
+// An automatic step waiting on the Automation page ("Inbound") is out of date
+// once its record moves on ("On Hand"), whoever moved it: it goes to Done as
+// 'replaced', so only the step the record is at now asks to be checked. An
+// undo that brings the record back to that step asks about it again.
+async function settleReplacedSteps(tx, userId, entry) {
+  const moves = new Map(statusMoves(entry).map((m) => [`${m.type}:${m.id}`, m.status]));
+  if (!moves.size) return;
+  const steps = await tx.activityLog.findMany({
+    where: { user_id: userId, kind: 'status', source: { in: AUTO_SOURCES }, undone_at: null, record_id: { in: [...new Set([...moves.keys()].map((k) => k.slice(k.indexOf(':') + 1)))] } },
+    orderBy: { created_at: 'desc' },
+  });
+  const replaced = [];
+  const reopened = new Map();
+  for (const step of steps) {
+    const key = `${step.record_type}:${step.record_id}`;
+    if (step.id === entry.id || !moves.has(key)) continue;
+    const current = step.detail?.to === moves.get(key);
+    if (!step.review_state && !current) replaced.push(step.id);
+    if (entry.reverts_id && current && step.review_via === 'replaced' && !reopened.has(key)) reopened.set(key, step.id);
+  }
+  if (replaced.length) await tx.activityLog.updateMany({ where: { id: { in: replaced }, user_id: userId }, data: { review_state: 'confirmed', reviewed_at: new Date(), review_via: 'replaced' } });
+  if (reopened.size) await tx.activityLog.updateMany({ where: { id: { in: [...reopened.values()] }, user_id: userId }, data: { review_state: null, reviewed_at: null, review_via: null } });
 }
 
 const refundSnapshot = (refund) => ({
