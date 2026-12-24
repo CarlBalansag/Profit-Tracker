@@ -309,6 +309,28 @@ export const usePaidBills = () => useQuery({
   queryFn: () => fetcher('/api/creditcard/paid-bills'),
 });
 
+// Every credit card's bills. Without a month: each card's next bill and any
+// still open; with one: the bills due that month.
+export const useCardBills = (month = null) => useQuery({
+  queryKey: ['creditcard', 'bills', month || 'now'],
+  queryFn: () => fetcher(`/api/creditcard/bills?today=${localToday()}${month ? `&month=${month}` : ''}`),
+});
+
+// What a changed bill shows on: this page, the To-Do list and Activity.
+export const refreshCardBills = (qc) => {
+  for (const key of ['creditcard', 'dashboard', 'todos', 'activity', 'payment-methods']) qc.invalidateQueries({ queryKey: [key] });
+};
+
+export const useCardBillMutations = () => {
+  const qc = useQueryClient();
+  const options = (mutationFn) => ({ mutationFn, onSettled: () => refreshCardBills(qc) });
+  return {
+    pay: useMutation(options((data) => jsonRequest('/api/creditcard/payments', 'POST', { ...data, today: localToday() }))),
+    remove: useMutation(options((id) => jsonRequest(`/api/creditcard/payments/${encodeURIComponent(id)}`, 'DELETE'))),
+    setBill: useMutation(options((data) => jsonRequest('/api/creditcard/bills', 'PUT', { ...data, today: localToday() }))),
+  };
+};
+
 // What the catalog knows about the given cards (issuer, network, artwork).
 export const useCardFaces = (ids = []) => useQuery({
   queryKey: ['creditcard', 'faces', ids.join(',')],
@@ -579,6 +601,7 @@ export const useTodoState = () => {
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ['todos'] });
       qc.invalidateQueries({ queryKey: ['creditcard', 'paid-bills'] });
+      qc.invalidateQueries({ queryKey: ['creditcard', 'bills'] });
     },
   });
 };

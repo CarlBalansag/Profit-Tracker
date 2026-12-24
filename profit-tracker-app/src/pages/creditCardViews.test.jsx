@@ -6,8 +6,11 @@ import CreditCard from './CreditCard';
 
 globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
 
-const mocks = vi.hoisted(() => ({ dashboard: null, flow: null, paid: null, methods: null, mutateAsync: vi.fn(), toast: { success: vi.fn(), error: vi.fn() } }));
+const mocks = vi.hoisted(() => ({ dashboard: null, flow: null, paid: null, methods: null, bills: null, mutateAsync: vi.fn(), pay: vi.fn(), remove: vi.fn(), setBill: vi.fn(), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('../hooks/useApi', () => ({
+  useCardBills: () => ({ data: mocks.bills }),
+  useCardBillMutations: () => ({ pay: { mutateAsync: mocks.pay }, remove: { mutateAsync: mocks.remove }, setBill: { mutateAsync: mocks.setBill } }),
+  refreshCardBills: vi.fn(),
   useCreditCard: () => ({ data: mocks.dashboard, isLoading: false }),
   useCashFlow: () => ({ data: mocks.flow }),
   usePaymentMethods: () => ({ data: mocks.methods }),
@@ -41,6 +44,7 @@ beforeEach(() => {
   mocks.flow = { cards: [{ id: 'a', balance: 250, statementBalance: 200, statementOpen: true, statementDue: dueDate() }] };
   mocks.methods = [method('a'), method('b', [{ store: 'Best Buy', rate: 5 }])];
   mocks.paid = { bills: [] };
+  mocks.bills = undefined;
 });
 afterEach(cleanup);
 

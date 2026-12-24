@@ -363,3 +363,39 @@
 /* Animations turned off in Settings > Appearance. */
 .cc-page:not([data-play]) *, .cc-sheet-back:not([data-play]) * { transition-duration: 0s !important; animation-duration: 0s !important; }
 .cc-page:not([data-play]) .cf-tilt { transform: none !important; }
+
+/* Card bills: the strip on top, and each card's bill in its details */
+.cc-bills { padding: 16px 18px; margin-bottom: 16px; }
+.cc-bills h2 { font-size: 15px; font-weight: 600; }
+.cc-bills header p { margin-top: 2px; font-size: 13px; color: var(--dp-text-muted); }
+.cc-bills-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 16px; margin-top: 14px; }
+.cc-bills-tiles dt { font-size: 12px; font-weight: 600; color: var(--dp-text-muted); }
+.cc-bills-tiles dd { margin-top: 3px; font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.cc-bills-tiles small { display: block; margin-top: 1px; font-weight: 400; letter-spacing: 0; }
+.cc-bills-progress { display: flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 13px; }
+.cc-bills-progress .cc-paybar { flex: 1; }
+.cc-bills-progress b { flex: none; font-variant-numeric: tabular-nums; }
+.cc-paybar { display: flex; gap: 2px; height: 8px; border-radius: 9px; background: var(--dp-border-hover); overflow: hidden; }
+.cc-paybar span { display: block; height: 100%; flex: none; transition: width 0.4s; }
+.cc-pay-reselling { background: var(--dp-green-text); }
+.cc-pay-personal { background: var(--dp-accent-text); }
+.cc-pay-other { background: var(--dp-text-muted); }
+.cc-paykey { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--dp-text-secondary); font-variant-numeric: tabular-nums; }
+.cc-paykey li { display: inline-flex; align-items: center; gap: 6px; }
+.cc-paykey i { width: 8px; height: 8px; border-radius: 3px; }
+.cc-billpanel { display: grid; gap: 14px; }
+.cc-details .cc-billpanel h3 { margin: 0 0 -4px; }
+.cc-bill { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--dp-border); border-radius: 12px; }
+.cc-bill-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--dp-text-secondary); }
+.cc-bill-progress { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; margin-bottom: -4px; }
+.cc-payments-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--dp-text-secondary); font-size: 13px; cursor: pointer; }
+.cc-payments-toggle[aria-expanded="true"] .cc-chev { transform: rotate(180deg); }
+.cc-payments li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--dp-border); font-size: 13px; }
+.cc-payments li > div { min-width: 0; }
+.cc-payments li p { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-variant-numeric: tabular-nums; }
+.cc-payments li small { display: block; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .cc-bills { padding: 14px; }
+  .cc-bills-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cc-bills-tiles dd { font-size: 17px; }
+}

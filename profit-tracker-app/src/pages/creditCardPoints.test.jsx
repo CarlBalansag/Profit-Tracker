@@ -8,6 +8,7 @@ globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
 const mocks = vi.hoisted(() => ({ card: null }));
 vi.mock('../hooks/useApi', () => ({
   useCreditCard: () => ({ data: mocks.card, isLoading: false }),
+  useCardBills: () => ({}),
   useTodos: () => ({}),
   useTodoState: () => ({}),
   usePaidBills: () => ({}),

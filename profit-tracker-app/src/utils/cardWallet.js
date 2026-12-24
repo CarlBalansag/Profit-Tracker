@@ -3,6 +3,7 @@
 // (today's balances), Payment Methods (rewards and limits), the catalog faces
 // and the bills marked paid. A value the app doesn't have stays null and is
 // shown as missing, never guessed.
+import { markedByHand } from './cardBills';
 import { daysUntilDue, dueDateLabel, nextDueDate } from './cardDueDates';
 import { cleanCardName, formatEarnRate, pointsFromDollars, pointsUnit } from './cardRewards';
 import { localToday } from './returnWindow';
@@ -69,7 +70,7 @@ export const storeSuggestions = (methods, platforms) => [...new Set([
 // ─── Cards ────────────────────────────────────────────────────────────────────
 export const billKey = (cardId, dueDate) => `card-due:${cardId}:${dueDate}`;
 
-export function buildCards({ dashboard, cashflow, methods, catalog, paidBills, now = new Date() }) {
+export function buildCards({ dashboard, cashflow, methods, catalog, paidBills, bills, monthBills = bills, now = new Date() }) {
   const byId = (list) => new Map((list || []).map((x) => [x.id, x]));
   const flow = byId(cashflow?.cards);
   const method = byId(methods);
@@ -86,10 +87,15 @@ export function buildCards({ dashboard, cashflow, methods, catalog, paidBills, n
     const due = nextDueDate(d.due_day, now);
     const dueDate = due ? localToday(due) : null;
     // The bill for the next due date: only when that statement has closed.
-    const bill = f?.statementOpen && f.statementDue === dueDate && f.statementBalance > 0 ? f.statementBalance : null;
-    const billPaid = Boolean(dueDate && paid.has(`${d.id} ${dueDate}`));
-    // A bill marked paid is no longer part of what the card carries.
-    const balance = f ? (billPaid && bill !== null ? round2(f.balance - bill) : f.balance) : null;
+    const estimate = f?.statementOpen && f.statementDue === dueDate && f.statementBalance > 0 ? f.statementBalance : null;
+    // What was recorded about that bill wins over the estimate.
+    const recorded = (bills || []).find((b) => b.payment_method_id === d.id && dueDate && b.due_date === dueDate) || null;
+    const known = recorded && recorded.statement_balance !== null;
+    const bill = known ? positive(recorded.remaining_due) : estimate;
+    const billPaid = recorded ? recorded.status === 'paid' : Boolean(dueDate && paid.has(`${d.id} ${dueDate}`));
+    // A bill marked paid is no longer part of what the card carries. The balance
+    // is an estimate from tracked charges, so it only ever loses the estimate.
+    const balance = f ? (billPaid && estimate !== null ? round2(f.balance - estimate) : f.balance) : null;
     const pct = positive(d.min_payment_pct);
     return {
       id: d.id,
@@ -120,7 +126,7 @@ export function buildCards({ dashboard, cashflow, methods, catalog, paidBills, n
       available: limit !== null && balance !== null ? round2(limit - balance) : null,
       utilization: limit !== null && balance !== null ? Math.max(0, (balance / limit) * 100) : null,
       // Without a close day the app only knows a calendar month, not a statement.
-      statementBalance: f && d.statement_close_day ? f.statementBalance : null,
+      statementBalance: known ? recorded.statement_balance : f && d.statement_close_day ? f.statementBalance : null,
       closeDay: d.statement_close_day || null,
       dueDay: d.due_day || null,
       dueDate,
@@ -128,6 +134,10 @@ export function buildCards({ dashboard, cashflow, methods, catalog, paidBills, n
       dueLabel: d.due_day ? dueDateLabel(d.due_day, now) : null,
       bill,
       billPaid,
+      canUnmark: billPaid && (recorded ? markedByHand(recorded) : true),
+      // The next bill, and the ones the chosen month lists.
+      nextBill: recorded || (bills || []).find((b) => b.payment_method_id === d.id && b.status === 'unconfigured') || null,
+      bills: (monthBills || []).filter((b) => b.payment_method_id === d.id),
       payNext: false,
       source: d,
     };

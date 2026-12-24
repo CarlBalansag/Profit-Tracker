@@ -7,8 +7,10 @@ import { NONE, dueText, money, utilText } from './format';
 import { useArtwork } from './useArtwork';
 
 export function DueChip({ card, short = false }) {
-  if (card.dueInDays === null) return <span className="cc-chip cc-chip-none">No due date</span>;
+  if (card.dueInDays === null) return <span className="cc-chip cc-chip-none">{card.nextBill ? 'Unconfigured' : 'No due date'}</span>;
+  if (card.nextBill?.statement_balance === 0) return <span className="cc-chip cc-tone-green">$0 Statement</span>;
   if (card.billPaid) return <span className="cc-chip cc-tone-green">Paid</span>;
+  if (card.nextBill?.status === 'partial') return <span className="cc-chip cc-tone-amber" title={dueText(card)}>Partial{!short && ` · due ${card.dueLabel}`}</span>;
   return (
     <span className={`cc-chip cc-tone-${dueTone(card.dueInDays)}`} title={card.dueLabel}>
       {short ? (card.dueInDays === 0 ? 'Today' : card.dueLabel) : dueText(card)}

@@ -43,6 +43,7 @@ vi.mock('../hooks/useApi', () => ({
   useCreditCard: () => load(),
   useTodos: () => ({}),
   useTodoState: () => ({}),
+  useCardBills: () => ({}),
   usePaidBills: () => ({}),
   useCardFaces: () => ({}),
   useCashoutReceived: () => ({}),

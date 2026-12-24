@@ -96,10 +96,10 @@ export const CustomCardModal = ({ isOpen, onClose, onAddCard, cardToEdit, defaul
     }
     const closeDay = parseInt(formData.statement_close_day);
     const dueDay = parseInt(formData.due_day);
-    if (formData.statement_close_day && (isNaN(closeDay) || closeDay < 1 || closeDay > 28))
-      newErrors.statement_close_day = 'Must be 1–28';
-    if (formData.due_day && (isNaN(dueDay) || dueDay < 1 || dueDay > 28))
-      newErrors.due_day = 'Must be 1–28';
+    if (formData.statement_close_day && (isNaN(closeDay) || closeDay < 1 || closeDay > 31))
+      newErrors.statement_close_day = 'Must be 1–31';
+    if (formData.due_day && (isNaN(dueDay) || dueDay < 1 || dueDay > 31))
+      newErrors.due_day = 'Must be 1–31';
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -367,7 +367,7 @@ export const CustomCardModal = ({ isOpen, onClose, onAddCard, cardToEdit, defaul
                   type="number" inputMode="decimal"
                   name="statement_close_day"
                   min="1"
-                  max="28"
+                  max="31"
                   placeholder="e.g. 15"
                   value={formData.statement_close_day}
                   onChange={handleChange}
@@ -381,7 +381,7 @@ export const CustomCardModal = ({ isOpen, onClose, onAddCard, cardToEdit, defaul
                   type="number" inputMode="decimal"
                   name="due_day"
                   min="1"
-                  max="28"
+                  max="31"
                   placeholder="e.g. 6"
                   value={formData.due_day}
                   onChange={handleChange}

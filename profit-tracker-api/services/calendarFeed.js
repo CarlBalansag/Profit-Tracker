@@ -13,6 +13,12 @@ function toDateStr(value) {
   return new Date(value).toISOString().slice(0, 10);
 }
 
+// A day of a month as a local Date; a day past the month's end (31 in
+// February) is its last day.
+function dayInMonth(year, month, day) {
+  return new Date(year, month, Math.min(day, new Date(year, month + 1, 0).getDate()));
+}
+
 function escapeIcs(value) {
   if (!value) return '';
   return String(value).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
@@ -97,7 +103,7 @@ async function buildCalendarFeed(userId) {
   creditPurchases.forEach((item) => {
     const purchase = new Date(item.purchase_date);
     const dueDate = item.payment_method?.due_day
-      ? new Date(purchase.getFullYear() + (purchase.getMonth() + 1 > 11 ? 1 : 0), (purchase.getMonth() + 1) % 12, item.payment_method.due_day)
+      ? dayInMonth(purchase.getFullYear() + (purchase.getMonth() + 1 > 11 ? 1 : 0), (purchase.getMonth() + 1) % 12, item.payment_method.due_day)
       : new Date(purchase.getTime() + 30 * 24 * 60 * 60 * 1000);
     const amount = (item.unit_purchase_cost * item.qty_purchased) + (item.sales_tax || 0) + (item.shipping_cost_inbound || 0);
     addEvent(`cc_due_${item.id}`, toDateStr(dueDate), `CC Due: ${item.product_name} ($${amount.toFixed(2)})`);
@@ -164,4 +170,4 @@ function queueCalendarFeed(userId) {
   entry.timer.unref?.();
 }
 
-module.exports = { buildCalendarFeed, getCalendarFeedUrl, publishCalendarFeed, queueCalendarFeed };
+module.exports = { dayInMonth, buildCalendarFeed, getCalendarFeedUrl, publishCalendarFeed, queueCalendarFeed };

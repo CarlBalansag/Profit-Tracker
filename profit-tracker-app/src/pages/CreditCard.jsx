@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { MotionConfig, motion } from 'motion/react';
 import { ChevronLeft, ChevronRight, CreditCard as CreditCardIcon, GalleryHorizontalEnd, LayoutGrid, Rows3, WalletCards } from 'lucide-react';
-import { useCardFaces, useCashFlow, useCreditCard, usePaidBills, usePaymentMethods, usePlatforms } from '../hooks/useApi';
+import { useCardBills, useCardFaces, useCashFlow, useCreditCard, usePaidBills, usePaymentMethods, usePlatforms } from '../hooks/useApi';
 import { PageLoader } from '../components/PageLoader';
 import LoadError from '../components/UI/LoadError';
 import CountUp from '../components/UI/CountUp';
 import DueSoonBanner from '../components/CreditCard/DueSoonBanner';
+import BillsSummary from '../components/CreditCard/BillsSummary';
 import BestCard, { BestCardAnswer } from '../components/CreditCard/BestCard';
 import CardDeck from '../components/CreditCard/CardDeck';
 import CardDetails from '../components/CreditCard/CardDetails';
@@ -78,6 +79,10 @@ function CreditCard() {
   const { data: cashflow } = useCashFlow();
   const { data: paid } = usePaidBills();
   const { data: platforms } = usePlatforms();
+  // The next bills always; a past month's own when one is chosen.
+  const pastMonth = selectedMonth === toMonthKey(new Date()) ? null : selectedMonth;
+  const { data: nextBills } = useCardBills();
+  const { data: monthBills } = useCardBills(pastMonth);
   const { data: faces } = useCardFaces(useMemo(() => artCatalogIds(methods), [methods]));
 
   // What this device remembers: the view, the sort and the cards' order.
@@ -100,7 +105,7 @@ function CreditCard() {
   }, [ready]);
 
   const catalogById = useMemo(() => new Map((faces?.cards || []).map((c) => [c.id, c])), [faces]);
-  const cards = useMemo(() => buildCards({ dashboard: data, cashflow, methods, catalog: faces?.cards, paidBills: paid?.bills }), [data, cashflow, methods, faces, paid]);
+  const cards = useMemo(() => buildCards({ dashboard: data, cashflow, methods, catalog: faces?.cards, paidBills: paid?.bills, bills: nextBills?.bills, monthBills: monthBills?.bills ?? (pastMonth ? [] : undefined) }), [data, cashflow, methods, faces, paid, nextBills, monthBills, pastMonth]);
   const searching = store.trim().length > 0;
   const shown = useMemo(() => (searching ? rankForStore(cards, store) : sortCards(cards, page.sort, page.order)), [cards, searching, store, page.sort, page.order]);
   const suggestions = useMemo(() => storeSuggestions(methods, platforms), [methods, platforms]);
@@ -177,6 +182,7 @@ function CreditCard() {
               </div>
             ) : (
               <>
+                <BillsSummary totals={monthBills?.totals} monthLabel={pastMonth && monthLabel} />
                 <Summary cards={cards} summary={data?.summary ?? {}} play={play} />
                 <div className="cc-toolbar">
                   <h2>Your cards <span>{shown.length}</span></h2>
