@@ -54,6 +54,20 @@ function addPurchase(fields = {}) {
 }
 
 describe('find_records', () => {
+  it('narrows purchases and sales by amount and date, with no query', async () => {
+    Object.assign(sale(), { unit_price: 150, quantity: 1, commission_fee: 12, sale_shipping: 0, sale_date: new Date('2026-03-10T12:00:00Z') });
+    const found = async (args) => (await callTool('find_records', { types: ['sale'], ...args })).data.results.map((r) => r.id);
+    // The price or the net, to the cent.
+    expect(await found({ amount: 150 })).toEqual([harness.ids.sale]);
+    expect(await found({ amount: 138 })).toEqual([harness.ids.sale]);
+    expect(await found({ amount: 138.01 })).toEqual([]);
+    expect(await found({ amount: 150, start_date: '2026-03-10', end_date: '2026-03-10' })).toEqual([harness.ids.sale]);
+    expect(await found({ amount: 150, start_date: '2026-03-11' })).toEqual([]);
+    // A purchase by its receipt total: 5 x 100 + 40 tax + 20 shipping + 10 fees - 50 gift card.
+    const { data } = await callTool('find_records', { types: ['purchase'], amount: 520 });
+    expect(data.results.map((r) => r.id)).toEqual([harness.ids.inventory]);
+  });
+
   it('finds a purchase by inbound tracking, ignoring spaces, with its linked sales', async () => {
     const { data } = await callTool('find_records', { query: '9400 1118 9922 3856 9284 99', fields: ['tracking_number'] });
     expect(data.total).toBe(1);
