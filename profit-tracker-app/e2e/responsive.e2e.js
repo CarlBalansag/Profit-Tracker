@@ -8,6 +8,7 @@
 // dialogs and menus: it catches the mechanical problems automatically.
 import { test, expect } from '@playwright/test'
 import { openPage, findSidewaysScroll, isPhone } from './helpers.js'
+import { REALCOPY_APP } from './config.js'
 
 // Keep in step with the routes in src/App.jsx.
 const PAGES = [
@@ -48,6 +49,7 @@ const pagesToCheck = only ? PAGES.filter(([path]) => only.has(path)) : PAGES
 
 for (const [path, title] of pagesToCheck) {
   test(`${title} (${path}) fits the screen`, async ({ page }, testInfo) => {
+    test.skip(path === '/friends/maya' && testInfo.project.use.baseURL === REALCOPY_APP, 'Maya is only on the fixture site')
     const { errors, serverErrors, consoleErrors } = await openPage(page, path)
 
     await testInfo.attach('screen', {
