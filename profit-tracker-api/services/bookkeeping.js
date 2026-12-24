@@ -130,7 +130,8 @@ function findRecords(inventories, {
     const net = money(saleEconomics(sale.inventory, sale).revenue);
     const matched = matchedOn([
       ['purchase_order_number', wanted.has('order_number') && idHit(sale.inventory.order_number)],
-      ['tracking_number', wanted.has('tracking_number') && idHit(sale.tracking_number)],
+      ['tracking_number', wanted.has('tracking_number')
+        && [sale.tracking_number, ...(sale.extra_tracking_numbers || []), ...(sale.handoff_tracking_numbers || [])].some(idHit)],
       ['product_name', wanted.has('product_name') && textHit(sale.inventory.product_name)],
       ['notes', wanted.has('notes') && noteHit(sale.id, sale.notes)],
     ], [net, money(decimal(sale.unit_price || 0).times(Number(sale.quantity) || 0))], sale.sale_date);

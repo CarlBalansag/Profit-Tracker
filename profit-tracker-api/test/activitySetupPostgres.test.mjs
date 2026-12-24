@@ -162,6 +162,32 @@ describe('removing a card', () => {
     expect((await db.activityLog.findUnique({ where: { id: entry.id } })).undone_at).not.toBeNull();
   });
 
+  it('takes its saved bills and payments with it, and undo puts them back', async () => {
+    const debit = await db.paymentMethod.create({ data: { user_id: ME, name: 'Payout Debit', type: 'Debit' } });
+    const payment = (card, amount, paidFrom) => db.cardPayment.create({
+      data: { user_id: ME, payment_method_id: card, due_date: '2026-11-07', amount, date: '2026-11-01', paid_from_id: paidFrom },
+    });
+    const bill = await db.cardBill.create({ data: { user_id: ME, payment_method_id: ids.card, due_date: '2026-11-07', statement_balance: 500.25 } });
+    const own = await payment(ids.card, 120.5, debit.id);
+    const other = await payment(ids.otherCard, 30, debit.id);
+
+    // The paying account going only unlinks it.
+    const debitRemoved = await call('DELETE', `/api/payment-methods/${debit.id}`);
+    expect((await db.cardPayment.findUnique({ where: { id: other.id } })).paid_from_id).toBeNull();
+    expect((await undo(debitRemoved.body.activity_id)).status).toBe(200);
+    expect((await db.cardPayment.findUnique({ where: { id: other.id } })).paid_from_id).toBe(debit.id);
+
+    // The card itself going deletes its bills and payments.
+    const removed = await call('DELETE', `/api/payment-methods/${ids.card}`);
+    expect(await db.cardBill.count()).toBe(0);
+    expect(await db.cardPayment.count({ where: { payment_method_id: ids.card } })).toBe(0);
+    const undone = await undo(removed.body.activity_id);
+    expect(undone.status).toBe(200);
+    expect(Number((await db.cardBill.findUnique({ where: { id: bill.id } })).statement_balance)).toBe(500.25);
+    const back = await db.cardPayment.findUnique({ where: { id: own.id } });
+    expect([Number(back.amount), back.paid_from_id, back.payment_method_id]).toEqual([120.5, debit.id, ids.card]);
+  });
+
   it('undo puts a removed debit card back as a marketplace\'s Paid to', async () => {
     const debit = await db.paymentMethod.create({ data: { user_id: ME, name: 'Payout Debit', type: 'Debit' } });
     await db.platform.update({ where: { id: ids.market }, data: { payout_payment_method_id: debit.id } });

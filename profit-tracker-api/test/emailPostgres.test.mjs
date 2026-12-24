@@ -345,7 +345,7 @@ describe('email connections on Postgres', () => {
   });
 
   it('reads a PDF invoice, then saves it privately as the expense receipt (E6)', async () => {
-    const pdf = makePdf(['Pirate Ship Invoice', 'Order Total: $14.37', 'Paid with Visa ending in 4242']);
+    const pdf = makePdf(['Pirate Ship Invoice', 'Order Number: 884213007', 'Order Total: $14.37', 'Paid with Visa ending in 4242']);
     mail.INBOX.messages.push({ uid: nextUid++, from: 'support@pirateship.com', subject: 'Your Pirate Ship receipt', date: new Date('2026-03-03'), messageId: '<ps1@pirateship.com>',
       raw: mimeWithPdf({ from: 'support@pirateship.com', subject: 'Your Pirate Ship receipt', html: '<p>Your receipt is attached.</p>', pdf, id: '<ps1@pirateship.com>' }) });
     await prisma.emailMerchantRule.create({ data: { user_id: user.id, merchant: 'pirateship', label: 'Pirate Ship', category: 'Shipping' } });
@@ -358,6 +358,10 @@ describe('email connections on Postgres', () => {
     expect([message.status, message.kind, message.total?.toString(), message.attachment_name]).toEqual(['extracted', 'receipt', '14.37', 'invoice.pdf']);
     const expense = await prisma.expense.findFirst();
     expect(Number(expense.amount)).toBe(14.37);
+    // Kept apart from the notes, so find_records and match_deposit can search them.
+    const emailOrder = await prisma.emailOrder.findFirst();
+    expect([emailOrder.order_number, expense.order_number]).toEqual(['884213007', '884213007']);
+    expect(expense.vendor).toBe('Pirate Ship');
 
     const uploads = [];
     router._deps.cloudinary = { uploader: {

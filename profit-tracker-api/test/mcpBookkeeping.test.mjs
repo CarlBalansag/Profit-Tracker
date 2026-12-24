@@ -54,6 +54,20 @@ function addPurchase(fields = {}) {
 }
 
 describe('find_records', () => {
+  it('narrows purchases and sales by amount and date, with no query', async () => {
+    Object.assign(sale(), { unit_price: 150, quantity: 1, commission_fee: 12, sale_shipping: 0, sale_date: new Date('2026-03-10T12:00:00Z') });
+    const found = async (args) => (await callTool('find_records', { types: ['sale'], ...args })).data.results.map((r) => r.id);
+    // The price or the net, to the cent.
+    expect(await found({ amount: 150 })).toEqual([harness.ids.sale]);
+    expect(await found({ amount: 138 })).toEqual([harness.ids.sale]);
+    expect(await found({ amount: 138.01 })).toEqual([]);
+    expect(await found({ amount: 150, start_date: '2026-03-10', end_date: '2026-03-10' })).toEqual([harness.ids.sale]);
+    expect(await found({ amount: 150, start_date: '2026-03-11' })).toEqual([]);
+    // A purchase by its receipt total: 5 x 100 + 40 tax + 20 shipping + 10 fees - 50 gift card.
+    const { data } = await callTool('find_records', { types: ['purchase'], amount: 520 });
+    expect(data.results.map((r) => r.id)).toEqual([harness.ids.inventory]);
+  });
+
   it('finds a purchase by inbound tracking, ignoring spaces, with its linked sales', async () => {
     const { data } = await callTool('find_records', { query: '9400 1118 9922 3856 9284 99', fields: ['tracking_number'] });
     expect(data.total).toBe(1);
@@ -65,6 +79,14 @@ describe('find_records', () => {
     const { data } = await callTool('find_records', { query: '1z999aa1', fields: ['tracking_number'] });
     expect(data.results).toHaveLength(1);
     expect(data.results[0]).toMatchObject({ type: 'sale', id: harness.ids.sale, payout_status: 'unpaid', purchase_id: harness.ids.inventory, net: 273 });
+  });
+
+  it('finds a sale by any of its boxes, or the second number of one that changes carrier', async () => {
+    Object.assign(sale(), { tracking_number: '387200000148', extra_tracking_numbers: ['1Z999AA10123456784'], handoff_tracking_numbers: ['9261290100000000000018'] });
+    for (const query of ['1z999aa10123456784', '9261 2901 0000 0000 0000 18']) {
+      const { data } = await callTool('find_records', { query });
+      expect(data.results.map((r) => [r.type, r.id, r.matched_on])).toEqual([['sale', harness.ids.sale, ['tracking_number']]]);
+    }
   });
 
   it('finds the purchase and its sale by the purchase order number', async () => {

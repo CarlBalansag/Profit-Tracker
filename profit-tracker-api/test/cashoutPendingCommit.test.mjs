@@ -41,12 +41,12 @@ const liveDeal = (overrides = {}) => ({
 });
 
 // Logging checks the deal, which caches it; each test then sets the deal it wants.
-const logWithoutTracking = async (conn) => logPurchase(harness.ids.user, {
+const logWithoutTracking = async (conn, extra = {}) => logPurchase(harness.ids.user, {
   connectionId: conn.id, dealId: '2000', itemId: '101', dealName: 'PS5 Pro', itemName: 'PS5 Pro',
   quantity: 2, trackingCodes: [],
   vendorId: harness.ids.vendor, paymentMethodId: harness.ids.card,
   unitCost: 400, taxExempt: false, salesTax: 10,
-  unitPayout: 480, purchaseDate: '2026-11-08',
+  unitPayout: 480, purchaseDate: '2026-11-08', ...extra,
 }).finally(() => {
   // As if a while has passed: nothing cached in memory or saved on the connection.
   dealsCache.clear();
@@ -219,6 +219,33 @@ describe('committing a pending purchase', () => {
     const second = await call('POST', `/api/cashouts/commitments/${commitment.id}/commit`, {});
     expect(second.status).toBe(409);
     expect(commitSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves the payout locked at commit and the deal details, without blanking saved ones', async () => {
+    const conn = seed();
+    const { sale, commitment } = await logWithoutTracking(conn);
+    expect(harness.db.cashoutCommitment[0]).toMatchObject({ deal_name: 'PS5 Pro', item_name: 'PS5 Pro', unit_payout: 480 });
+    Object.assign(harness.db.cashoutCommitment[0], { deal_notes: 'Deliver to the dock', item_upc: '012345678905' });
+    // The deal list now has another item name and no notes or UPC.
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([liveDeal({ items: [{ id: '101', name: 'PS5 Pro White' }] })]);
+    vi.spyOn(ebAdapter, 'createCommit').mockResolvedValue({ id: 'commit-uuid-12', item_id: 101, quantity: 2 });
+    vi.spyOn(ebAdapter, 'submitTracking').mockResolvedValue({ received_tracking_codes: [] });
+    await addTracking(sale.id);
+
+    expect((await call('POST', `/api/cashouts/commitments/${commitment.id}/commit`, {})).status).toBe(200);
+    expect(harness.db.cashoutCommitment[0]).toMatchObject({
+      status: 'active', unit_payout: 495, item_name: 'PS5 Pro White', deal_notes: 'Deliver to the dock', item_upc: '012345678905',
+    });
+  });
+
+  it('Log Purchase can still be undone after the deal list filled in details', async () => {
+    const conn = seed();
+    await logWithoutTracking(conn, { activitySource: 'web' });
+    const entry = harness.db.activityLog.find((a) => a.detail?.rows?.some((r) => r.model === 'cashoutCommitment'));
+    Object.assign(harness.db.cashoutCommitment[0], { deal_notes: 'Deliver to the dock', item_upc: '012345678905' });
+
+    expect((await call('POST', `/api/activity/${entry.id}/undo`, {})).status).toBe(200);
+    expect(harness.db.cashoutCommitment).toEqual([]);
   });
 
   it('only commits once when two confirms race', async () => {
