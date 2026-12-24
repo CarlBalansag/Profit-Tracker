@@ -618,8 +618,8 @@ describe('Before the push: payers, until paid, this week', () => {
     ] };
     mount();
     expect(within(screen.getByRole('region', { name: 'Waiting on payment' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
-      'TradePost1 sale · oldest 3 days · 1 paid short$120.00',
-      'eBay1 paid short$0.40',
+      'TradePost1 sale · oldest 3 days · 1 item paid short$120.00',
+      'eBay1 item paid short$0.40',
     ]);
   });
 

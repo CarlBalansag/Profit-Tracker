@@ -26,6 +26,7 @@ export function HandoffInput({ value, onChange, boxLabel = '' }) {
       <input
         type="text"
         value={value}
+        maxLength={100}
         onChange={(e) => onChange(e.target.value)}
         aria-label={`Second carrier's tracking number${suffix}`}
         placeholder="Then: USPS number on the same label"
@@ -50,6 +51,14 @@ export default function CarrierHandoff({ sale, slot = 0 }) {
   const start = () => { setDraft(handoffNumber(sale, slot) || ''); setEditing(true); };
   const save = async () => {
     if (saving) return;
+    const same = (a, b) => (a || '').replace(/[\s-]/g, '').toUpperCase() === (b || '').replace(/[\s-]/g, '').toUpperCase();
+    const own = [sale.tracking_number, ...(sale.extra_tracking_numbers || [])];
+    if (draft.trim() && same(draft, own[slot])) {
+      toast.error("That's the number this box already has. Enter the second carrier's number from the same label.");
+      return;
+    }
+    // The server makes that box and this one a single box.
+    const joined = draft.trim() ? own.findIndex((number, i) => i !== slot && same(draft, number)) : -1;
     setSaving(true);
     try {
       const count = 1 + (sale.extra_tracking_numbers || []).length;
@@ -66,7 +75,8 @@ export default function CarrierHandoff({ sale, slot = 0 }) {
       invalidate.inventory();
       invalidate.sales();
       invalidate.dashboard();
-      toast.success(draft.trim() ? 'Second carrier saved.' : 'Second carrier removed.');
+      toast.success(joined > 0 ? `Second carrier saved. That number was box ${joined + 1}, so the two are now one box.`
+        : draft.trim() ? 'Second carrier saved.' : 'Second carrier removed.');
       setEditing(false);
     } catch (err) {
       toast.error(`Couldn't save the second carrier: ${err.message}`);
@@ -83,6 +93,7 @@ export default function CarrierHandoff({ sale, slot = 0 }) {
           aria-label={`Second carrier's tracking number${boxName}`}
           placeholder="Then: USPS number on the same label"
           value={draft}
+          maxLength={100}
           disabled={saving}
           onChange={(e) => setDraft(e.target.value)}
           className={`${inputCls()} !h-8 !py-1 text-xs font-mono w-full min-w-0`}

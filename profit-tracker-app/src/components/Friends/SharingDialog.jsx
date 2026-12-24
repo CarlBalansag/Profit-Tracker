@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { AtSign, ChevronRight, Eye, Lock, UserMinus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -179,8 +179,9 @@ export default function SharingDialog({ onClose, focusFollowerId }) {
                 const shares = draft[`f:${follower.user_id}`] ?? follower.shares;
                 const open = expanded === follower.user_id;
                 const name = firstName(follower.display_name);
-                return [
-                  <tr key={follower.user_id} id={`follower-${follower.user_id}`}>
+                return (
+                  <Fragment key={follower.user_id}>
+                  <tr id={`follower-${follower.user_id}`}>
                     <th scope="row" className="py-1 pr-2 text-left font-normal">
                       <button type="button" aria-expanded={open} onClick={() => setExpanded(open ? null : follower.user_id)} className="flex min-h-[44px] w-full min-w-0 items-center gap-1.5 text-left">
                         <ChevronRight className={`h-4 w-4 shrink-0 text-[var(--dp-text-label)] transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden="true" />
@@ -191,9 +192,9 @@ export default function SharingDialog({ onClose, focusFollowerId }) {
                       </button>
                     </th>
                     {KEYS.map(([key, label]) => checkbox(`${follower.display_name}: ${label}`, Boolean(shares[key]), () => toggleFollower(follower, key), key === 'profit' && !shares.sales))}
-                  </tr>,
-                  open && (
-                    <tr key={`${follower.user_id}-actions`}>
+                  </tr>
+                  {open && (
+                    <tr>
                       <td colSpan={4} className="pb-3 pl-6">
                         <div className="flex flex-wrap gap-2">
                           <button type="button" onClick={() => navigate(`/friends/preview/${encodeURIComponent(follower.user_id)}`)} className="page-btn page-btn-secondary">
@@ -205,8 +206,9 @@ export default function SharingDialog({ onClose, focusFollowerId }) {
                         </div>
                       </td>
                     </tr>
-                  ),
-                ];
+                  )}
+                  </Fragment>
+                );
               })}
             </tbody>
           </table>

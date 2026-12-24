@@ -43,7 +43,7 @@ export default function WaitingPayments({ payers, tone = {}, className = '', hea
                     </>
                   )}
                   {unpaid > 0 && short > 0 && ' · '}
-                  {short > 0 && `${short} paid short`}
+                  {short > 0 && `${short} ${short === 1 ? 'item' : 'items'} paid short`}
                 </span>
                 {payer.overdue_sales > 0 && (
                   <span className="mt-0.5 flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--dp-red-text)' }}>
