@@ -41,6 +41,7 @@ const { presentDeal, parseNotes } = require('../services/cashouts/dealPresenter'
 const { missingDetails } = require('../services/cashouts/dealDetails');
 const { saleParts } = require('../services/saleProfit');
 const cardBills = require('../services/cardBills');
+const cardBillWrites = require('../services/cardBillWrites');
 const { cashoutName, cashoutMatches } = require('../services/cashouts/cashoutName');
 const cashoutCommits = require('../services/cashouts/commits');
 const { logPurchase } = require('../services/cashouts/logPurchase');
@@ -989,7 +990,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('mark_card_bill_paid', {
-    description: 'Mark a credit card\'s bill paid, like Mark paid on the Credit Card page: the bill stops showing as due there and on the To-Do list. It records no payment and moves no money -- it only marks that bill. To record an actual payment, use record_card_payment, which also marks the bill paid once it is covered. '
+    description: 'Mark a credit card\'s bill paid, like Mark paid on the Credit Card page: the bill stops showing as due there and on the To-Do list. It records no payment and moves no money -- it only marks that bill. To record an actual payment, use record_card_payment, which also marks the bill paid once it is covered; for a statement of $0 or a credit, use set_card_bill. '
       + 'Leave due_date out for the bill the Credit Card page and To-Do list show (due today or next); pass an earlier due date for a bill that was due before. '
       + 'Marking a bill already marked paid changes nothing (already_paid: true). To unmark it, update_todo with the returned key and show_again.',
     inputSchema: z.object({
@@ -1021,8 +1022,10 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   server.registerTool('list_card_bills', {
     description: 'Every credit card\'s bills: what the statement said, how much of it is reselling, what was paid and what is left. Without month: each card\'s next bill, plus earlier ones with a balance that isn\'t covered yet, ones paid (or partly paid with no balance known) in the last 31 days, and ones missed in the last 5 days. Use month for any older bill. With month: the bills due in that month. '
       + 'Every credit card is listed; one with no due day set and nothing recorded has status "unconfigured" and due_date null. '
-      + 'statement_balance and minimum_due are null until told (record_card_payment). reselling_net_to_pay is get_card_net_to_pay\'s calculation, but over the bill\'s own statement cycle (reselling_period) instead of a calendar month, so the two differ; it counts purchases, shipping labels and store refunds, not manual expenses. personal_remainder = statement_balance - reselling_net_to_pay: the rest of the statement, manual expenses and anything not in the tracker included. '
-      + 'amount_paid adds up the recorded payments (payments lists them); remaining_due = statement_balance - amount_paid, never below 0. '
+      + 'statement_balance and minimum_due are null until told (set_card_bill or record_card_payment). reselling_net_to_pay is get_card_net_to_pay\'s calculation, but over the bill\'s own statement cycle (reselling_period) instead of a calendar month, so the two differ; it counts purchases, shipping labels and store refunds, not manual expenses. personal_remainder = statement_balance - reselling_net_to_pay: the rest of the statement, manual expenses and anything not in the tracker included. '
+      + 'amount_paid adds up the recorded payments (payments lists them); remaining_due = statement_balance - amount_paid, below 0 when the card has a credit. '
+      + 'reselling_paid counts only payments marked reselling; reselling_remaining is what is left of reselling_net_to_pay after them (0 once the bill is paid); unallocated_paid is payments marked mixed or not marked, which may be part reselling. '
+      + 'totals adds up the bills listed: total_remaining_due leaves out paid bills and credits (total_credits), and count_without_balance says how many have no balance saved, so are not in it. '
       + 'status: "paid" when payments cover the statement balance or the bill was marked paid by hand (marked_paid_in_todo); "partial" when something was paid but not all, or the balance isn\'t known; "unpaid" when nothing is recorded -- the user may still have paid it and not said so. Read-only.',
     inputSchema: z.object({
       month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM').optional().describe('Bills due in this month.'),
@@ -1037,6 +1040,17 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     }
   });
 
+  // Amounts in whole cents; a statement balance can be 0 or a credit.
+  const wholeCents = z.number().finite().refine((n) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6 && Math.abs(n) <= 999999999999.99, 'must be in whole cents');
+  const cardContext = async () => ({ userId, source: 'assistant', today: await userToday() });
+  // One card by name or last 4 digits.
+  const creditCard = async (name) => {
+    const credit = await prisma.paymentMethod.findMany({ where: { user_id: userId, type: 'Credit' } });
+    const found = cardBills.matchCards(credit, name);
+    if (found.length > 1) throw writeError(`"${name}" is more than one card: ${found.map((c) => `${c.name}${c.last4 ? ` (${c.last4})` : ''}`).join(', ')}. Use a name only one of them has.`);
+    return found[0] || findPaymentMethod(userId, name);
+  };
+
   server.registerTool('record_card_payment', {
     description: 'Record a payment the user already made to a credit card. It moves no money and is not an expense or a cost: the purchases on the card are already counted. Partial payments add up. '
       + 'due_date says which bill it paid; left out, it is an earlier bill whose recorded statement balance is still short, else the first bill due on or after the payment date -- so pass due_date for a late payment. A statement_balance different from the one saved never replaces it unless due_date is given. '
@@ -1044,119 +1058,49 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       + 'Pass external_id (the bank/card/Copilot transaction id) when importing: a payment with that id already recorded comes back with already_recorded: true and nothing is saved. A payment shows on two statements, the card\'s and the bank\'s: record it once. Logged in Activity; undo_activity takes back the payment, the balance it set and the paid mark; several payments to one bill are undone newest first.',
     inputSchema: z.object({
       card: z.string().min(1).max(200).describe('Existing credit card name, or its last 4 digits.'),
-      amount: z.number().positive().refine((n) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6 && n >= 0.01, 'amount must be in whole cents'),
+      amount: wholeCents.refine((n) => n >= 0.01, 'amount must be more than 0'),
       date: strictDate.describe('The day it was paid. Not in the future.'),
       due_date: strictDate.optional().describe('Due date of the bill it paid.'),
-      paid_from_account: z.string().max(200).nullable().optional().describe('Existing payment method it was paid from, e.g. a checking account. Leave out (or "Unknown") when not known.'),
-      statement_balance: z.number().nonnegative().optional().describe('The statement\'s full balance.'),
-      minimum_due: z.number().nonnegative().optional().describe('The statement\'s minimum payment.'),
+      paid_from_account: z.string().max(200).nullable().optional().describe('The bank account it was paid from. Linked to the saved payment method of that name, or kept as typed when there is none. Leave out (or "Unknown") when not known.'),
+      allocation: z.enum(['reselling', 'personal', 'mixed']).optional().describe('What the payment covered. Leave out when the user has not said; only "reselling" counts toward reselling_paid.'),
+      statement_close_date: strictDate.optional().describe('The day that statement closed.'),
+      statement_balance: wholeCents.optional().describe('The statement\'s full balance; 0 or negative (a credit) when nothing is owed.'),
+      minimum_due: wholeCents.nonnegative().optional().describe('The statement\'s minimum payment.'),
       external_id: z.string().max(200).optional().describe('Transaction id from the bank, card or Copilot. Unique per payment.'),
       notes: z.string().max(2000).optional(),
       mark_bill_paid: z.boolean().optional(),
     }).strict(),
-  }, async ({ card, amount, date, due_date, paid_from_account, statement_balance, minimum_due, external_id, notes, mark_bill_paid }) => {
-    let externalId = null;
-    const billOf = async (client, pm, dueDate) => {
-      const [bill, payments, state] = await Promise.all([
-        client.cardBill.findFirst({ where: { user_id: userId, payment_method_id: pm.id, due_date: dueDate } }),
-        client.cardPayment.findMany({ where: { user_id: userId, payment_method_id: pm.id, due_date: dueDate } }),
-        client.todoState.findFirst({ where: { user_id: userId, key: cardBills.billKey(pm.id, dueDate) } }),
-      ]);
-      return { bill, payments, state };
-    };
-    const hasRecords = async (client, pm, dueDate) => {
-      const { bill, payments } = await billOf(client, pm, dueDate);
-      return Boolean(bill || payments.length);
-    };
-    const answer = async (payment, extra) => {
-      const [pm, from] = await Promise.all([payment.payment_method_id, payment.paid_from_id]
-        .map((id) => (id ? prisma.paymentMethod.findUnique({ where: { id } }) : null)));
-      const { bill, payments, state } = await billOf(prisma, pm, payment.due_date);
-      const summary = cardBills.billSummary(bill, payments, state?.state === 'done');
-      return jsonResult({ ...cardBills.presentPayment(payment, from?.name || null), card: pm.name, last4: pm.last4 || null, due_date: payment.due_date, ...extra, bill: summary });
-    };
-    const alreadyRecorded = async () => {
-      const existing = externalId ? await prisma.cardPayment.findFirst({ where: { user_id: userId, external_id: externalId } }) : null;
-      return existing ? answer(existing, { already_recorded: true, activity_id: null }) : null;
-    };
+  }, async ({ card, ...input }) => {
     try {
-      externalId = normalizeExternalId(external_id) ?? null;
-      const duplicate = await alreadyRecorded();
-      if (duplicate) return duplicate;
-      const credit = await prisma.paymentMethod.findMany({ where: { user_id: userId, type: 'Credit' } });
-      const found = cardBills.matchCards(credit, card);
-      if (found.length > 1) throw writeError(`"${card}" is more than one card: ${found.map((c) => `${c.name}${c.last4 ? ` (${c.last4})` : ''}`).join(', ')}. Use a name only one of them has.`);
-      const pm = found[0] || await findPaymentMethod(userId, card);
-      if (pm.type !== 'Credit') throw writeError(`${pm.name} is not a credit card, so it has no bill.`);
-      const today = await userToday();
-      if (date > today) throw writeError(`${date} is in the future. Record a payment once it was made.`);
-      const from = await expenseAccount(paid_from_account);
-      if (from?.id === pm.id) throw writeError('A card can\'t be paid from itself.');
-
-      const { payment, activity } = await prisma.$transaction(async (tx) => {
-        // One payment to a card at a time, so two halves sent together still
-        // see each other and mark the bill paid.
-        await tx.$queryRaw`SELECT id FROM "PaymentMethod" WHERE id = ${pm.id} FOR UPDATE`;
-        // A card with no due day can still have a payment for a due date given.
-        const dueDate = !pm.due_day && due_date ? due_date
-          : due_date ? cardBills.resolveDueDate(pm, due_date, { today, recorded: await hasRecords(tx, pm, due_date) })
-            : await cardBills.defaultDueDate(tx, pm, { today, date, balance: statement_balance });
-        const { result, activity: entry } = await track(tx, {
-          action: 'create', recordType: 'card_payment', productName: pm.name,
-          recordId: (made) => made.id,
-          refs: async (t, made) => {
-            const { bill, state } = await billOf(t, pm, dueDate);
-            return { cardPayment: made ? [made.id] : [], cardBill: bill ? [bill.id] : [], todoState: state ? [state.id] : [] };
-          },
-        }, async () => {
-          const said = {
-            ...(statement_balance !== undefined ? { statement_balance } : {}),
-            ...(minimum_due !== undefined ? { minimum_due } : {}),
-          };
-          const before = await billOf(tx, pm, dueDate);
-          const saved = before.bill?.statement_balance;
-          if (!due_date && statement_balance !== undefined && saved !== null && saved !== undefined && !decimal(saved).equals(decimal(statement_balance))) {
-            throw writeError(`${pm.name}'s bill due ${dueDate} already has a statement balance of $${decimal(saved).toFixed(2)}. Pass due_date to say which bill this is, or to correct that balance.`);
-          }
-          const wasCovered = cardBills.billSummary(before.bill, before.payments, false).status === 'paid';
-          if (Object.keys(said).length) {
-            if (before.bill) await tx.cardBill.update({ where: { id: before.bill.id }, data: said });
-            else await tx.cardBill.create({ data: { user_id: userId, payment_method_id: pm.id, due_date: dueDate, ...said } });
-          }
-          const made = await tx.cardPayment.create({
-            data: {
-              user_id: userId, payment_method_id: pm.id, due_date: dueDate, amount, date,
-              paid_from_id: from?.id || null, external_id: externalId, notes: notes?.trim() || null,
-              // Set after the lock: the database's own default is when the
-              // transaction began, which can be before a payment it waited for.
-              created_at: new Date(),
-            },
-          });
-          const now = await billOf(tx, pm, dueDate);
-          const covered = cardBills.billSummary(now.bill, now.payments, false).status === 'paid';
-          if (now.state?.state !== 'done' && (mark_bill_paid === true || (mark_bill_paid !== false && covered))) {
-            const key = cardBills.billKey(pm.id, dueDate);
-            await tx.todoState.upsert({
-              where: { user_id_key: { user_id: userId, key } },
-              create: { user_id: userId, key, state: 'done', until: null },
-              update: { state: 'done', until: null },
-            });
-          } else if (now.state?.state === 'done' && wasCovered && !covered && mark_bill_paid !== true) {
-            // Covered until this higher balance: it is open again.
-            await tx.todoState.delete({ where: { id: now.state.id } });
-          }
-          return made;
-        });
-        return { payment: result, activity: entry };
-      });
-      await logWrite(userId, apiKeyId, 'record_card_payment', { card, amount, date, due_date, paid_from_account, statement_balance, minimum_due, external_id, notes, mark_bill_paid });
-      return answer(payment, { already_recorded: false, activity_id: activity?.id ?? null });
+      const { payment, card: pm, bill, already_recorded, activity_id } = await cardBillWrites.recordCardPayment(prisma, await cardContext(), () => creditCard(card), input);
+      if (!already_recorded) await logWrite(userId, apiKeyId, 'record_card_payment', { card, ...input });
+      // The payment's fields are also on the answer itself, as before `payment`.
+      return jsonResult({ ...payment, card: pm.name, last4: pm.last4 || null, due_date: bill.due_date, already_recorded, activity_id, payment, bill });
     } catch (err) {
-      if (isExternalIdConflict(err)) {
-        const duplicate = await alreadyRecorded();
-        if (duplicate) return duplicate;
-      }
       return errorResult(err.message || 'Failed to record the card payment');
+    }
+  });
+
+  server.registerTool('set_card_bill', {
+    description: 'Save what a credit card statement says -- balance, minimum due, closing date, due date, a note -- with no payment. Use it when a statement closes or to correct one; use record_card_payment for a payment. Only the fields given change; null clears one. '
+      + 'due_date says which bill; left out, it is the first due date after statement_close_date, else the bill due today or next. '
+      + 'A statement_balance of 0, or below 0 for a credit, means nothing is due: the bill counts as paid and its To-Do goes away. Raising the balance above what was paid opens it again. '
+      + 'If the due date is wrong every month, fix the card\'s payment_due_day with update_payment_method first. Logged in Activity; undo_activity puts the bill back as it was.',
+    inputSchema: z.object({
+      card: z.string().min(1).max(200).describe('Existing credit card name, or its last 4 digits.'),
+      due_date: strictDate.optional().describe('Due date of the bill.'),
+      statement_close_date: strictDate.nullable().optional().describe('The day this statement closes or closed.'),
+      statement_balance: wholeCents.nullable().optional().describe('The statement\'s full balance. 0 when nothing is owed, negative for a credit.'),
+      minimum_due: wholeCents.nonnegative().nullable().optional(),
+      notes: z.string().max(1000).nullable().optional(),
+    }).strict(),
+  }, async ({ card, ...input }) => {
+    try {
+      const saved = await cardBillWrites.setCardBill(prisma, await cardContext(), await creditCard(card), input);
+      await logWrite(userId, apiKeyId, 'set_card_bill', { card, ...input });
+      return jsonResult({ card: saved.card.name, last4: saved.card.last4 || null, due_date: saved.bill.due_date, activity_id: saved.activity_id, bill: saved.bill });
+    } catch (err) {
+      return errorResult(err.message || 'Failed to save the card bill');
     }
   });
 
@@ -2235,6 +2179,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       name: m.name,
       type: m.type,
       last4: m.last4 || null,
+      ...(m.type === 'Credit' ? { statement_close_day: m.statement_close_day ?? null, payment_due_day: m.due_day ?? null } : {}),
       rewards: {
         type: points ? 'points' : 'cashback',
         earns: earnsText(m),
@@ -2418,19 +2363,26 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('update_payment_method', {
-    description: 'Change a saved card: rename it, set last4, set what a point is worth (point_value_cents), switch it to a different card from search_card_list (card_id -- keeps its purchases, billing details and the user\'s own store rates), or set its rewards by hand (cashback_rate, or points_per_dollar/program). Changing the base rate by hand stops automatic rate updates for a card that follows the card list; changing only the point value does not.',
+    description: 'Change a saved card: rename it, set last4, set the day its statement closes (statement_close_day) and its payment is due (payment_due_day), set what a point is worth (point_value_cents), switch it to a different card from search_card_list (card_id -- keeps its purchases, billing details and the user\'s own store rates), or set its rewards by hand (cashback_rate, or points_per_dollar/program). Changing the base rate by hand stops automatic rate updates for a card that follows the card list; changing only the point value does not.',
     inputSchema: z.object({
       payment_method: z.string().trim().min(1).max(100).describe('The saved card to change, by its current name.'),
       new_name: z.string().trim().min(1).max(100).optional(),
       last4: z.string().regex(/^\d{4}$/, 'last4 must be exactly 4 digits').optional(),
+      statement_close_day: z.number().int().min(1).max(31).nullable().optional().describe('Credit cards: day of the month the statement closes. 29-31 mean the last day of a shorter month. null clears it.'),
+      payment_due_day: z.number().int().min(1).max(31).nullable().optional().describe('Credit cards: day of the month the payment is due, the same way.'),
       ...rewardArgs,
     }).strict(),
   }, async (args) => {
-    const { payment_method, new_name, last4 } = args;
+    const { payment_method, new_name, last4, statement_close_day, payment_due_day } = args;
+    const days = {
+      ...(statement_close_day !== undefined ? { statement_close_day } : {}),
+      ...(payment_due_day !== undefined ? { due_day: payment_due_day } : {}),
+    };
     try {
       const existing = await findPaymentMethod(userId, payment_method);
       const body = rewardBody(args);
-      if (!new_name && !last4 && !Object.keys(body).length) throw toolError('Nothing to change -- give new_name, last4, card_id, point_value_cents or a rate');
+      if (Object.keys(days).length && existing.type !== 'Credit') throw toolError(`${existing.name} is not a credit card, so it has no statement or due day`);
+      if (!new_name && !last4 && !Object.keys(days).length && !Object.keys(body).length) throw toolError('Nothing to change -- give new_name, last4, statement_close_day, payment_due_day, card_id, point_value_cents or a rate');
       let input = body;
       if (body.apply_catalog) {
         // The user's own store rates carry over; the old card's catalog rates
@@ -2449,6 +2401,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         const data = {
           ...(new_name ? { name: new_name } : {}),
           ...(last4 ? { last4 } : {}),
+          ...days,
           ...rewardColumns(input, rewards, existing),
           ...(input.catalog_card_id ? { rework_prompt_state: 'switched' } : {}),
         };
@@ -2456,7 +2409,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           action: 'edit', recordType: 'card', id: existing.id, source: 'assistant',
         }, async () => (await tx.paymentMethod.updateMany({ where: { id: existing.id, user_id: userId }, data })).count);
         if (!count) throw toolError('That payment method no longer exists');
-        const fields = ['name', 'last4', 'reward_type', 'points_base_rate', 'point_value_cents', 'default_cashback_rate', 'rewards_label', 'catalog_card_id'];
+        const fields = ['name', 'last4', 'statement_close_day', 'due_day', 'reward_type', 'points_base_rate', 'point_value_cents', 'default_cashback_rate', 'rewards_label', 'catalog_card_id'];
         const changes = fields
           .filter((f) => f in data && String(data[f] ?? '') !== String(existing[f] ?? ''))
           .map((f) => ({ field: f, oldValue: existing[f] ?? null, newValue: data[f] ?? null }));

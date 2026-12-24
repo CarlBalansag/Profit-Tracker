@@ -356,7 +356,7 @@ const updateExpense = createExpense.partial().extend({ expected_tax_version: z.n
 
 const optionalDay = z.preprocess(
   emptyToUndefined,
-  z.coerce.number().int().min(1).max(28).optional()
+  z.coerce.number().int().min(1).max(31).optional()
 );
 
 const paymentMethod = z.object({

@@ -611,8 +611,8 @@ model PaymentMethod {
   preset_card_id                String? // matches PRESET_CARDS[].id in presetCards.js
   last4                         String? // last 4 digits of the card number, display-only
   category_rates                String? // JSON array: [{store, rate, expires?}]
-  statement_close_day           Int? // day of month statement closes (1–28)
-  due_day                       Int? // day of month payment is due (1–28)
+  statement_close_day           Int? // day of month statement closes (1–31; a short month uses its last day)
+  due_day                       Int? // day of month payment is due (1–31, the same way)
   credit_limit                  Float? // total credit limit on the card
   credit_limit_decimal          Decimal?           @db.Decimal(19, 2)
   min_payment_pct               Float? // minimum payment as % of balance (e.g. 2.0 = 2%)
@@ -665,6 +665,10 @@ model CardBill {
   due_date          String
   statement_balance Decimal?      @db.Decimal(19, 2)
   minimum_due       Decimal?      @db.Decimal(19, 2)
+  // The day this statement really closed, once told. Left out, it is worked
+  // out from the card's statement_close_day.
+  statement_close_date String?
+  notes             String?
   created_at        DateTime      @default(now())
   updated_at        DateTime      @updatedAt
 
@@ -687,6 +691,10 @@ model CardPayment {
   date              String
   paid_from_id      String?
   paid_from         PaymentMethod? @relation("CardPaymentFrom", fields: [paid_from_id], references: [id], onDelete: SetNull)
+  // The account as typed, when no saved payment method has that name.
+  paid_from_label   String?
+  // "reselling" | "personal" | "mixed", or null when it wasn't said.
+  allocation        String?
   // The bank or Copilot transaction id, so one payment can't be saved twice.
   external_id       String?
   notes             String?

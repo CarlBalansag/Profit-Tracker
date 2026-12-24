@@ -511,7 +511,7 @@ const rowMatches = (model, current, { values }) => Object.entries(values)
 const RECORD_LABEL = {
   purchase: 'purchase', sale: 'sale', expense: 'expense', card: 'card', account: 'store account',
   platform: 'platform', buyer: 'buyer', goal: 'goal', recurring_expense: 'recurring expense',
-  cashout_connection: 'cashout connection', calendar_event: 'calendar event', product_note: 'note', transaction_note: 'note', card_payment: 'card payment',
+  cashout_connection: 'cashout connection', calendar_event: 'calendar event', product_note: 'note', transaction_note: 'note', card_payment: 'card payment', card_bill: 'card bill',
 };
 const labelFor = (recordType) => RECORD_LABEL[recordType] || 'record';
 const changedMessage = (recordType) => `This ${labelFor(recordType)} changed after this, so it can't be undone safely.`;
@@ -555,6 +555,28 @@ async function refuseImportedAgain(tx, userId, rows) {
   }
 }
 
+// The card bills an entry about a payment or a statement touches, and whether
+// each was covered before the undo, so one that no longer is can come back on
+// the To-Do list even when a later action had marked it paid.
+async function cardBillsTouched(tx, userId, entry, rows, current) {
+  if (!['card_payment', 'card_bill'].includes(entry.record_type)) return [];
+  const { loadBill, isCovered } = require('./cardBills');
+  const touched = new Map();
+  for (const change of rows.filter((c) => c.model === 'cardPayment' || c.model === 'cardBill')) {
+    const row = current.get(`${change.model}:${change.id}`) || change.row?.values;
+    if (!row) continue;
+    const key = `${row.payment_method_id}:${row.due_date}`;
+    const since = change.model === 'cardPayment' ? row.created_at : entry.created_at;
+    if (!touched.has(key) || change.model === 'cardPayment') touched.set(key, { cardId: row.payment_method_id, dueDate: row.due_date, since });
+  }
+  const bills = [];
+  for (const bill of touched.values()) {
+    const card = await tx.paymentMethod.findFirst({ where: { id: bill.cardId, user_id: userId } });
+    if (card) bills.push({ ...bill, card, covered: isCovered(await loadBill(tx, card, bill.dueDate)) });
+  }
+  return bills;
+}
+
 async function undoChange(tx, userId, entry, source) {
   const rows = entry.detail.rows || [];
   const refused = changedMessage(entry.record_type);
@@ -564,6 +586,13 @@ async function undoChange(tx, userId, entry, source) {
   if (entry.detail.action === 'merge' && !entry.detail.undo) {
     const kept = await tx.platform.findFirst({ where: { id: entry.detail.merged_into_id, user_id: userId }, select: { id: true } });
     if (!kept) throw requestError(409, `${entry.detail.merged_into} was merged or removed since. Undo that first.`);
+  }
+
+  // Card payments and statements are saved under the card's lock, taken first
+  // here too, so a payment coming in at the same time is waited for.
+  if (['card_payment', 'card_bill'].includes(entry.record_type)) {
+    const cardId = rows.map((c) => c.row?.values.payment_method_id).find(Boolean) || (entry.record_type === 'card_bill' ? entry.record_id : null);
+    if (cardId) await tx.$queryRaw`SELECT id FROM "PaymentMethod" WHERE id = ${cardId} AND user_id = ${userId} FOR UPDATE`;
   }
 
   // Lock every row involved first, parents before children. TABLE is a fixed
@@ -591,7 +620,7 @@ async function undoChange(tx, userId, entry, source) {
     const row = current.get(`${change.model}:${change.id}`) || null;
     // A card payment's "bill paid" mark can be changed on the To-Do list too.
     // One changed there since stays as it is; the payment is still undone.
-    if (change.model === 'todoState' && entry.record_type === 'card_payment') {
+    if (change.model === 'todoState' && ['card_payment', 'card_bill'].includes(entry.record_type)) {
       const intact = change.op === 'delete'
         ? !await tx.todoState.findFirst({ where: { user_id: userId, key: change.row.values.key }, select: { id: true } })
         : row && row.user_id === userId && (change.op === 'update'
@@ -654,6 +683,8 @@ async function undoChange(tx, userId, entry, source) {
     }
   }
 
+  const cardBillsBefore = await cardBillsTouched(tx, userId, entry, applied, current);
+
   // Write: put removed rows back (parents first), restore edited fields, then
   // remove added rows (children first).
   try {
@@ -681,10 +712,18 @@ async function undoChange(tx, userId, entry, source) {
     throw err;
   }
 
+  // A bill the undo leaves short is open again; the mark it loses is part of
+  // the undo entry, so undoing that puts it back.
+  const marksRemoved = [];
+  for (const bill of cardBillsBefore) {
+    const mark = await require('./cardBillWrites').reopenIfShort(tx, bill.card, bill.dueDate, bill.covered, bill.since);
+    if (mark) marksRemoved.push({ model: 'todoState', id: mark.id, op: 'delete', row: rowSnapshot(mark) });
+  }
+
   // Skipped links were not written, so the undo entry leaves them out.
-  const inverse = applied.map((c) => (c.op === 'update'
+  const inverse = [...applied.map((c) => (c.op === 'update'
     ? { ...c, fields: swapFields(c.fields) }
-    : { ...c, op: c.op === 'create' ? 'delete' : 'create' }))
+    : { ...c, op: c.op === 'create' ? 'delete' : 'create' })), ...marksRemoved]
     .sort((x, y) => PARENT_FIRST[x.model] - PARENT_FIRST[y.model]);
   const keyNeeded = applied.some((c) => c.op === 'delete' && c.model === 'cashoutConnection');
   return write(tx, userId, {

@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../prisma');
 const { randomUUID } = require('crypto');
-const { getCalendarFeedUrl, publishCalendarFeed, queueCalendarFeed } = require('../services/calendarFeed');
+const { dayInMonth, getCalendarFeedUrl, publishCalendarFeed, queueCalendarFeed } = require('../services/calendarFeed');
 const { occurrences } = require('../services/reminders');
 const { validateBody } = require('../middleware/validate');
 const { calendarEvent, updateCalendarEvent } = require('../validation/schemas');
@@ -130,7 +130,7 @@ router.get('/auto', isAuthenticated, async (req, res, next) => {
         // Use the card's actual due day — next month after the purchase
         const dueMonth = purchaseDate.getMonth() + 1; // 0-indexed + 1 = next month (0-indexed)
         const dueYear = purchaseDate.getFullYear() + (dueMonth > 11 ? 1 : 0);
-        dueDate = new Date(dueYear, dueMonth % 12, inv.payment_method.due_day);
+        dueDate = dayInMonth(dueYear, dueMonth % 12, inv.payment_method.due_day);
       } else {
         // Fall back to 30 days after purchase
         dueDate = new Date(purchaseDate);
@@ -344,7 +344,7 @@ router.get('/feed.ics', async (req, res, next) => {
       if (inv.payment_method?.due_day) {
         const dueMonth = purchaseDate.getMonth() + 1;
         const dueYear = purchaseDate.getFullYear() + (dueMonth > 11 ? 1 : 0);
-        dueDate = new Date(dueYear, dueMonth % 12, inv.payment_method.due_day);
+        dueDate = dayInMonth(dueYear, dueMonth % 12, inv.payment_method.due_day);
       } else {
         dueDate = new Date(purchaseDate);
         dueDate.setDate(dueDate.getDate() + 30);
