@@ -833,3 +833,25 @@ describe('reverted deliveries and cash-out moves', () => {
     expect(byType((await list()).body.items, 'cashout_moved')).toEqual([]);
   });
 });
+
+// Fixed dates, so these call buildTodos itself: the route only takes a `today`
+// within a day of the server's clock.
+describe('card due days past the end of a short month', () => {
+  const card = { id: ids.card, name: 'QA Credit Card', type: 'Credit', due_day: 31, statement_close_day: null };
+  const due = (today, cardAmounts) => todos.buildTodos({ cards: [card], cardAmounts }, today)
+    .filter((item) => item.type === 'card_due' || item.type === 'card_overdue')
+    .map(({ type, due_date, detail }) => ({ type, due_date, detail }));
+
+  it('is due on the last day of February, and overdue from that day afterwards', () => {
+    expect(due('2027-02-26')).toEqual([expect.objectContaining({ type: 'card_due', due_date: '2027-02-28' })]);
+    expect(due('2027-03-02')).toEqual([expect.objectContaining({ type: 'card_overdue', due_date: '2027-02-28' })]);
+    expect(due('2028-02-28')).toEqual([expect.objectContaining({ type: 'card_due', due_date: '2028-02-29' })]);
+  });
+
+  it('says what is still owed on a missed bill, and nothing when a credit covers it', () => {
+    const amounts = (remaining_due, amount_paid) => new Map([[`card-due:${ids.card}:2027-02-28`, { statement_balance: 92.5, amount_paid, remaining_due }]]);
+    expect(due('2027-03-02', amounts(92.5, 0))[0].detail).toContain('$92.50 left to pay');
+    expect(due('2027-03-02', amounts(51.5, 41))[0].detail).toContain('$51.50 left of $92.50');
+    expect(due('2027-03-02', amounts(-3, 95.5))[0].detail).not.toContain('left');
+  });
+});

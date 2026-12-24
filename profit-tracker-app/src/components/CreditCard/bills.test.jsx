@@ -171,4 +171,11 @@ describe('the card itself', () => {
     expect(build(bill())).toMatchObject({ bill: 350, billPaid: false, statementBalance: 500, balance: 250 });
     expect(build(bill({ statement_balance: 0, remaining_due: 0, status: 'paid', marked_paid_in_todo: true }))).toMatchObject({ bill: null, billPaid: true, canUnmark: false, payNext: false });
   });
+  it('takes only the estimate off the balance, and offers to unmark only a mark made by hand', () => {
+    expect(build(bill({ status: 'paid', remaining_due: 0 }))).toMatchObject({ balance: 50 });
+    expect(build(bill({ status: 'paid', marked_paid_in_todo: true, remaining_due: 350 }))).toMatchObject({ billPaid: true, canUnmark: true });
+    expect(build(bill({ status: 'paid', marked_paid_in_todo: true, remaining_due: 0 }))).toMatchObject({ canUnmark: false });
+    // A bill for another due date says nothing about the next one.
+    expect(build(bill({ due_date: '2026-12-23', status: 'paid' }))).toMatchObject({ bill: 200, billPaid: false, balance: 250, nextBill: null });
+  });
 });

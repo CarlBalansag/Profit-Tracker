@@ -70,3 +70,12 @@ describe('calendar event validation', () => {
     expect(response.body.feedUrl).not.toContain('localhost');
   });
 });
+
+describe('card due dates on the calendar', () => {
+  it('puts a day-31 due date on the last day of a short month, not in the next one', async () => {
+    Object.assign(harness.db.paymentMethod[0], { due_day: 31 });
+    Object.assign(harness.db.inventory[0], { purchase_date: new Date('2027-01-15T12:00:00Z'), payment_method: { due_day: 31 } });
+    const dues = async (month) => (await request('GET', `/api/calendar-events/auto?month=${month}`)).body.filter((e) => e.type === 'credit_due').map((e) => e.date);
+    expect(await dues('2027-02')).toEqual(['2027-02-28']);
+  });
+});

@@ -7,7 +7,7 @@ const prismaPath = require.resolve('../prisma');
 const cloudinaryPath = require.resolve('cloudinary');
 const originalCloudName = process.env.CLOUDINARY_CLOUD_NAME;
 
-function loadFeedService() {
+function loadFeedService({ purchased = '2026-09-10', dueDay = 15 } = {}) {
   const upload = vi.fn().mockResolvedValue({ secure_url: 'https://example.test/calendar.ics' });
   require.cache[prismaPath] = {
     exports: {
@@ -16,7 +16,7 @@ function loadFeedService() {
       inventory: {
         findMany: vi.fn()
           .mockResolvedValueOnce([{ id: 'inventory-1', product_name: 'Sneaker', purchase_date: new Date('2026-09-10') }])
-          .mockResolvedValueOnce([{ id: 'inventory-1', product_name: 'Sneaker', purchase_date: new Date('2026-09-10'), qty_purchased: 1, unit_purchase_cost: 100, sales_tax: 5, shipping_cost_inbound: 0, payment_method: { due_day: 15 } }]),
+          .mockResolvedValueOnce([{ id: 'inventory-1', product_name: 'Sneaker', purchase_date: new Date(purchased), qty_purchased: 1, unit_purchase_cost: 100, sales_tax: 5, shipping_cost_inbound: 0, payment_method: { due_day: dueDay } }]),
       },
       sales: { findMany: vi.fn().mockResolvedValue([{ id: 'sale-1', sale_date: new Date('2026-09-11'), payout_date: null, inventory: { product_name: 'Sneaker' } }]) },
       reminder: { findMany: vi.fn().mockResolvedValue([]) },
@@ -50,5 +50,12 @@ describe('Cloudinary calendar feed', () => {
     expect(ics).toContain('SUMMARY:Purchase: Sneaker');
     expect(ics).toContain('SUMMARY:Sale: Sneaker');
     expect(ics).toContain('SUMMARY:CC Due: Sneaker ($105.00)');
+  });
+
+  it('keeps a day-31 card due date inside a short month', async () => {
+    const { service } = loadFeedService({ purchased: '2027-01-15T12:00:00Z', dueDay: 31 });
+    const ics = await service.buildCalendarFeed('user-1');
+    const due = ics.split('BEGIN:VEVENT').find((event) => event.includes('UID:cc_due_inventory-1@'));
+    expect(due).toContain('DTSTART;VALUE=DATE:20270228');
   });
 });

@@ -2,13 +2,14 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import CreditCard from './CreditCard';
 
 globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
 
-const mocks = vi.hoisted(() => ({ dashboard: null, flow: null, paid: null, methods: null, bills: null, mutateAsync: vi.fn(), pay: vi.fn(), remove: vi.fn(), setBill: vi.fn(), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+const mocks = vi.hoisted(() => ({ dashboard: null, flow: null, paid: null, methods: null, bills: null, monthBills: {}, mutateAsync: vi.fn(), pay: vi.fn(), remove: vi.fn(), setBill: vi.fn(), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('../hooks/useApi', () => ({
-  useCardBills: () => ({ data: mocks.bills }),
+  useCardBills: (month) => ({ data: month ? mocks.monthBills[month] : mocks.bills }),
   useCardBillMutations: () => ({ pay: { mutateAsync: mocks.pay }, remove: { mutateAsync: mocks.remove }, setBill: { mutateAsync: mocks.setBill } }),
   refreshCardBills: vi.fn(),
   useCreditCard: () => ({ data: mocks.dashboard, isLoading: false }),
@@ -45,10 +46,11 @@ beforeEach(() => {
   mocks.methods = [method('a'), method('b', [{ store: 'Best Buy', rate: 5 }])];
   mocks.paid = { bills: [] };
   mocks.bills = undefined;
+  mocks.monthBills = {};
 });
 afterEach(cleanup);
 
-const open = () => render(<MemoryRouter><CreditCard /></MemoryRouter>);
+const open = () => render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><CreditCard /></MemoryRouter></QueryClientProvider>);
 const view = (name) => fireEvent.click(within(screen.getByRole('group', { name: 'View' })).getByRole('button', { name }));
 
 describe('Credit Card views', () => {
@@ -161,5 +163,40 @@ describe('states', () => {
     view('Rows');
     fireEvent.click(screen.getByRole('button', { name: /Alpha/, expanded: false }));
     expect(screen.getByRole('link', { name: 'Edit card' })).toHaveAttribute('href', '/settings');
+  });
+});
+
+describe('choosing a month', () => {
+  const totals = (billed) => ({ total_statement_balance: billed, total_credits: 0, total_reselling_net_to_pay: 0, total_reselling_remaining: 0, total_amount_paid: 0, total_remaining_due: billed, percent_paid: 0, count_paid: 0, count_partial: 0, count_unpaid: 1, count_unconfigured: 0, count_without_balance: 0 });
+  const bill = (due_date, balance) => ({ payment_method_id: 'a', card_name: 'Alpha', due_date, statement_close_date: null, statement_balance: balance, minimum_due: null, reselling_net_to_pay: 0, reselling_paid: 0, reselling_remaining: 0, personal_paid: 0, unallocated_paid: 0, personal_remainder: balance, amount_paid: 0, remaining_due: balance, status: 'unpaid', marked_paid_in_todo: false, notes: null, payments: [] });
+  const monthAgo = () => { const d = new Date(); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)); };
+  const details = () => { view('Rows'); fireEvent.click(screen.getByRole('button', { name: /Alpha/, expanded: false })); };
+  const strip = () => screen.getByRole('region', { name: 'Card bills' });
+
+  it('shows that month\'s bills and totals, and the next bill again on the way back', () => {
+    const past = monthAgo();
+    mocks.bills = { bills: [bill(dueDate(), 321)], totals: totals(321) };
+    mocks.monthBills = { [past.toISOString().slice(0, 7)]: { bills: [bill(`${past.toISOString().slice(0, 7)}-01`, 777)], totals: totals(777) } };
+    open();
+    details();
+    expect(within(strip()).getByText(/Next bill on each card/)).toBeInTheDocument();
+    expect(screen.getByText('$0.00 paid · $321.00 left of $321.00')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous month' }));
+    const label = past.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    expect(within(strip()).getByText(`Due in ${label} · 1 unpaid`)).toBeInTheDocument();
+    expect(within(strip()).getAllByText('$777.00')).toHaveLength(2);
+    expect(screen.getByText('$0.00 paid · $777.00 left of $777.00')).toBeInTheDocument();
+    expect(screen.queryByText('$0.00 paid · $321.00 left of $321.00')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }));
+    expect(screen.getByText('$0.00 paid · $321.00 left of $321.00')).toBeInTheDocument();
+  });
+
+  it('never shows the next bill under a past month that is still loading', () => {
+    mocks.bills = { bills: [bill(dueDate(), 321)], totals: totals(321) };
+    open();
+    details();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous month' }));
+    expect(screen.queryByRole('region', { name: 'Card bills' })).toBeNull();
+    expect(screen.queryByText('$0.00 paid · $321.00 left of $321.00')).toBeNull();
   });
 });

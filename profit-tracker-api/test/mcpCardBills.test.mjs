@@ -355,3 +355,86 @@ describe('the Credit Card page uses the same bills', () => {
     expect(harness.db.cardPayment).toHaveLength(1);
   });
 });
+
+describe('the page routes on their own', () => {
+  const signedOut = (method, path, body) => fetch(`${baseUrl}/api/creditcard${path}`, {
+    method, headers: { 'Content-Type': 'application/json', 'x-qa-unauthenticated': 'true' }, ...(body ? { body: JSON.stringify(body) } : {}),
+  }).then((r) => r.status);
+
+  it('refuses anyone who is not signed in, and saves nothing', async () => {
+    await pay({ amount: 10 });
+    const id = harness.db.cardPayment[0].id;
+    expect(await signedOut('GET', '/bills')).toBe(401);
+    expect(await signedOut('POST', '/payments', { payment_method_id: harness.ids.card, amount: 5, date: today })).toBe(401);
+    expect(await signedOut('PUT', '/bills', { payment_method_id: harness.ids.card, statement_balance: 5 })).toBe(401);
+    expect(await signedOut('DELETE', `/payments/${id}`)).toBe(401);
+    expect(harness.db.cardPayment).toHaveLength(1);
+    expect(harness.db.cardBill).toEqual([]);
+  });
+
+  it('never lists another user\'s card, or links their account to a payment', async () => {
+    harness.db.paymentMethod.push(
+      { id: 'other-card', user_id: 'someone-else', name: 'Not Mine', type: 'Credit', due_day: Number(due.slice(8)) },
+      { id: 'other-bank', user_id: 'someone-else', name: 'Their Checking', type: 'Debit' },
+    );
+    harness.db.cardBill.push({ id: 'other-bill', user_id: 'someone-else', payment_method_id: 'other-card', due_date: due, statement_balance: 900, minimum_due: null });
+    const listed = (await web('GET', `/bills?today=${today}`)).data;
+    expect(listed.bills.map((b) => b.card_name)).toEqual(['QA Credit Card', 'QA Spare Card']);
+    expect(listed.totals.total_statement_balance).toBe(0);
+    const made = await web('POST', '/payments', { payment_method_id: harness.ids.card, amount: 5, date: today, paid_from_account: 'Their Checking', today });
+    expect(made.status).toBe(201);
+    expect(harness.db.cardPayment[0].paid_from_id ?? null).toBeNull();
+    expect(harness.db.cardPayment[0].paid_from_label).toBe('Their Checking');
+  });
+
+  it('turns bad statements and payments away with 400, changing nothing', async () => {
+    const id = harness.ids.card;
+    for (const body of [
+      { due_day: 0 }, { due_day: 32 }, { due_day: 1.5 }, { statement_close_day: 32 }, { statement_balance: 1.005 }, { statement_balance: '5' },
+      { statement_balance: 5, minimum_due: -1 }, { statement_balance: 5, due_date: '2026-02-30' }, { statement_balance: 5, user_id: 'someone-else' },
+      { from_due_date: due }, { statement_balance: 5, statement_close_date: due },
+    ]) expect((await web('PUT', '/bills', { payment_method_id: id, today, ...body })).status, JSON.stringify(body)).toBe(400);
+    for (const body of [{ amount: -1 }, { amount: '5' }, { amount: 5, user_id: 'someone-else' }, { amount: 5, due_date: addDays(due, 1) }]) {
+      expect((await web('POST', '/payments', { payment_method_id: id, date: today, today, ...body })).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await web('PUT', '/bills', { payment_method_id: CHECKING, statement_balance: 5, today })).status).toBe(400);
+    expect((await web('POST', '/payments', { payment_method_id: CHECKING, amount: 5, date: today, today })).status).toBe(400);
+    expect(harness.db.cardBill).toEqual([]);
+    expect(harness.db.cardPayment).toEqual([]);
+    expect(card()).toMatchObject({ due_day: Number(due.slice(8)) });
+  });
+
+  it('answers a repeated bank line with 200 and no second payment, and is never an expense', async () => {
+    const expenses = harness.db.expense.length;
+    const body = { payment_method_id: harness.ids.card, amount: 12.34, date: today, external_id: 'web-1', today };
+    expect((await web('POST', '/payments', body)).status).toBe(201);
+    expect(await web('POST', '/payments', body)).toMatchObject({ status: 200, data: { already_recorded: true } });
+    expect(harness.db.cardPayment).toHaveLength(1);
+    expect(harness.db.expense).toHaveLength(expenses);
+  });
+
+  it('a chosen month lists the bills due in that month only', async () => {
+    Object.assign(card(), { due_day: 31 });
+    harness.db.cardBill.push({ id: 'b-jan', user_id: harness.ids.user, payment_method_id: harness.ids.card, due_date: '2026-01-31', statement_balance: 80, minimum_due: null });
+    const month = async (key) => (await web('GET', `/bills?month=${key}&today=${today}`)).data;
+    const january = await month('2026-01');
+    expect(january.bills.filter((b) => b.card_name === 'QA Credit Card').map((b) => b.due_date)).toEqual(['2026-01-31']);
+    expect(january.totals.total_remaining_due).toBe(80);
+    const february = await month('2026-02');
+    expect(february.bills.filter((b) => b.card_name === 'QA Credit Card').map((b) => [b.due_date, b.statement_balance])).toEqual([['2026-02-28', null]]);
+    expect(february.totals.total_remaining_due).toBe(0);
+  });
+});
+
+describe('Settings card days', () => {
+  it('accepts day 31 and refuses day 32', async () => {
+    const add = (name, due_day, statement_close_day) => fetch(`${baseUrl}/api/payment-methods`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, type: 'Credit', due_day, statement_close_day }),
+    }).then((r) => r.status);
+    expect(await add('QA Month End', 31, 29)).toBe(200);
+    expect(harness.db.paymentMethod.find((p) => p.name === 'QA Month End')).toMatchObject({ due_day: 31, statement_close_day: 29 });
+    expect(await add('QA Too Late', 32, 1)).toBe(400);
+    expect(await add('QA Too Late', 1, 32)).toBe(400);
+    expect(harness.db.paymentMethod.find((p) => p.name === 'QA Too Late')).toBeUndefined();
+  });
+});
