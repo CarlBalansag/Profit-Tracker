@@ -19,7 +19,7 @@
 export const AI_GUIDE_UPDATES = [
   {
     version: '1.70',
-    date: '2026-12-22',
+    date: '2026-12-23',
     notes: [
       'New read-only tool get_profit_report: profit for any dates, in total and by month, buyer, store, card or product, with fees, shipping, cost, expenses, paid vs not paid yet, ROI, and cashback on its own. warnings points out sales with no cost or missing payout details. Use it instead of adding up list_sales.',
       'New tools list_card_bills (every credit card’s bills: statement balance, reselling part, personal part, payments, what is left) and record_card_payment (a payment already made to a card, partial or full; it can also save the statement balance, and marks the bill paid once covered). Card payments are not expenses. mark_card_bill_paid works as before and records no payment.',
@@ -29,6 +29,7 @@ export const AI_GUIDE_UPDATES = [
       'Expenses have vendor and order_number (add_expense, update_expense, list_expenses). paid_from_account is optional: leave it out or pass "Unknown" when you don’t know it, and find those later with list_expenses paid_from_account "Unknown". An unknown category is now refused instead of stored: use one on the list. PLATFORM_FEE and SHIPPING are only on older expenses.',
       'find_records also finds expenses (type expense, with the expense id) by order number, external_id, vendor, description, notes, amount or date. Run it before add_expense. amount and start_date/end_date work without a query.',
       'mark_sale_paid with more than the sales’ total records the extra on the last sale. Check with the user that no sale is missing from the deposit.',
+      'A box that changes carrier (FedEx SmartPost / Ground Economy or DHL eCommerce, finished by USPS) has two numbers: tracking_number is the first carrier’s, and the new handoff_tracking_number on update_sale and add_multi_item_sale is the USPS one. It is one box, so never put the second number in extra_tracking_numbers. find_records and change_status_by_tracking accept either number.',
     ],
   },
   {

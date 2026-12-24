@@ -5,8 +5,8 @@
 export const CHANGELOG = [
   {
     version: '1.70',
-    date: '2026-12-22',
-    notes: "AI assistants can now give you a profit report for any dates (by month, buyer, store, card or product), warn you when a deposit is already recorded, keep track of card bills and payments, and find expenses by store or order number. What you're owed is now worked out the same way everywhere, and cash-out commitments keep their deal and item names after a deal ends.",
+    date: '2026-12-23',
+    notes: "New Friends page: follow people by username or invite link and see the buys, sales and profit they choose to share from the last 30 days, while you pick what each of your followers sees. Also new: a sale's box can carry two tracking numbers when it changes carrier, Transactions search matches every detail, old Automation steps clear themselves, what you're owed is worked out the same way everywhere, and AI assistants can give you a profit report, spot deposits already recorded and keep track of card bills.",
   },
   {
     version: '1.69',
