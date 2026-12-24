@@ -33,7 +33,7 @@ function TodayFacts({ card }) {
   return (
     <dl className="cc-facts">
       {card.balance !== null && <Fact label="Balance" hint="estimated, less refunds">{balanceText(card.balance)}</Fact>}
-      {card.statementBalance !== null && <Fact label="Last statement" hint={card.billPaid ? 'paid' : card.nextBill?.status === 'partial' ? `${money(card.bill)} left` : card.bill !== null ? 'not paid yet' : null}>{balanceText(card.statementBalance)}</Fact>}
+      {card.statementBalance !== null && <Fact label="Last statement" hint={card.billPaid ? 'paid' : card.nextBill?.remaining_due > 0 && card.nextBill.amount_paid > 0 ? `${money(card.bill)} left` : card.bill !== null ? 'not paid yet' : null}>{balanceText(card.statementBalance)}</Fact>}
       {card.available !== null && <Fact label="Available credit"><span className={card.available < 0 ? 'cc-red' : ''}>{money(card.available)}</span></Fact>}
       {card.limit !== null && <Fact label="Credit limit">{money(card.limit)}</Fact>}
       {card.dueLabel && <Fact label="Payment due" hint={card.billPaid ? 'paid' : dueText(card)}>{card.dueLabel}</Fact>}

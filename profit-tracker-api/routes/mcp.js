@@ -1024,7 +1024,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       + 'Every credit card is listed; one with no due day set and nothing recorded has status "unconfigured" and due_date null. '
       + 'statement_balance and minimum_due are null until told (set_card_bill or record_card_payment). reselling_net_to_pay is get_card_net_to_pay\'s calculation, but over the bill\'s own statement cycle (reselling_period) instead of a calendar month, so the two differ; it counts purchases, shipping labels and store refunds, not manual expenses. personal_remainder = statement_balance - reselling_net_to_pay: the rest of the statement, manual expenses and anything not in the tracker included. '
       + 'amount_paid adds up the recorded payments (payments lists them); remaining_due = statement_balance - amount_paid, below 0 when the card has a credit. '
-      + 'reselling_paid counts only payments marked reselling; reselling_remaining is what is left of reselling_net_to_pay after them (0 once the bill is paid); unallocated_paid is payments marked mixed or not marked, which may be part reselling. '
+      + 'reselling_paid counts only payments marked reselling; reselling_remaining is what is left of reselling_net_to_pay after them, never more than remaining_due (0 once the bill is paid); unallocated_paid is payments marked mixed or not marked, which may be part reselling. '
       + 'totals adds up the bills listed: total_remaining_due leaves out paid bills and credits (total_credits), and count_without_balance says how many have no balance saved, so are not in it. '
       + 'status: "paid" when payments cover the statement balance or the bill was marked paid by hand (marked_paid_in_todo); "partial" when something was paid but not all, or the balance isn\'t known; "unpaid" when nothing is recorded -- the user may still have paid it and not said so. Read-only.',
     inputSchema: z.object({
@@ -1063,7 +1063,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       due_date: strictDate.optional().describe('Due date of the bill it paid.'),
       paid_from_account: z.string().max(200).nullable().optional().describe('The bank account it was paid from. Linked to the saved payment method of that name, or kept as typed when there is none. Leave out (or "Unknown") when not known.'),
       allocation: z.enum(['reselling', 'personal', 'mixed']).optional().describe('What the payment covered. Leave out when the user has not said; only "reselling" counts toward reselling_paid.'),
-      statement_close_date: strictDate.optional().describe('The day that statement closed.'),
+      statement_close_date: strictDate.optional().describe('The day that statement closed. Without due_date it also picks the bill: the first due date after it.'),
       statement_balance: wholeCents.optional().describe('The statement\'s full balance; 0 or negative (a credit) when nothing is owed.'),
       minimum_due: wholeCents.nonnegative().optional().describe('The statement\'s minimum payment.'),
       external_id: z.string().max(200).optional().describe('Transaction id from the bank, card or Copilot. Unique per payment.'),

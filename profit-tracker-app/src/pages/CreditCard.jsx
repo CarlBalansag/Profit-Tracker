@@ -105,7 +105,7 @@ function CreditCard() {
   }, [ready]);
 
   const catalogById = useMemo(() => new Map((faces?.cards || []).map((c) => [c.id, c])), [faces]);
-  const cards = useMemo(() => buildCards({ dashboard: data, cashflow, methods, catalog: faces?.cards, paidBills: paid?.bills, bills: nextBills?.bills, monthBills: monthBills?.bills }), [data, cashflow, methods, faces, paid, nextBills, monthBills]);
+  const cards = useMemo(() => buildCards({ dashboard: data, cashflow, methods, catalog: faces?.cards, paidBills: paid?.bills, bills: nextBills?.bills, monthBills: monthBills?.bills ?? (pastMonth ? [] : undefined) }), [data, cashflow, methods, faces, paid, nextBills, monthBills, pastMonth]);
   const searching = store.trim().length > 0;
   const shown = useMemo(() => (searching ? rankForStore(cards, store) : sortCards(cards, page.sort, page.order)), [cards, searching, store, page.sort, page.order]);
   const suggestions = useMemo(() => storeSuggestions(methods, platforms), [methods, platforms]);

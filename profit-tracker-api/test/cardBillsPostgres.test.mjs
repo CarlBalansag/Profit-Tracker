@@ -154,6 +154,76 @@ describe('card bills on Postgres', () => {
     expect(await db.cardBill.count({ where: { user_id: user.id } })).toBe(1);
   });
 
+  const open = { marked_paid_in_todo: false };
+  it('undoing a removal never brings back a paid mark the bill no longer earns', async () => {
+    await set({ statement_balance: 100 });
+    const { payment } = await pay({ amount: 100 });
+    const removed = await writes.removeCardPayment(db, ctx(), payment.id);
+    await set({ statement_balance: 500 });
+    const undone = await undo(removed.activity_id);
+    expect(await row()).toMatchObject({ ...open, status: 'partial', remaining_due: 400 });
+    await undo(undone);
+    expect(await row()).toMatchObject({ ...open, status: 'unpaid', amount_paid: 0 });
+  });
+
+  it('two removals undone in the wrong order, then the right one', async () => {
+    await set({ statement_balance: 100 });
+    const first = await pay({ amount: 60 });
+    const second = await pay({ amount: 40 });
+    const a = await writes.removeCardPayment(db, ctx(), first.payment.id);
+    const b = await writes.removeCardPayment(db, ctx(), second.payment.id);
+    await undo(a.activity_id);
+    expect(await row()).toMatchObject({ ...open, status: 'partial', amount_paid: 60 });
+    await undo(b.activity_id);
+    expect(await row()).toMatchObject({ status: 'paid', marked_paid_in_todo: true });
+  });
+
+  it('an undo that leaves the bill covered marks it paid, and undoing that opens it', async () => {
+    await set({ statement_balance: 100 });
+    await pay({ amount: 40 });
+    const raised = await set({ statement_balance: 200 });
+    await pay({ amount: 60 });
+    const undone = await undo(raised.activity_id);
+    expect(await row()).toMatchObject({ status: 'paid', marked_paid_in_todo: true });
+    await undo(undone);
+    expect(await row()).toMatchObject({ ...open, status: 'partial', remaining_due: 100 });
+  });
+
+  it('a moved bill is never split by an undo', async () => {
+    await set({ statement_balance: 100 });
+    const { payment } = await pay({ amount: 30 });
+    const removed = await writes.removeCardPayment(db, ctx(), payment.id);
+    const moved = await set({ due_day: 5, from_due_date: DUE, due_date: '2027-01-05' });
+    await expect(undo(removed.activity_id)).rejects.toThrow(/moved to another due date/);
+    const late = await pay({ amount: 20, due_date: '2027-01-05' });
+    await expect(undo(moved.activity_id)).rejects.toThrow(/recorded on this bill since it moved/);
+    await undo(late.activity_id);
+    await undo(moved.activity_id);
+    await undo(removed.activity_id);
+    expect(await row()).toMatchObject({ statement_balance: 100, amount_paid: 30 });
+  });
+
+  it('two cards paid from each other at once both save', async () => {
+    const other = await db.paymentMethod.create({ data: { user_id: user.id, name: 'QA Other', type: 'Credit', due_day: 23 } });
+    for (let i = 0; i < 5; i += 1) {
+      await Promise.all([
+        pay({ amount: 1, paid_from_account: 'QA Other' }),
+        writes.recordCardPayment(db, ctx(), async () => other, { date: TODAY, due_date: DUE, amount: 1, paid_from_account: 'QA Card' }),
+      ]);
+    }
+    expect(await db.cardPayment.count({ where: { user_id: user.id } })).toBe(10);
+  });
+
+  it('a closing date with a payment picks that statement\'s bill; the reselling part left is capped', async () => {
+    const { bill } = await pay({ amount: 5, due_date: undefined, statement_close_date: '2026-11-29', statement_balance: 50 });
+    expect(bill).toMatchObject({ due_date: '2026-12-23', statement_balance: 50 });
+    const store = await db.platform.create({ data: { user_id: user.id, name: 'QA Store', type: 'Vendor' } });
+    await db.inventory.create({ data: { user_id: user.id, vendor_id: store.id, payment_method_id: card.id, product_name: 'Item', qty_purchased: 1, qty_on_hand: 1, unit_purchase_cost: 600, purchase_date: new Date('2026-12-10T00:00:00Z') } });
+    await set({ due_date: DUE, statement_balance: 1000 });
+    const mixed = await pay({ amount: 900, allocation: 'mixed' });
+    expect(mixed.bill).toMatchObject({ reselling_net_to_pay: 600, remaining_due: 100, reselling_remaining: 100 });
+  });
+
   it('$0 and credits are paid; card days saved with a statement undo together', async () => {
     const zero = await set({ statement_balance: 0 });
     expect(zero.bill).toMatchObject({ due_date: DUE, status: 'paid', remaining_due: 0 });

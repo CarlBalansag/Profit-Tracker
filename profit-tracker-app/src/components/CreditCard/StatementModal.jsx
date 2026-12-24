@@ -39,14 +39,18 @@ export default function StatementModal({ bill, card, onClose }) {
   const [closePicked, setClosePicked] = useState(false);
   const follow = (next) => {
     const day = number(next.statement_close_day);
-    return closePicked || !next.due_date || !day || !validDay(day) ? next : { ...next, statement_close_date: lastBefore(next.due_date, day) };
+    return closePicked || !next.due_date || !day || !validDay(day) || (next.due_date === started.due_date && next.statement_close_day === started.statement_close_day)
+      ? { ...next, statement_close_date: closePicked ? next.statement_close_date : started.statement_close_date } : { ...next, statement_close_date: lastBefore(next.due_date, day) };
   };
   const setCloseDay = ({ target }) => setForm((f) => follow({ ...f, statement_close_day: target.value }));
   const setDueDay = ({ target }) => setForm((f) => {
     const day = number(target.value);
+    // Always from the date it opened with, so typing 2, 28, 23 can't walk the
+    // bill back a month.
+    if (target.value === started.due_day) return follow({ ...f, due_day: target.value, due_date: started.due_date });
     if (!day || !validDay(day)) return { ...f, due_day: target.value };
     const next = localToday(nextDueDate(day));
-    const same = f.due_date && sameMonth(f.due_date, day);
+    const same = started.due_date && sameMonth(started.due_date, day);
     return follow({ ...f, due_day: target.value, due_date: same && same < next ? same : next });
   });
   const changed = (field) => form[field] !== started[field];
@@ -66,8 +70,8 @@ export default function StatementModal({ bill, card, onClose }) {
     if (changed('minimum_due')) data.minimum_due = minimum;
     if (changed('notes')) data.notes = form.notes.trim() || null;
     if (closePicked && changed('statement_close_date')) data.statement_close_date = form.statement_close_date || null;
-    // The new closing day replaces a date saved on this bill.
-    else if (changed('statement_close_day') && onRecord) data.statement_close_date = null;
+    // The date followed the days: that replaces one saved on this bill.
+    else if (changed('statement_close_date') && onRecord) data.statement_close_date = null;
     const forBill = Object.keys(data).length > 0;
     if (changed('statement_close_day')) data.statement_close_day = closeDay;
     if (changed('due_day')) data.due_day = dueDay;

@@ -318,7 +318,7 @@ export const useCardBills = (month = null) => useQuery({
 
 // What a changed bill shows on: this page, the To-Do list and Activity.
 export const refreshCardBills = (qc) => {
-  for (const key of ['creditcard', 'todos', 'activity', 'payment-methods']) qc.invalidateQueries({ queryKey: [key] });
+  for (const key of ['creditcard', 'dashboard', 'todos', 'activity', 'payment-methods']) qc.invalidateQueries({ queryKey: [key] });
 };
 
 export const useCardBillMutations = () => {

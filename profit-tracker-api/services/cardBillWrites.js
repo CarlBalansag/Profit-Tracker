@@ -18,7 +18,15 @@ const LONGEST_GRACE_DAYS = 62;
 const fail = (message, status = 400) => Object.assign(new Error(message), { toolError: true, status });
 const text = (value) => String(value ?? '').trim() || null;
 const given = (fields) => Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
-const lockCard = (tx, cardId) => tx.$queryRaw`SELECT id FROM "PaymentMethod" WHERE id = ${cardId} FOR UPDATE`;
+// Not a full lock: a payment made from this card to another one may still
+// point at it, so two cards paying each other never wait on one another.
+const lockCard = (tx, cardId) => tx.$queryRaw`SELECT id FROM "PaymentMethod" WHERE id = ${cardId} FOR NO KEY UPDATE`;
+
+// A closing date says which statement it is: the first due day after it.
+function dueAfterClose(card, closeDate, today) {
+  if (closeDate < addDays(today, -366)) throw fail(`${closeDate} is over a year ago. Pass due_date too if you mean that old bill.`);
+  return resolveDueDate(card, monthlyDates(card.due_day, addDays(closeDate, 1)).next, { today });
+}
 
 function requireCredit(card) {
   if (card.type !== 'Credit') throw fail(`${card.name} is not a credit card, so it has no bill.`);
@@ -92,10 +100,16 @@ async function recordCardPayment(prisma, ctx, findCard, input) {
     const { result: made, activity } = await prisma.$transaction(async (tx) => {
       await lockCard(tx, card.id);
       const saved = due_date ? await loadBill(tx, card, due_date) : null;
+      // Far from the payment, a closing date is more likely mistyped than a bill
+      // that old: ask for the due date instead of opening one.
+      if (!due_date && statement_close_date && statement_close_date < addDays(date, -LONGEST_GRACE_DAYS)) {
+        throw fail(`${statement_close_date} is too long before this payment to be sure which bill it was for. Pass due_date too.`);
+      }
       // A card with no due day can still have a payment for a due date given.
       const dueDate = !card.due_day && due_date ? due_date
         : due_date ? resolveDueDate(card, due_date, { today, recorded: Boolean(saved.bill || saved.payments.length) })
-          : await defaultDueDate(tx, card, { today, date, balance: statement_balance });
+          : statement_close_date && card.due_day ? dueAfterClose(card, statement_close_date, today)
+            : await defaultDueDate(tx, card, { today, date, balance: statement_balance });
       checkCloseDate(statement_close_date, dueDate);
       return activityLog.trackChange(tx, userId, {
         action: 'create', recordType: 'card_payment', productName: card.name, source,
@@ -172,11 +186,7 @@ async function setCardBill(prisma, ctx, card, input) {
         due = usual.due_day ? resolveDueDate(usual, input.due_date, { today, recorded: Boolean(named.bill || named.payments.length) }) : input.due_date;
       } else {
         due = resolveDueDate(usual, null, { today });
-        // A closing date says which statement it is: the first due day after it.
-        if (input.statement_close_date) {
-          if (input.statement_close_date < addDays(today, -366)) throw fail(`${input.statement_close_date} is over a year ago. Pass due_date too if you mean that old bill.`);
-          due = resolveDueDate(usual, monthlyDates(usual.due_day, addDays(input.statement_close_date, 1)).next, { today });
-        }
+        if (input.statement_close_date) due = dueAfterClose(usual, input.statement_close_date, today);
       }
     }
     const { activity: entry } = await activityLog.trackChange(tx, userId, {
@@ -247,4 +257,4 @@ async function reopenIfShort(tx, card, dueDate, wasCovered, since) {
   return now.state;
 }
 
-module.exports = { recordCardPayment, setCardBill, removeCardPayment, reopenIfShort };
+module.exports = { recordCardPayment, setCardBill, removeCardPayment, reopenIfShort, markPaid };

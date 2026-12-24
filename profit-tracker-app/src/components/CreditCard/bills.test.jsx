@@ -125,6 +125,24 @@ describe('Edit statement', () => {
     save();
     await waitFor(() => expect(mocks.setBill).toHaveBeenCalledWith(expect.objectContaining({ due_day: 5, from_due_date: '2027-01-23' })));
   });
+  it('retyping the due day never walks the bill to another month', async () => {
+    show(bill());
+    click('Edit statement');
+    for (const value of ['2', '28', '2', '23']) type('Due day', value);
+    expect(screen.getByLabelText('Due')).toHaveValue('2027-01-23');
+    expect(screen.getByLabelText('Closes')).toHaveValue('2026-12-29');
+    type('Statement balance', '600');
+    save();
+    await waitFor(() => expect(mocks.setBill).toHaveBeenCalledWith({ payment_method_id: 'a', due_date: '2027-01-23', statement_balance: 600 }));
+  });
+  it('saves the closing date it shows after the due day moved past a saved one', async () => {
+    show(bill({ statement_close_date: '2026-12-27' }));
+    click('Edit statement');
+    type('Due day', '20');
+    expect(screen.getByLabelText('Closes')).toHaveValue('2026-12-29');
+    save();
+    await waitFor(() => expect(mocks.setBill).toHaveBeenCalledWith(expect.objectContaining({ due_day: 20, statement_close_date: null })));
+  });
   it('sets up an unconfigured card', async () => {
     show(bill({ due_date: null, statement_close_date: null, statement_balance: null, minimum_due: null, payments: [], remaining_due: null, amount_paid: 0, status: 'unconfigured' }));
     click('Set up billing days');

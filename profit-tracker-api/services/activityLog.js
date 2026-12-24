@@ -577,6 +577,53 @@ async function cardBillsTouched(tx, userId, entry, rows, current) {
   return bills;
 }
 
+// A bill can be moved to its right due date (set_card_bill). Undoing around
+// that must not leave part of the bill on one date and the rest on the other.
+async function refuseSplitBill(tx, userId, entry, rows, current) {
+  if (!['card_payment', 'card_bill'].includes(entry.record_type)) return;
+  const own = rows.filter((c) => c.model === 'cardPayment' || c.model === 'cardBill');
+  for (const change of own.filter((c) => c.op === 'update' && c.fields.due_date)) {
+    const row = current.get(`${change.model}:${change.id}`);
+    if (!row) continue; // Refused below: it no longer exists.
+    const where = { user_id: userId, payment_method_id: row.payment_method_id, due_date: { in: [change.fields.due_date.before, change.fields.due_date.after] } };
+    for (const model of ['cardPayment', 'cardBill']) {
+      const others = await tx[model].findMany({ where, select: { id: true } });
+      if (others.some((o) => !own.some((c) => c.id === o.id))) throw requestError(409, 'Something else was recorded on this bill since it moved. Undo that first.');
+    }
+  }
+  for (const change of own.filter((c) => c.op === 'delete')) {
+    const { payment_method_id, due_date } = change.row.values;
+    const since = await tx.activityLog.findMany({ where: { user_id: userId, record_type: 'card_bill', record_id: payment_method_id, undone_at: null, created_at: { gt: entry.created_at } } });
+    if (since.some((e) => (e.detail.rows || []).some((r) => r.fields?.due_date?.before === due_date))) throw requestError(409, 'This bill was moved to another due date since. Undo that first.');
+  }
+}
+
+// After an undo, each bill's paid mark follows what it is now: one left short
+// is open again, one now covered is paid. Returns the marks it removed and
+// added, and the restored ones it took back out.
+async function settleCardBills(tx, userId, bills, applied) {
+  const { loadBill, isCovered, billKey } = require('./cardBills');
+  const { reopenIfShort, markPaid } = require('./cardBillWrites');
+  const settled = { rows: [], dropped: new Set() };
+  for (const bill of bills) {
+    const removed = await reopenIfShort(tx, bill.card, bill.dueDate, bill.covered, bill.since);
+    const now = await loadBill(tx, bill.card, bill.dueDate);
+    const key = billKey(bill.card.id, bill.dueDate);
+    const restored = applied.find((c) => c.model === 'todoState' && c.op === 'delete' && c.row.values.key === key);
+    if (removed && restored) settled.dropped.add(restored);
+    else if (removed) settled.rows.push({ model: 'todoState', id: removed.id, op: 'delete', row: rowSnapshot(removed) });
+    else if (restored && now.state && !isCovered(now)) {
+      await tx.todoState.delete({ where: { id: now.state.id } });
+      settled.dropped.add(restored);
+    } else if (!now.state && !bill.covered && isCovered(now)) {
+      await markPaid(tx, userId, key);
+      const { state } = await loadBill(tx, bill.card, bill.dueDate);
+      settled.rows.push({ model: 'todoState', id: state.id, op: 'create', row: rowSnapshot(state) });
+    }
+  }
+  return settled;
+}
+
 async function undoChange(tx, userId, entry, source) {
   const rows = entry.detail.rows || [];
   const refused = changedMessage(entry.record_type);
@@ -592,7 +639,7 @@ async function undoChange(tx, userId, entry, source) {
   // here too, so a payment coming in at the same time is waited for.
   if (['card_payment', 'card_bill'].includes(entry.record_type)) {
     const cardId = rows.map((c) => c.row?.values.payment_method_id).find(Boolean) || (entry.record_type === 'card_bill' ? entry.record_id : null);
-    if (cardId) await tx.$queryRaw`SELECT id FROM "PaymentMethod" WHERE id = ${cardId} AND user_id = ${userId} FOR UPDATE`;
+    if (cardId) await tx.$queryRaw`SELECT id FROM "PaymentMethod" WHERE id = ${cardId} AND user_id = ${userId} FOR NO KEY UPDATE`;
   }
 
   // Lock every row involved first, parents before children. TABLE is a fixed
@@ -611,6 +658,8 @@ async function undoChange(tx, userId, entry, source) {
   // A sale belongs to whoever owns its purchase.
   const soldFrom = [...current].filter(([key]) => key.startsWith('sales:')).map(([, row]) => row.inventory_id);
   const ownerOf = new Map((await findIn(tx, 'inventory', 'id', soldFrom, { select: { id: true, user_id: true } })).map((r) => [r.id, r.user_id]));
+
+  await refuseSplitBill(tx, userId, entry, rows, current);
 
   // Check everything before writing anything. A link a setup delete cleared
   // (`link: true`) is only put back where it still holds what the delete left:
@@ -712,18 +761,13 @@ async function undoChange(tx, userId, entry, source) {
     throw err;
   }
 
-  // A bill the undo leaves short is open again; the mark it loses is part of
-  // the undo entry, so undoing that puts it back.
-  const marksRemoved = [];
-  for (const bill of cardBillsBefore) {
-    const mark = await require('./cardBillWrites').reopenIfShort(tx, bill.card, bill.dueDate, bill.covered, bill.since);
-    if (mark) marksRemoved.push({ model: 'todoState', id: mark.id, op: 'delete', row: rowSnapshot(mark) });
-  }
+  // Marks changed here are part of the undo entry, so undoing that puts them back.
+  const marks = await settleCardBills(tx, userId, cardBillsBefore, applied);
 
   // Skipped links were not written, so the undo entry leaves them out.
-  const inverse = [...applied.map((c) => (c.op === 'update'
+  const inverse = [...applied.filter((c) => !marks.dropped.has(c)).map((c) => (c.op === 'update'
     ? { ...c, fields: swapFields(c.fields) }
-    : { ...c, op: c.op === 'create' ? 'delete' : 'create' })), ...marksRemoved]
+    : { ...c, op: c.op === 'create' ? 'delete' : 'create' })), ...marks.rows]
     .sort((x, y) => PARENT_FIRST[x.model] - PARENT_FIRST[y.model]);
   const keyNeeded = applied.some((c) => c.op === 'delete' && c.model === 'cashoutConnection');
   return write(tx, userId, {

@@ -97,8 +97,8 @@ function presentBill(card, dueDate, { bill, payments, marked, resellingNet, cycl
     reselling_net_to_pay: money(net),
     reselling_period: { start_date: cycle.start, end_date: cycle.end },
     reselling_paid: money(resellingPaid),
-    // Nothing is left of the reselling part once the whole bill is paid.
-    reselling_remaining: net === null ? null : status === 'paid' ? 0 : money(Decimal.max(0, net.minus(resellingPaid))),
+    // Never more than what is left of the whole bill.
+    reselling_remaining: net === null ? null : status === 'paid' ? 0 : money(Decimal.max(0, remaining === null ? net.minus(resellingPaid) : Decimal.min(net.minus(resellingPaid), remaining))),
     personal_paid: money(personalPaid),
     unallocated_paid: money(paid.minus(resellingPaid).minus(personalPaid)),
     personal_remainder: balance === null || net === null ? null : money(balance.minus(net)),
