@@ -67,6 +67,14 @@ describe('find_records', () => {
     expect(data.results[0]).toMatchObject({ type: 'sale', id: harness.ids.sale, payout_status: 'unpaid', purchase_id: harness.ids.inventory, net: 273 });
   });
 
+  it('finds a sale by any of its boxes, or the second number of one that changes carrier', async () => {
+    Object.assign(sale(), { tracking_number: '387200000148', extra_tracking_numbers: ['1Z999AA10123456784'], handoff_tracking_numbers: ['9261290100000000000018'] });
+    for (const query of ['1z999aa10123456784', '9261 2901 0000 0000 0000 18']) {
+      const { data } = await callTool('find_records', { query });
+      expect(data.results.map((r) => [r.type, r.id, r.matched_on])).toEqual([['sale', harness.ids.sale, ['tracking_number']]]);
+    }
+  });
+
   it('finds the purchase and its sale by the purchase order number', async () => {
     inv().order_number = '112-7654321-0000001';
     const { data } = await callTool('find_records', { query: '1127654321', fields: ['order_number'] });
