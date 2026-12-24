@@ -2,6 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
 import ExtraBoxes from './ExtraBoxes';
 
 const mocks = vi.hoisted(() => ({ apiFetch: vi.fn() }));
@@ -45,6 +46,20 @@ describe('a box that changes carrier', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledTimes(1));
     expect(sent()).toEqual({ handoff_tracking_numbers: [USPS, ''] });
+  });
+
+  it('refuses the box\'s own number, and says when it was another box', async () => {
+    const error = vi.spyOn(toast, 'error');
+    const success = vi.spyOn(toast, 'success');
+    render(<ExtraBoxes sale={sale({ extra_tracking_numbers: [USPS] })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Changes carrier?' }));
+    fireEvent.change(field(), { target: { value: '3872 0000 0148' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('already has'));
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
+    fireEvent.change(field(), { target: { value: USPS } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(success).toHaveBeenCalledWith(expect.stringContaining('was box 2')));
   });
 
   it('keeps what was typed when the save fails', async () => {
