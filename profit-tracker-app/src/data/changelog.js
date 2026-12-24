@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.71',
+    date: '2026-12-24',
+    notes: "The Credit Card page now keeps track of your bills: save each card's statement, record full or partial payments, and see what's paid, what's left and how much of it was for reselling. A bill is marked paid once your payments cover it, every payment can be undone, and closing and due days can be any day of the month.",
+  },
+  {
     version: '1.70',
     date: '2026-12-23',
     notes: "New Friends page: follow people by username or invite link and see the buys, sales and profit they choose to share from the last 30 days, while you pick what each of your followers sees. Also new: a sale's box can carry two tracking numbers when it changes carrier, Transactions search matches every detail, old Automation steps clear themselves, what you're owed is worked out the same way everywhere, and AI assistants can give you a profit report, spot deposits already recorded and keep track of card bills.",

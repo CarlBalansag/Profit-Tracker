@@ -18,6 +18,16 @@
 
 export const AI_GUIDE_UPDATES = [
   {
+    version: '1.71',
+    date: '2026-12-24',
+    notes: [
+      'New tool set_card_bill saves what a card statement says (balance, minimum due, closing date, due date, a note) without a payment. A $0 or credit (negative) statement counts as paid. from_due_date moves a bill saved under a wrong due date, payments included.',
+      'record_card_payment also takes allocation (reselling, personal or mixed), notes, statement_close_date (without due_date, it picks the bill due after that closing date) and a negative statement_balance. paid_from_account no longer has to be a saved account.',
+      'list_card_bills now lists every credit card (status "unconfigured" when it has no due day) and adds reselling_paid, reselling_remaining, personal_paid, unallocated_paid and totals. remaining_due can be below 0: a credit. Only payments marked reselling count as reselling_paid.',
+      'update_payment_method sets statement_close_day and payment_due_day (1-31; 29 to 31 mean the last day of a shorter month), and list_payment_methods returns them.',
+    ],
+  },
+  {
     version: '1.70',
     date: '2026-12-23',
     notes: [
