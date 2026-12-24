@@ -914,29 +914,42 @@ function cardItems(cards, today, spendByCard, amounts = new Map()) {
     if (card.type !== 'Credit') continue;
     const label = card.last4 ? `${card.name} ••${card.last4}` : card.name;
     const link = { kind: 'page', to: '/creditcard' };
+    // One bill to pay, or one that was due a few days ago and was never marked
+    // paid. Marking it paid clears it for good.
+    const dueItem = (date) => {
+      const key = `card-due:${card.id}:${date}`;
+      const { statement_end: _end, ...bill } = amounts.get(key) || {};
+      const known = Object.keys(bill).length ? { bill } : {};
+      const ahead = daysBetween(today, date);
+      items.push(item({
+        key, group: 'cards', ...known,
+        ...(ahead >= 0 ? {
+          type: 'card_due', urgency: ahead <= 1 ? 'today' : 'soon',
+          title: `Pay ${label}`, detail: `Due ${inDays(ahead)} · ${shortDate(date)}${leftText(known.bill)}`,
+        } : {
+          type: 'card_overdue', urgency: 'overdue',
+          title: `${label} was due ${daysAgo(-ahead)}`, detail: `Due ${shortDate(date)}${leftText(known.bill)} · mark it paid if you already paid it`,
+        }),
+        due_date: date, link, actions: ['mark_paid', 'snooze', 'dismiss'],
+      }));
+    };
 
     if (card.due_day) {
       const { next, previous } = monthlyDates(card.due_day, today);
       const ahead = daysBetween(today, next);
       const behind = daysBetween(previous, today);
-      if (ahead <= THRESHOLDS.cardDueAhead) {
-        const bill = amounts.get(`card-due:${card.id}:${next}`);
-        items.push(item({
-          key: `card-due:${card.id}:${next}`, type: 'card_due', group: 'cards', ...(bill ? { bill } : {}),
-          urgency: ahead <= 1 ? 'today' : 'soon',
-          title: `Pay ${label}`, detail: `Due ${inDays(ahead)} · ${shortDate(next)}${leftText(bill)}`,
-          due_date: next, link, actions: ['mark_paid', 'snooze', 'dismiss'],
-        }));
-      } else if (behind <= THRESHOLDS.cardOverdueShown) {
-        // Shown alongside: the card was due a few days ago and was never
-        // marked paid for that cycle. Marking it paid clears it for good.
-        const bill = amounts.get(`card-due:${card.id}:${previous}`);
-        items.push(item({
-          key: `card-due:${card.id}:${previous}`, type: 'card_overdue', group: 'cards', urgency: 'overdue', ...(bill ? { bill } : {}),
-          title: `${label} was due ${daysAgo(behind)}`, detail: `Due ${shortDate(previous)}${leftText(bill)} · mark it paid if you already paid it`,
-          due_date: previous, link, actions: ['mark_paid', 'snooze', 'dismiss'],
-        }));
+      const usual = ahead <= THRESHOLDS.cardDueAhead ? next : behind <= THRESHOLDS.cardOverdueShown ? previous : null;
+      // Saved bills with money left on another date: the due day changed since.
+      // A statement saved that way isn't asked for again on its new date.
+      const prefix = `card-due:${card.id}:`;
+      const saved = [...amounts].filter(([key]) => key.startsWith(prefix)).map(([key, bill]) => ({ due: key.slice(prefix.length), ...bill }));
+      const elsewhere = saved.filter((b) => b.due !== next && b.due !== previous);
+      const again = usual && !amounts.has(prefix + usual)
+        && elsewhere.some((b) => b.statement_end === require('./cardBills').statementCycle(card, usual).end);
+      for (const b of elsewhere) {
+        if (b.remaining_due > 0 && b.due <= addDays(today, THRESHOLDS.cardDueAhead) && b.due >= addDays(today, -THRESHOLDS.cardOverdueShown)) dueItem(b.due);
       }
+      if (usual && !again) dueItem(usual);
     }
 
     if (card.statement_close_day) {
@@ -1415,7 +1428,7 @@ async function loadTodoData(prisma, userId, today) {
   const paidTo = await loadPaidTo(prisma, userId);
   // Required here: cardBills.js reads the date rules from this file.
   const cardAmounts = prisma.cardBill && cards.length
-    ? await require('./cardBills').openAmounts(prisma, userId, addDays(today, -THRESHOLDS.cardOverdueShown)) : new Map();
+    ? await require('./cardBills').openAmounts(prisma, userId, addDays(today, -THRESHOLDS.cardOverdueShown), cards) : new Map();
 
   return { cardAmounts, commitments, connections, sales, olderUnpaid, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview, received, paidTo,
     emailReview: { count: emailReviewCount || 0, newestId: emailReviewOrders?.[0]?.id || null, orders: await reviewOrders(prisma, userId, emailReviewOrders || []) }, emailAccounts: emailAccounts || [],

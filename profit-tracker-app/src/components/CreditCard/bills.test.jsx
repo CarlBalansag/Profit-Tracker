@@ -143,6 +143,13 @@ describe('Edit statement', () => {
     save();
     await waitFor(() => expect(mocks.setBill).toHaveBeenCalledWith(expect.objectContaining({ due_day: 20, statement_close_date: null })));
   });
+  it('a paid bill offers no minimum, and says extra money becomes a credit', () => {
+    show(bill({ remaining_due: 0, amount_paid: 500, reselling_remaining: 0, status: 'paid' }));
+    click('Record payment');
+    expect(screen.queryByRole('button', { name: /Minimum due/ })).toBeNull();
+    type('Amount', '20');
+    expect(screen.getByText(/\$20\.00 more than what is left/)).toBeInTheDocument();
+  });
   it('sets up an unconfigured card', async () => {
     show(bill({ due_date: null, statement_close_date: null, statement_balance: null, minimum_due: null, payments: [], remaining_due: null, amount_paid: 0, status: 'unconfigured' }));
     click('Set up billing days');
