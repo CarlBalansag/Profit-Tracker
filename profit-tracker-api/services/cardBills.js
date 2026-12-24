@@ -147,7 +147,7 @@ function billTotals(rows) {
   return {
     total_statement_balance: money(billed),
     total_credits: money(add(known.filter((r) => r.statement_balance < 0), (r) => -r.statement_balance)),
-    total_reselling_net_to_pay: money(add(rows, (r) => r.reselling_net_to_pay)),
+    total_reselling_net_to_pay: money(add(rows.filter((r) => r.reselling_net_to_pay > 0), (r) => r.reselling_net_to_pay)),
     total_reselling_remaining: money(add(rows, (r) => r.reselling_remaining)),
     total_amount_paid: money(add(rows, (r) => r.amount_paid)),
     total_remaining_due: money(left),
