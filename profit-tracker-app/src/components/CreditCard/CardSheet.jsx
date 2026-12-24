@@ -12,7 +12,8 @@ import { CardChip } from './parts';
 // phones, a dialog on wider screens.
 export default function CardSheet({ card, onClose, monthLabel, onPurchases }) {
   const { play } = useCardPage();
-  const ref = useModalKeyboard(Boolean(card), onClose);
+  // A bill dialog open on top takes Escape for itself.
+  const ref = useModalKeyboard(Boolean(card), () => { if (!document.querySelector('[data-bill-dialog]')) onClose(); });
   const [flipped, setFlipped] = useState(false);
   if (!card) return null;
   // Outside the page, whose opening animation would otherwise hold it.

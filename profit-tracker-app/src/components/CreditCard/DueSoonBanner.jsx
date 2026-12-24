@@ -1,7 +1,8 @@
 // Credit Card page: the card bills due in the next few days, and any just
 // missed. The bills are the To-Do list's own, so one marked paid, snoozed or
 // dismissed there leaves the banner, and marking one paid here clears it there.
-// The amount is the statement Cash Flow estimates for that exact due date, not
+// A bill whose statement balance was saved says exactly what is left. Without
+// one, the amount is the statement Cash Flow estimates for that due date, not
 // the month picked on this page. A bill still shows without an amount when
 // there is no estimate for its date or it is $0: only tracked charges are in
 // the estimate, so $0 here doesn't mean the card's real bill is $0.
@@ -24,7 +25,7 @@ function cardBills(todos, cards) {
     .map((item) => {
       const cardId = KEY.exec(item.key)?.[1];
       const card = cards.find((c) => c.id === cardId && c.statementDue === item.due_date);
-      return { ...item, estimate: card?.statementBalance > 0 ? card.statementBalance : null };
+      return { ...item, estimate: !item.bill && card?.statementBalance > 0 ? card.statementBalance : null };
     })
     .sort((a, b) => a.due_date.localeCompare(b.due_date) || a.title.localeCompare(b.title));
 }
@@ -62,7 +63,7 @@ export default function DueSoonBanner() {
         </ul>
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
           <p className="min-w-0 flex-1 basis-44 text-xs text-[var(--dp-text-secondary)]">
-            Amounts are estimated from the charges tracked here.
+            {bills.some((bill) => bill.estimate != null) ? 'Amounts marked “About” are estimated from the charges tracked here.' : ''}
           </p>
           <Link to="/todos" className="page-btn page-btn-secondary shrink-0">Open To-Do</Link>
         </div>

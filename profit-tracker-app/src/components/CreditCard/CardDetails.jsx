@@ -5,6 +5,7 @@ import { formatEarnRate } from '../../utils/cardRewards';
 import { billKey } from '../../utils/cardWallet';
 import { useMarkBillPaid } from '../../hooks/useMarkBillPaid';
 import CountUp from '../UI/CountUp';
+import BillPanel from './BillPanel';
 import { useCardPage } from './context';
 import { balanceText, dueText, money, subtitle } from './format';
 import { CardChip, UtilBar } from './parts';
@@ -32,7 +33,7 @@ function TodayFacts({ card }) {
   return (
     <dl className="cc-facts">
       {card.balance !== null && <Fact label="Balance" hint="estimated, less refunds">{balanceText(card.balance)}</Fact>}
-      {card.statementBalance !== null && <Fact label="Last statement" hint={card.billPaid ? 'marked paid' : card.bill !== null ? 'not paid yet' : null}>{money(card.statementBalance)}</Fact>}
+      {card.statementBalance !== null && <Fact label="Last statement" hint={card.billPaid ? 'paid' : card.nextBill?.status === 'partial' ? `${money(card.bill)} left` : card.bill !== null ? 'not paid yet' : null}>{balanceText(card.statementBalance)}</Fact>}
       {card.available !== null && <Fact label="Available credit"><span className={card.available < 0 ? 'cc-red' : ''}>{money(card.available)}</span></Fact>}
       {card.limit !== null && <Fact label="Credit limit">{money(card.limit)}</Fact>}
       {card.dueLabel && <Fact label="Payment due" hint={card.billPaid ? 'paid' : dueText(card)}>{card.dueLabel}</Fact>}
@@ -53,8 +54,8 @@ function Actions({ card, onPurchases }) {
   const key = card.dueDate && billKey(card.id, card.dueDate);
   return (
     <div className="cc-actions">
-      {card.bill !== null && !card.billPaid && <button type="button" className="page-btn page-btn-primary" disabled={saving} onClick={() => markPaid(key)}><CircleCheck size={14} aria-hidden="true" /> Mark paid<span className="sr-only">: {card.name}, {money(card.bill)} due {card.dueLabel}</span></button>}
-      {card.billPaid && <button type="button" className="page-btn page-btn-secondary" disabled={saving} onClick={() => undo(key)}>Not paid yet<span className="sr-only">: {card.name}</span></button>}
+      {card.bill !== null && !card.billPaid && <button type="button" className={`page-btn ${card.bills.length ? 'page-btn-secondary' : 'page-btn-primary'}`} disabled={saving} onClick={() => markPaid(key)}><CircleCheck size={14} aria-hidden="true" /> Mark paid<span className="sr-only">: {card.name}, {money(card.bill)} due {card.dueLabel}</span></button>}
+      {card.canUnmark && <button type="button" className="page-btn page-btn-secondary" disabled={saving} onClick={() => undo(key)}>Not paid yet<span className="sr-only">: {card.name}</span></button>}
       {onPurchases && <button type="button" className="page-btn page-btn-secondary" onClick={onPurchases}><ListOrdered size={14} aria-hidden="true" /> Purchases</button>}
       <Link to="/settings" state={SETTINGS} className="page-btn page-btn-secondary"><Pencil size={14} aria-hidden="true" /> Edit card</Link>
     </div>
@@ -82,6 +83,8 @@ export default function CardDetails({ card, bare = false, monthLabel, onPurchase
         {card.redeem > 0 && <span className="cc-hero-sub">after redeeming {money(card.redeem)} to cover losses</span>}
       </div>
       <div className="cc-swap" key={card.id}>
+        <BillPanel card={card} />
+        <h3>{monthLabel}</h3>
         <MonthFacts card={card} />
         <h3>Today</h3>
         <UtilBar card={card} label />
