@@ -55,9 +55,15 @@ async function saveBill(tx, userId, card, dueDate, existing, said) {
   return tx.cardBill.create({ data: { user_id: userId, payment_method_id: card.id, due_date: dueDate, ...said } });
 }
 
-const billRefs = async (tx, card, dueDate) => {
-  const { bill, state } = await loadBill(tx, card, dueDate);
-  return { cardBill: bill ? [bill.id] : [], todoState: state ? [state.id] : [] };
+// The records of a bill for its Activity entry. A bill moving from another due
+// date brings its payments and the old date's mark with it.
+const billRefs = async (tx, card, dueDate, movedFrom = null) => {
+  const found = [await loadBill(tx, card, dueDate), ...(movedFrom ? [await loadBill(tx, card, movedFrom)] : [])];
+  return {
+    cardBill: found.flatMap((f) => (f.bill ? [f.bill.id] : [])),
+    todoState: found.flatMap((f) => (f.state ? [f.state.id] : [])),
+    ...(movedFrom ? { cardPayment: found.flatMap((f) => f.payments.map((p) => p.id)) } : {}),
+  };
 };
 
 // input: amount, date, due_date, statement_close_date, statement_balance,
@@ -134,8 +140,10 @@ async function recordCardPayment(prisma, ctx, findCard, input) {
 // Saves what a statement says, with no payment. null clears a field; a bill
 // left with nothing on it is removed. The card's usual days can be changed in
 // the same save (the Credit Card page's Set statement).
-// input: due_date, statement_close_date, statement_balance, minimum_due, notes,
-// statement_close_day, due_day
+// from_due_date is the due date the bill is saved under now, when that was
+// wrong: the bill, its payments and its paid mark move to due_date.
+// input: due_date, from_due_date, statement_close_date, statement_balance,
+// minimum_due, notes, statement_close_day, due_day
 async function setCardBill(prisma, ctx, card, input) {
   const { userId, source, today } = ctx;
   requireCredit(card);
@@ -145,14 +153,21 @@ async function setCardBill(prisma, ctx, card, input) {
     notes: input.notes === undefined ? undefined : text(input.notes),
   });
   const days = given({ statement_close_day: input.statement_close_day, due_day: input.due_day });
-  if (!Object.keys(said).length && !Object.keys(days).length) throw fail('Nothing to save: give a statement balance, minimum due, closing date or note.');
+  const movedFrom = input.from_due_date && input.from_due_date !== input.due_date ? input.from_due_date : null;
+  if (movedFrom && !input.due_date) throw fail('Give due_date, the date the bill moves to.');
+  if (!movedFrom && !Object.keys(said).length && !Object.keys(days).length) throw fail('Nothing to save: give a statement balance, minimum due, closing date or note.');
 
   const { dueDate, activity } = await prisma.$transaction(async (tx) => {
     await lockCard(tx, card.id);
     const usual = { ...await tx.paymentMethod.findUnique({ where: { id: card.id } }), ...days };
     const named = input.due_date ? await loadBill(tx, card, input.due_date) : null;
     let due = null;
-    if (Object.keys(said).length) {
+    const old = movedFrom ? await loadBill(tx, card, movedFrom) : null;
+    if (old) {
+      if (!old.bill && !old.payments.length) throw fail(`${card.name} has nothing saved for a bill due ${movedFrom}.`);
+      if (named.bill || named.payments.length) throw fail(`${card.name} already has a bill due ${input.due_date}. Correct that one instead.`, 409);
+    }
+    if (old || Object.keys(said).length) {
       if (input.due_date) {
         due = usual.due_day ? resolveDueDate(usual, input.due_date, { today, recorded: Boolean(named.bill || named.payments.length) }) : input.due_date;
       } else {
@@ -169,15 +184,24 @@ async function setCardBill(prisma, ctx, card, input) {
       extra: { due_date: due },
       refs: async (t) => ({
         ...(Object.keys(days).length ? { paymentMethod: [card.id] } : {}),
-        ...(due ? await billRefs(t, card, due) : {}),
+        ...(due ? await billRefs(t, card, due, movedFrom) : {}),
       }),
     }, async () => {
       if (Object.keys(days).length) await tx.paymentMethod.update({ where: { id: card.id }, data: days });
       if (!due) return;
+      if (old) {
+        const where = { user_id: userId, payment_method_id: card.id, due_date: movedFrom };
+        await tx.cardBill.updateMany({ where, data: { due_date: due } });
+        await tx.cardPayment.updateMany({ where, data: { due_date: due } });
+        if (old.state?.state === 'done') {
+          await tx.todoState.delete({ where: { id: old.state.id } });
+          await markPaid(tx, userId, billKey(card.id, due));
+        }
+      }
       const before = await loadBill(tx, card, due);
-      checkCloseDate(said.statement_close_date ?? null, due);
+      checkCloseDate(said.statement_close_date === undefined ? before.bill?.statement_close_date : said.statement_close_date, due);
       const row = await saveBill(tx, userId, card, due, before.bill, said);
-      const empty = ['statement_balance', 'minimum_due', 'statement_close_date', 'notes'].every((f) => (row[f] ?? null) === null);
+      const empty = row && ['statement_balance', 'minimum_due', 'statement_close_date', 'notes'].every((f) => (row[f] ?? null) === null);
       if (empty) await tx.cardBill.delete({ where: { id: row.id } });
       const now = await loadBill(tx, card, due);
       const covered = isCovered(now);

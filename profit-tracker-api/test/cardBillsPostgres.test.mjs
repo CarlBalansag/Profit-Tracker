@@ -1,0 +1,169 @@
+// Card bills on real Postgres: what the in-memory harness can't show -- the
+// migration over saved bills, two payments at the same moment, the same bank
+// line sent twice, and undo through real Decimals, dates and foreign keys.
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from 'node:net';
+import EmbeddedPostgres from 'embedded-postgres';
+
+const require = createRequire(import.meta.url);
+const { PrismaClient } = require('@prisma/client');
+let pg;
+let db;
+let writes;
+let bills;
+let activityLog;
+let user;
+let card;
+
+const freePort = () => new Promise((resolve, reject) => {
+  const probe = createServer();
+  probe.once('error', reject);
+  probe.listen(0, '127.0.0.1', () => {
+    const { port } = probe.address();
+    probe.close(() => resolve(port));
+  });
+});
+
+beforeAll(async () => {
+  const port = await freePort();
+  pg = new EmbeddedPostgres({ databaseDir: join(mkdtempSync(join(tmpdir(), 'profittracker-card-bills-')), 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
+  await pg.initialise();
+  await pg.start();
+  await pg.createDatabase('card_bills_qa');
+  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/card_bills_qa`;
+  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
+    cwd: join(import.meta.dirname, '..'), env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe',
+  });
+  db = new PrismaClient({ datasources: { db: { url } } });
+  const path = require.resolve('../prisma.js');
+  require.cache[path] = { id: path, filename: path, loaded: true, exports: db };
+  writes = require('../services/cardBillWrites');
+  bills = require('../services/cardBills');
+  activityLog = require('../services/activityLog');
+}, 180000);
+
+afterAll(async () => {
+  await db?.$disconnect();
+  await pg?.stop();
+});
+
+beforeEach(async () => {
+  // A new user each time: one with purchases can't be deleted.
+  user = await db.user.create({ data: { email: `card-bills-${Date.now()}-${Math.random()}@example.invalid` } });
+  card = await db.paymentMethod.create({ data: { user_id: user.id, name: 'QA Card', type: 'Credit', last4: '1005', due_day: 23, statement_close_day: 29 } });
+});
+
+const TODAY = '2026-12-24';
+const DUE = '2027-01-23';
+const ctx = () => ({ userId: user.id, source: 'assistant', today: TODAY });
+const pay = (input) => writes.recordCardPayment(db, ctx(), async () => card, { date: TODAY, due_date: DUE, ...input });
+const set = (input) => writes.setCardBill(db, ctx(), card, input);
+// Undo, and the id of the entry it made (to undo that).
+const undo = async (id) => {
+  await activityLog.undoActivity(user.id, id);
+  return (await db.activityLog.findUnique({ where: { id } })).undone_by;
+};
+const row = async () => (await bills.listCardBills(db, user.id, { today: TODAY })).bills.find((b) => b.due_date === DUE);
+
+describe('card bills on Postgres', () => {
+  it('the migration only adds empty columns: saved bills, payments, purchases, sales and expenses are untouched', async () => {
+    const vendor = await db.platform.create({ data: { user_id: user.id, name: 'QA Store', type: 'Vendor' } });
+    const market = await db.platform.create({ data: { user_id: user.id, name: 'QA Market', type: 'Marketplace' } });
+    const inventory = await db.inventory.create({ data: { user_id: user.id, vendor_id: vendor.id, payment_method_id: card.id, product_name: 'Item', qty_purchased: 2, qty_on_hand: 1, unit_purchase_cost: 10.55, purchase_date: new Date(`${TODAY}T00:00:00Z`) } });
+    await db.sales.create({ data: { inventory_id: inventory.id, platform_id: market.id, quantity: 1, unit_price: 20.01, sale_date: new Date(`${TODAY}T00:00:00Z`) } });
+    await db.expense.create({ data: { user_id: user.id, name: 'Boxes', amount: 3.33, date: new Date() } });
+    await pay({ amount: 40.1, statement_balance: 100.25 });
+    const added = { CardBill: ['statement_close_date', 'notes'], CardPayment: ['paid_from_label', 'allocation'] };
+    const read = async () => {
+      const found = {};
+      for (const table of ['Inventory', 'Sales', 'Expense', 'CardBill', 'CardPayment', 'PaymentMethod']) {
+        found[table] = (await db.$queryRawUnsafe(`SELECT to_jsonb(t) AS row FROM "${table}" t ORDER BY id`))
+          .map(({ row: r }) => Object.fromEntries(Object.entries(r).filter(([k]) => !added[table]?.includes(k))));
+      }
+      return found;
+    };
+    const before = await read();
+    // Back to the tables as they were, then the real migration over the rows.
+    for (const [table, columns] of Object.entries(added)) for (const c of columns) await db.$executeRawUnsafe(`ALTER TABLE "${table}" DROP COLUMN "${c}"`);
+    const sql = readFileSync(join(import.meta.dirname, '../prisma/migrations/20261224000000_card_bill_details/migration.sql'), 'utf8');
+    for (const step of sql.replace(/^--.*$/gm, '').split(';').map((s) => s.trim()).filter(Boolean)) await db.$executeRawUnsafe(step);
+    expect(await read()).toEqual(before);
+    expect(await row()).toMatchObject({ amount_paid: 40.1, statement_balance: 100.25, remaining_due: 60.15, status: 'partial' });
+  });
+
+  it('two payments at once that together cover the bill mark it paid', async () => {
+    await set({ statement_balance: 300 });
+    await Promise.all([pay({ amount: 100.1 }), pay({ amount: 199.9 })]);
+    expect(await row()).toMatchObject({ status: 'paid', amount_paid: 300, remaining_due: 0, marked_paid_in_todo: true });
+  });
+
+  it('the same bank line sent three times at once is one payment', async () => {
+    const sent = await Promise.all([1, 2, 3].map(() => pay({ amount: 50, external_id: 'line-1' })));
+    expect(sent.filter((r) => !r.already_recorded)).toHaveLength(1);
+    expect(new Set(sent.map((r) => r.payment.id)).size).toBe(1);
+    expect(await db.cardPayment.count({ where: { user_id: user.id } })).toBe(1);
+  });
+
+  it('partial, the rest, undo, and undo of the undo', async () => {
+    await set({ statement_balance: 8250.35 });
+    await pay({ amount: 3000, allocation: 'reselling' });
+    const rest = await pay({ amount: 5250.35, allocation: 'mixed', paid_from_account: 'Some Bank' });
+    expect(rest.bill).toMatchObject({ status: 'paid', reselling_paid: 3000, unallocated_paid: 5250.35 });
+    const undone = await undo(rest.activity_id);
+    expect(await row()).toMatchObject({ status: 'partial', amount_paid: 3000, remaining_due: 5250.35, marked_paid_in_todo: false });
+    await undo(undone);
+    expect(await row()).toMatchObject({ status: 'paid', marked_paid_in_todo: true });
+    expect((await row()).payments.at(-1)).toMatchObject({ allocation: 'mixed', paid_from_account: 'Some Bank' });
+  });
+
+  it('undoing an older payment reopens a bill a later statement had closed, and undoing that closes it', async () => {
+    const paid = await pay({ amount: 200 });
+    await set({ statement_balance: 200 });
+    expect(await row()).toMatchObject({ status: 'paid' });
+    const undone = await undo(paid.activity_id);
+    expect(await row()).toMatchObject({ status: 'unpaid', marked_paid_in_todo: false });
+    await undo(undone);
+    expect(await row()).toMatchObject({ status: 'paid', marked_paid_in_todo: true });
+  });
+
+  it('a payment removed from the history comes back with undo, and a mark made by hand first stays', async () => {
+    await set({ statement_balance: 100 });
+    await db.todoState.create({ data: { user_id: user.id, key: `card-due:${card.id}:${DUE}`, state: 'done' } });
+    const { payment } = await pay({ amount: 100 });
+    const removed = await writes.removeCardPayment(db, ctx(), payment.id);
+    expect(removed.bill).toMatchObject({ amount_paid: 0, status: 'paid', marked_paid_in_todo: true });
+    await undo(removed.activity_id);
+    expect(await row()).toMatchObject({ amount_paid: 100 });
+  });
+
+  it('a bill saved under a wrong due date moves with its payments and mark, and undo moves it back', async () => {
+    await set({ statement_balance: 100, minimum_due: 5 });
+    await pay({ amount: 100, allocation: 'personal' });
+    const moved = await set({ due_day: 5, from_due_date: DUE, due_date: '2027-01-05' });
+    expect(moved.bill).toMatchObject({ due_date: '2027-01-05', statement_balance: 100, minimum_due: 5, amount_paid: 100, status: 'paid', marked_paid_in_todo: true });
+    expect(await row()).toBeUndefined();
+    expect((await db.todoState.findMany({ where: { user_id: user.id } })).map((s) => s.key)).toEqual([`card-due:${card.id}:2027-01-05`]);
+    await expect(set({ from_due_date: DUE, due_date: '2027-01-05' })).rejects.toThrow(/nothing saved/);
+    await undo(moved.activity_id);
+    expect(await row()).toMatchObject({ amount_paid: 100, personal_paid: 100, status: 'paid', marked_paid_in_todo: true });
+    expect(await db.cardBill.count({ where: { user_id: user.id } })).toBe(1);
+  });
+
+  it('$0 and credits are paid; card days saved with a statement undo together', async () => {
+    const zero = await set({ statement_balance: 0 });
+    expect(zero.bill).toMatchObject({ due_date: DUE, status: 'paid', remaining_due: 0 });
+    await undo(zero.activity_id);
+    expect(await db.cardBill.count({ where: { user_id: user.id } })).toBe(0);
+    expect(await db.todoState.count({ where: { user_id: user.id } })).toBe(0);
+    const moved = await set({ due_day: 31, statement_close_day: 7, statement_balance: -501.23 });
+    expect(moved.bill).toMatchObject({ due_date: '2026-12-31', statement_close_date: '2026-12-07', remaining_due: -501.23, status: 'paid' });
+    await undo(moved.activity_id);
+    expect(await db.paymentMethod.findUnique({ where: { id: card.id } })).toMatchObject({ due_day: 23, statement_close_day: 29 });
+    expect(await db.cardBill.count({ where: { user_id: user.id } })).toBe(0);
+  });
+});

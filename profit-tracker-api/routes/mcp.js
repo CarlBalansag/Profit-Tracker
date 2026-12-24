@@ -1089,6 +1089,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     inputSchema: z.object({
       card: z.string().min(1).max(200).describe('Existing credit card name, or its last 4 digits.'),
       due_date: strictDate.optional().describe('Due date of the bill.'),
+      from_due_date: strictDate.optional().describe('Only when the bill is saved under a wrong due date: that wrong date. The bill and its payments move to due_date.'),
       statement_close_date: strictDate.nullable().optional().describe('The day this statement closes or closed.'),
       statement_balance: wholeCents.nullable().optional().describe('The statement\'s full balance. 0 when nothing is owed, negative for a credit.'),
       minimum_due: wholeCents.nonnegative().nullable().optional(),

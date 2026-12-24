@@ -69,6 +69,7 @@ const paymentBody = z.object({
 const statementBody = z.object({
   payment_method_id: z.string().min(1).max(64),
   due_date: day.optional(),
+  from_due_date: day.optional(),
   statement_close_date: day.nullable().optional(),
   statement_balance: cents.nullable().optional(),
   minimum_due: cents.nonnegative('Enter $0 or more.').nullable().optional(),
