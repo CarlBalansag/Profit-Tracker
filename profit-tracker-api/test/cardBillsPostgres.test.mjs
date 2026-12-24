@@ -224,6 +224,39 @@ describe('card bills on Postgres', () => {
     expect(mixed.bill).toMatchObject({ reselling_net_to_pay: 600, remaining_due: 100, reselling_remaining: 100 });
   });
 
+  it('a card in credit from refunds does not lower what the other cards owe', async () => {
+    const { listCardBills } = require('../services/cardBills');
+    const other = await db.paymentMethod.create({ data: { user_id: user.id, name: 'QA Refunded', type: 'Credit', due_day: 23 } });
+    const store = await db.platform.create({ data: { user_id: user.id, name: 'QA Store', type: 'Vendor' } });
+    const buy = (payment_method_id, cost, date) => db.inventory.create({ data: { user_id: user.id, vendor_id: store.id, payment_method_id, product_name: 'Item', qty_purchased: 1, qty_on_hand: 1, unit_purchase_cost: cost, purchase_date: new Date(`${date}T00:00:00Z`) } });
+    await buy(card.id, 600, '2026-12-10');
+    const old = await buy(other.id, 200, '2026-08-10');
+    await db.refund.create({ data: { user_id: user.id, inventory_id: old.id, amount: 200, date: new Date('2026-12-10T00:00:00Z') } });
+    const { bills, totals } = await listCardBills(db, user.id, { today: TODAY });
+    expect(bills.some((b) => b.payment_method_id === other.id && b.reselling_net_to_pay < 0)).toBe(true);
+    expect(totals).toMatchObject({ total_reselling_net_to_pay: 600, total_reselling_remaining: 600 });
+  });
+
+  it('a due day changed in Settings leaves one bill per statement, still reminded until paid', async () => {
+    const { listCardBills } = require('../services/cardBills');
+    const { listTodos } = require('../services/todos');
+    await set({ due_date: '2026-12-23', statement_balance: 1000 });
+    await pay({ amount: 200, due_date: '2026-12-23' });
+    card = await db.paymentMethod.update({ where: { id: card.id }, data: { due_day: 27 } });
+    const dues = async () => (await listTodos(db, user.id, TODAY)).items.filter((i) => /^card_(due|overdue)$/.test(i.type));
+    const december = async () => (await listCardBills(db, user.id, { today: TODAY })).bills.filter((b) => b.due_date < '2027');
+    expect((await december()).map((b) => b.due_date)).toEqual(['2026-12-23']);
+    expect((await listCardBills(db, user.id, { today: TODAY, month: '2026-12' })).bills).toHaveLength(1);
+    const items = await dues();
+    expect(items).toMatchObject([{ due_date: '2026-12-23', bill: { remaining_due: 800 } }]);
+    expect(items[0].bill).not.toHaveProperty('statement_end');
+    // A payment with no due date named goes to that same bill, and closes it.
+    const rest = await pay({ amount: 800, due_date: undefined });
+    expect(rest.bill).toMatchObject({ due_date: '2026-12-23', status: 'paid' });
+    expect(await dues()).toEqual([]);
+    expect((await listCardBills(db, user.id, { today: '2027-01-02' })).bills.map((b) => b.due_date)).toContain('2027-01-27');
+  });
+
   it('$0 and credits are paid; card days saved with a statement undo together', async () => {
     const zero = await set({ statement_balance: 0 });
     expect(zero.bill).toMatchObject({ due_date: DUE, status: 'paid', remaining_due: 0 });

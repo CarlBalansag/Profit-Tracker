@@ -203,3 +203,18 @@ describe('carrier problem', () => {
     expect(describeActivity(entry)).toEqual({ title: 'Carrier reported a problem', change: 'UPS · Exception', product: 'Drill' });
   });
 });
+
+describe('card statements in Activity', () => {
+  const entry = (action, row) => ({ kind: 'change', record_type: 'card_bill', detail: { action, product_name: 'QA Card', rows: [row] } });
+
+  it('names a new statement and its balance', () => {
+    expect(describeActivity(entry('edit', { model: 'cardBill', op: 'create', row: { values: { statement_balance: 500 } } })))
+      .toMatchObject({ title: 'Set a card statement', product: 'QA Card' });
+  });
+
+  it('names what changed on a saved statement', () => {
+    const text = describeActivity(entry('edit', { model: 'cardBill', op: 'update', fields: { statement_balance: { before: 500, after: 650 } } }));
+    expect(text).toMatchObject({ title: 'Set a card statement', product: 'QA Card' });
+    expect(text.change).toMatch(/Balance.*\$500\.00.*\$650\.00/);
+  });
+});

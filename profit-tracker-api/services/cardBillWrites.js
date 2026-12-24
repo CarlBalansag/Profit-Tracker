@@ -9,7 +9,7 @@ const { decimal } = require('./money');
 const { monthlyDates } = require('./todos');
 const { normalizeExternalId, isExternalIdConflict } = require('./expenseExternalId');
 const {
-  billKey, resolveDueDate, defaultDueDate, presentPayment, loadBill, isCovered, describeBill, knownBalance, addDays,
+  billKey, resolveDueDate, defaultDueDate, presentPayment, loadBill, isCovered, describeBill, knownBalance, addDays, savedDueDate,
 } = require('./cardBills');
 
 // A statement is due within a few weeks of closing; more than this is a typo.
@@ -108,7 +108,7 @@ async function recordCardPayment(prisma, ctx, findCard, input) {
       // A card with no due day can still have a payment for a due date given.
       const dueDate = !card.due_day && due_date ? due_date
         : due_date ? resolveDueDate(card, due_date, { today, recorded: Boolean(saved.bill || saved.payments.length) })
-          : statement_close_date && card.due_day ? dueAfterClose(card, statement_close_date, today)
+          : statement_close_date && card.due_day ? await savedDueDate(tx, card, dueAfterClose(card, statement_close_date, today))
             : await defaultDueDate(tx, card, { today, date, balance: statement_balance });
       checkCloseDate(statement_close_date, dueDate);
       return activityLog.trackChange(tx, userId, {
@@ -187,6 +187,7 @@ async function setCardBill(prisma, ctx, card, input) {
       } else {
         due = resolveDueDate(usual, null, { today });
         if (input.statement_close_date) due = dueAfterClose(usual, input.statement_close_date, today);
+        due = await savedDueDate(tx, usual, due);
       }
     }
     const { activity: entry } = await activityLog.trackChange(tx, userId, {

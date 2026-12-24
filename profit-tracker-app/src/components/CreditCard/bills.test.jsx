@@ -143,6 +143,13 @@ describe('Edit statement', () => {
     save();
     await waitFor(() => expect(mocks.setBill).toHaveBeenCalledWith(expect.objectContaining({ due_day: 20, statement_close_date: null })));
   });
+  it('a paid bill offers no minimum, and says extra money becomes a credit', () => {
+    show(bill({ remaining_due: 0, amount_paid: 500, reselling_remaining: 0, status: 'paid' }));
+    click('Record payment');
+    expect(screen.queryByRole('button', { name: /Minimum due/ })).toBeNull();
+    type('Amount', '20');
+    expect(screen.getByText(/\$20\.00 more than what is left/)).toBeInTheDocument();
+  });
   it('sets up an unconfigured card', async () => {
     show(bill({ due_date: null, statement_close_date: null, statement_balance: null, minimum_due: null, payments: [], remaining_due: null, amount_paid: 0, status: 'unconfigured' }));
     click('Set up billing days');
@@ -170,5 +177,12 @@ describe('the card itself', () => {
     expect(build(null)).toMatchObject({ bill: 200, billPaid: false });
     expect(build(bill())).toMatchObject({ bill: 350, billPaid: false, statementBalance: 500, balance: 250 });
     expect(build(bill({ statement_balance: 0, remaining_due: 0, status: 'paid', marked_paid_in_todo: true }))).toMatchObject({ bill: null, billPaid: true, canUnmark: false, payNext: false });
+  });
+  it('takes only the estimate off the balance, and offers to unmark only a mark made by hand', () => {
+    expect(build(bill({ status: 'paid', remaining_due: 0 }))).toMatchObject({ balance: 50 });
+    expect(build(bill({ status: 'paid', marked_paid_in_todo: true, remaining_due: 350 }))).toMatchObject({ billPaid: true, canUnmark: true });
+    expect(build(bill({ status: 'paid', marked_paid_in_todo: true, remaining_due: 0 }))).toMatchObject({ canUnmark: false });
+    // A bill for another due date says nothing about the next one.
+    expect(build(bill({ due_date: '2026-12-23', status: 'paid' }))).toMatchObject({ bill: 200, billPaid: false, balance: 250, nextBill: null });
   });
 });

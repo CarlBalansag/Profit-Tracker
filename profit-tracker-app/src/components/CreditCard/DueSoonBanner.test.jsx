@@ -106,6 +106,19 @@ describe('Card payments due banner', () => {
   });
 });
 
+describe('a bill with a saved statement', () => {
+  it('says what is left instead of an estimate', async () => {
+    view(
+      [due('a', '2026-11-25', 'Due tomorrow · $51.50 left of $92.50', { bill: { statement_balance: 92.5, amount_paid: 41, remaining_due: 51.5 } })],
+      [card('a', '2026-11-25')],
+    );
+    await screen.findByText('Pay Card a');
+    await settled();
+    expect(rows()).toEqual(['Pay Card aDue tomorrow · $51.50 left of $92.50']);
+    expect(screen.queryByText(/estimated from the charges/)).toBeNull();
+  });
+});
+
 describe('Mark paid', () => {
   const press = (name) => fireEvent.click(screen.getByRole('button', { name }));
 

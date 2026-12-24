@@ -66,6 +66,22 @@ function statementCycle(card, dueDate, closeDate = null) {
   return { start: addDays(monthlyDates(closeDay, end).previous, 1), end };
 }
 
+// A card whose due day changed can have this statement saved under its old due
+// date. That date, so the statement never gets a second, blank bill; null when
+// there is none. saved: the card's own bills and payments.
+function sameStatementDue(card, dueDate, saved) {
+  if (saved.some((s) => s.due_date === dueDate)) return null;
+  const { end } = statementCycle(card, dueDate);
+  return saved.find((s) => statementCycle(card, s.due_date, s.statement_close_date).end === end)?.due_date || null;
+}
+
+// The same, read from the database for a write that names no due date.
+async function savedDueDate(tx, card, dueDate) {
+  const own = { where: { user_id: card.user_id, payment_method_id: card.id } };
+  const saved = [...await tx.cardBill.findMany(own), ...await tx.cardPayment.findMany(own)];
+  return sameStatementDue(card, dueDate, saved) || dueDate;
+}
+
 function billState({ balance, paid, marked }) {
   if (marked || (balance !== null && paid.greaterThanOrEqualTo(balance))) return 'paid';
   return paid.greaterThan(0) ? 'partial' : 'unpaid';
@@ -147,7 +163,7 @@ function billTotals(rows) {
   return {
     total_statement_balance: money(billed),
     total_credits: money(add(known.filter((r) => r.statement_balance < 0), (r) => -r.statement_balance)),
-    total_reselling_net_to_pay: money(add(rows, (r) => r.reselling_net_to_pay)),
+    total_reselling_net_to_pay: money(add(rows.filter((r) => r.reselling_net_to_pay > 0), (r) => r.reselling_net_to_pay)),
     total_reselling_remaining: money(add(rows, (r) => r.reselling_remaining)),
     total_amount_paid: money(add(rows, (r) => r.amount_paid)),
     total_remaining_due: money(left),
@@ -159,17 +175,19 @@ function billTotals(rows) {
 }
 
 // What is left on each bill due from `from` on whose balance is known, by
-// To-Do key, for the To-Do list.
-async function openAmounts(prisma, userId, from) {
+// To-Do key, for the To-Do list. statement_end says which statement it is.
+async function openAmounts(prisma, userId, from, cards) {
   const where = { user_id: userId, due_date: { gte: from } };
   const [bills, payments] = await Promise.all([prisma.cardBill.findMany({ where }), prisma.cardPayment.findMany({ where })]);
   const found = new Map();
   for (const bill of bills) {
     const balance = knownBalance(bill);
-    if (balance === null) continue;
+    const card = cards.find((c) => c.id === bill.payment_method_id);
+    if (balance === null || !card) continue;
     const paid = sumOf(payments.filter((p) => p.payment_method_id === bill.payment_method_id && p.due_date === bill.due_date));
     found.set(billKey(bill.payment_method_id, bill.due_date), {
       statement_balance: money(balance), amount_paid: money(paid), remaining_due: money(balance.minus(paid)),
+      statement_end: statementCycle(card, bill.due_date, bill.statement_close_date).end,
     });
   }
   return found;
@@ -213,11 +231,13 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
     const near = pm.due_day ? monthlyDates(pm.due_day, today) : { next: null, previous: null };
     if (!pm.due_day && !recorded.size) { unconfigured.push(pm); continue; }
     const dates = new Set(recorded);
+    const usual = [];
     if (month) {
-      if (pm.due_day) dates.add(monthlyDates(pm.due_day, `${month}-01`).next);
+      if (pm.due_day) usual.push(monthlyDates(pm.due_day, `${month}-01`).next);
     } else {
-      [near.next, near.previous].filter(Boolean).forEach((d) => dates.add(d));
+      usual.push(...[near.next, near.previous].filter(Boolean));
     }
+    usual.filter((d) => !sameStatementDue(pm, d, [...own.bills, ...own.payments])).forEach((d) => dates.add(d));
     for (const dueDate of dates) {
       const bill = own.bills.find((b) => b.due_date === dueDate) || null;
       const facts = {
@@ -251,8 +271,8 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
 // knows is still short, else the next one due on or after the payment. A
 // statement balance that isn't the earlier bill's is a newer statement's.
 async function defaultDueDate(tx, card, { today, date, balance }) {
-  const next = resolveDueDate(card, null, { today, from: date });
-  const { previous } = monthlyDates(card.due_day, date);
+  const next = await savedDueDate(tx, card, resolveDueDate(card, null, { today, from: date }));
+  const previous = await savedDueDate(tx, card, monthlyDates(card.due_day, date).previous);
   const facts = await loadBill(tx, card, previous);
   const known = knownBalance(facts.bill);
   if (facts.state?.state === 'done' || known === null) return next;
@@ -262,5 +282,5 @@ async function defaultDueDate(tx, card, { today, date, balance }) {
 
 module.exports = {
   billKey, resolveDueDate, defaultDueDate, matchCards, listCardBills, presentPayment, statementCycle,
-  loadBill, isCovered, describeBill, openAmounts, knownBalance, addDays,
+  loadBill, isCovered, describeBill, openAmounts, knownBalance, addDays, savedDueDate, sameStatementDue,
 };

@@ -22,11 +22,12 @@ export default function PaymentModal({ bill, cardName, onClose }) {
   const fills = [
     ['Remaining due', bill.remaining_due],
     ['Reselling share', bill.reselling_remaining, 'reselling'],
-    ['Minimum due', bill.minimum_due],
+    ['Minimum due', bill.status === 'paid' ? null : bill.minimum_due],
   ].filter(([, value]) => value > 0);
   const fill = (value, allocation) => setForm((f) => ({ ...f, amount: value.toFixed(2), allocation: allocation ?? f.allocation }));
   const amount = Number(form.amount);
-  const over = bill.remaining_due !== null && bill.status !== 'paid' ? cents(amount - bill.remaining_due) : 0;
+  // A bill marked paid by hand may have payments still to be written down.
+  const over = bill.remaining_due === null || (bill.status === 'paid' && bill.remaining_due > 0) ? 0 : cents(amount - Math.max(0, bill.remaining_due));
 
   const save = async () => {
     if (!(amount >= 0.01)) { setError('Enter an amount above $0.'); return; }

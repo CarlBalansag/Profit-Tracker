@@ -3,6 +3,7 @@
 // own made-up card (they share one fixture site) and removes it at the end.
 import { test, expect } from '@playwright/test'
 import { openPage, findSidewaysScroll } from './helpers.js'
+import { REALCOPY_APP, REALCOPY_API } from './config.js'
 
 // To test-results/card-bills-shots/ too when CARD_SHOTS is set.
 async function shot(page, testInfo, name) {
@@ -29,7 +30,14 @@ async function dialogFits(page) {
   expect(await dialog.evaluate((el) => [...el.querySelectorAll('*')].filter((x) => x.scrollWidth > x.clientWidth + 1 && /(auto|scroll)/.test(getComputedStyle(x).overflowX)).length)).toBe(0)
 }
 
-test('a card bill from statement to paid, and undo', async ({ page, request }, testInfo) => {
+test('a card bill from statement to paid, and undo', async ({ page, playwright, baseURL }, testInfo) => {
+  // On the QA copy the API is on its own port and checks the app's origin.
+  const realCopy = baseURL === REALCOPY_APP
+  const request = await playwright.request.newContext({
+    baseURL: realCopy ? REALCOPY_API : baseURL,
+    storageState: realCopy ? './test-results/realcopy-session.json' : undefined,
+    extraHTTPHeaders: { Origin: baseURL, 'X-Requested-With': 'XMLHttpRequest' },
+  })
   const now = new Date()
   const soon = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3)
   const name = `Card ${testInfo.project.name}`
@@ -39,6 +47,9 @@ test('a card bill from statement to paid, and undo', async ({ page, request }, t
   try {
     const { errors, serverErrors } = await openPage(page, '/creditcard')
     await page.getByRole('group', { name: 'View' }).getByRole('button', { name: 'Tiles' }).click()
+    // With many cards the last ones are behind "Show more cards".
+    const more = page.getByRole('button', { name: /^Show more cards/ })
+    if (await more.count()) await more.click()
     await page.getByRole('button', { name: new RegExp(`View details.*${name}`) }).click()
     const sheet = page.getByRole('dialog', { name })
     const bills = page.getByRole('region', { name: `${name} bills` })
@@ -96,5 +107,6 @@ test('a card bill from statement to paid, and undo', async ({ page, request }, t
     expect(serverErrors).toEqual([])
   } finally {
     await request.delete(`/api/payment-methods/${id}`)
+    await request.dispose()
   }
 })
