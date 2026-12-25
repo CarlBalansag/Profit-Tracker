@@ -170,6 +170,29 @@ describe('what the numbers are called', () => {
     view('Tiles');
     expect(screen.getAllByText('Not entered').length).toBeGreaterThan(0);
   });
+  it.each([
+    [{ balance: 300, amount_paid: 300, remaining_due: 0 }, 'Paidstatement $300.00'],
+    [{ balance: 0, amount_paid: 0, remaining_due: 0 }, '$0.00nothing due'],
+    [{ balance: -20, amount_paid: 0, remaining_due: -20 }, '$20.00 creditstatement $20.00 credit'],
+  ])('words a settled, $0 or credit statement (%o)', (amounts, text) => {
+    alpha({ statement: { due_date: '2026-12-01', close_date: '2026-11-04', paid: true, ...amounts } });
+    open();
+    details();
+    expect(fact('Statement due')).toHaveTextContent(text);
+  });
+  it('shows the server\'s total, and says why the balance is what it is', () => {
+    mocks.dashboard.summary.totalResellingBalance = 612.34;
+    alpha({ unallocated_payments: 40, assumes_past_paid: true });
+    const first = open();
+    expect(screen.getByText('today, not paid yet').closest('div')).toHaveTextContent('$612.34');
+    details();
+    expect(fact('Est. reselling balance')).toHaveTextContent('$40.00 in payments isn\'t marked reselling, so it isn\'t taken off');
+    first.unmount();
+    alpha({ assumes_past_paid: true });
+    open();
+    details();
+    expect(fact('Est. reselling balance')).toHaveTextContent('older statements counted as paid');
+  });
   it('has a clean state for a missing limit and one that looks mistyped', () => {
     mocks.dashboard.cards[0].credit_limit = 5;
     alpha({ limit_status: 'check', limit_left: null, utilization_pct: null });
