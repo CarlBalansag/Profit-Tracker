@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
-const { settleCard, cardEntries, cardSummary, presentCycles, limitUse } = require('../services/cardLedger');
+const { cardLedger, settleCard, cardEntries, cardSummary, presentCycles, limitUse } = require('../services/cardLedger');
 const { computeCardDashboard } = require('../services/cardNetToPay');
 const { computeCashFlow } = require('../services/cashFlow');
 const { listCardBills } = require('../services/cardBills');
@@ -574,4 +574,35 @@ it('cardEntries counts one user\'s rows by card and skips cancelled orders never
   const inv = { id: 'i', payment_method_id: 'c', purchase_date: '2026-12-01', unit_purchase_cost: 10, qty_purchased: 1, product_name: 'A' };
   const map = cardEntries({ inventories: [inv, { ...inv, id: 'j', cancel_kind: 'not_charged' }], refunds: [{ id: 'r', inventory_id: 'j', amount: 10, date: '2026-12-02' }] });
   expect(map.get('c').map((e) => e.id)).toEqual(['i']);
+});
+
+// Evenings in the US are already the next day in UTC, where dates are stored.
+describe('the day something was saved is the user\'s own day', () => {
+  beforeEach(() => {
+    harness.reset();
+    Object.assign(harness.db.paymentMethod.find((c) => c.id === ids.card), { statement_close_day: 28, due_day: 23, credit_limit: 5000 });
+    for (const model of ['inventory', 'sales', 'expense', 'refund', 'cardBill', 'cardPayment', 'todoState']) harness.db[model].length = 0;
+    harness.db.notificationSettings = [{ id: 'n', user_id: ids.user, timezone: 'America/Los_Angeles' }];
+  });
+  const evening = new Date('2026-12-25T03:00:00Z'); // 7pm on the 24th in Los Angeles
+  const spent = (id, date, amount) => harness.db.expense.push({ id, user_id: ids.user, payment_method_id: ids.card, name: 'Boxes', category: 'Supplies', amount, date: new Date(`${date}T12:00:00Z`) });
+  const today = '2026-12-26';
+
+  it('a bill marked paid in the evening doesn\'t cover the next day\'s charge', async () => {
+    spent('a', '2026-12-10', 100);
+    spent('b', '2026-12-25', 70);
+    harness.db.todoState.push({ id: 't', user_id: ids.user, key: `card-due:${ids.card}:2027-01-23`, state: 'done', until: null, updated_at: evening });
+    const { summary } = await cardLedger(prisma, ids.user, ids.card, today);
+    expect(summary.est_reselling_balance).toBe(70);
+  });
+
+  it('a balance typed in early in the evening closes that statement that day, for the page and the bill list', async () => {
+    spent('a', '2026-12-10', 100);
+    spent('b', '2026-12-25', 70);
+    harness.db.cardBill.push({ id: 'b1', user_id: ids.user, payment_method_id: ids.card, due_date: '2027-01-23', statement_balance: 100, statement_close_date: null, created_at: evening, updated_at: evening });
+    const { cycles } = await cardLedger(prisma, ids.user, ids.card, today);
+    expect(cycles.map((c) => c.end_date)).toContain('2026-12-24');
+    const { bills } = await listCardBills(prisma, ids.user, { today });
+    expect(bills.find((b) => b.due_date === '2027-01-23')).toMatchObject({ reselling_net_to_pay: 100, reselling_period: { end_date: '2026-12-24' } });
+  });
 });
