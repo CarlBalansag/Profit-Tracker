@@ -42,6 +42,7 @@ function Payments({ bill, cardName }) {
             <li key={p.id}>
               <div>
                 <p><b>{money(p.amount)}</b> <span>{day(p.date)}</span> <span className="cc-chip cc-chip-none">{ALLOCATIONS[p.allocation] || 'Not said'}</span></p>
+                {p.in_statement_balance && <small>Made before the statement closed, so already in its balance</small>}
                 {(p.paid_from_account || p.external_id) && <small>{[p.paid_from_account && `from ${p.paid_from_account}`, p.external_id && `ref ${p.external_id}`].filter(Boolean).join(' · ')}</small>}
                 {p.notes && <small>{p.notes}</small>}
               </div>
@@ -64,6 +65,8 @@ function Bill({ bill, card }) {
   const facts = [
     known && ['Statement', balanceText(bill.statement_balance)],
     bill.reselling_net_to_pay !== null && ['Reselling part', money(bill.reselling_net_to_pay), `${money(bill.reselling_remaining)} left`],
+    bill.reselling_moved_on > 0 && ['On the next statement', money(bill.reselling_moved_on), 'reselling charges this one didn\'t hold'],
+    bill.paid_before_close > 0 && ['Paid before it closed', money(bill.paid_before_close), 'already in the statement'],
     bill.personal_remainder !== null && bill.statement_balance > 0 && ['Personal part', money(bill.personal_remainder)],
     bill.minimum_due !== null && ['Minimum due', money(bill.minimum_due)],
   ].filter(Boolean);

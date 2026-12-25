@@ -1,7 +1,7 @@
 import { formatMoney } from '../../utils/money';
 import React, { useState, useEffect } from 'react';
 import { Crown, Zap, Plus, LogOut, ChevronDown, PenSquare, Trash2 } from 'lucide-react';
-import { useInvalidate, apiFetch} from '../../hooks/useApi';
+import { useCreditCard, useInvalidate, apiFetch} from '../../hooks/useApi';
 import { requireSuccessfulResponse } from '../../hooks/apiResponse';
 import { toast } from 'sonner';
 import { QuickAddModal } from './QuickAddModal';
@@ -28,6 +28,9 @@ export const PaymentMethods = () => {
   const [newCardType, setNewCardType] = useState(null);
   
   const [savedCards, setSavedCards] = useState([]);
+  // What each card carries today, the Credit Card page's own numbers.
+  const { data: cardDashboard } = useCreditCard();
+  const ledgers = new Map((cardDashboard?.cards || []).map((c) => [c.id, c.ledger]));
   // Raw API rows, for the rework notice (it needs the stored fields as-is).
   const [savedMethods, setSavedMethods] = useState([]);
   const [catalogCards, setCatalogCards] = useState([]);
@@ -81,9 +84,6 @@ export const PaymentMethods = () => {
               categoryRates: Array.isArray(card.category_rates) ? card.category_rates : [],
               creditLimit,
               totalSpend,
-              // null (not 0) when no limit is configured, so the UI can show
-              // "No limit" instead of a misleading "$0.00 available".
-              availableSpend: creditLimit != null ? Math.max(0, creditLimit - totalSpend) : null,
               statement_close_day: card.statement_close_day ?? null,
               due_day: card.due_day ?? null,
               min_payment_pct: card.min_payment_pct ?? null,
@@ -157,6 +157,7 @@ export const PaymentMethods = () => {
           statement_close_day: processedCard.statement_close_day ?? null,
           due_day: processedCard.due_day ?? null,
           credit_limit: processedCard.credit_limit ?? null,
+          confirm_low_limit: processedCard.confirm_low_limit,
           min_payment_pct: processedCard.min_payment_pct ?? null,
           is_personal: processedCard.is_personal ?? false,
         } : {
@@ -173,6 +174,7 @@ export const PaymentMethods = () => {
           statement_close_day: processedCard.statement_close_day ?? null,
           due_day: processedCard.due_day ?? null,
           credit_limit: processedCard.credit_limit ?? null,
+          confirm_low_limit: processedCard.confirm_low_limit,
           min_payment_pct: processedCard.min_payment_pct ?? null,
           is_personal: processedCard.is_personal ?? false,
         })
@@ -392,10 +394,11 @@ export const PaymentMethods = () => {
                  <div>
                     <div className="text-[11px] uppercase font-bold text-gray-500 tracking-wider">Credit Limit</div>
                     <div className="text-base font-bold text-white mt-0.5">{card.creditLimit != null ? `$${formatMoney(card.creditLimit)}` : 'No limit set'}</div>
+                    {ledgers.get(card.id)?.limit_status === 'check' && <div className="text-[11px] text-amber-400">Check limit</div>}
                  </div>
                  <div>
-                    <div className="text-[11px] uppercase font-bold text-gray-500 tracking-wider">Available</div>
-                    <div className="text-sm font-bold text-[#6DDBA9] mt-0.5">{card.availableSpend != null ? `$${formatMoney(card.availableSpend)}` : '—'}</div>
+                    <div className="text-[11px] uppercase font-bold text-gray-500 tracking-wider" title="Limit less the reselling charges not paid yet">Est. available</div>
+                    <div className="text-sm font-bold text-[#6DDBA9] mt-0.5">{ledgers.get(card.id)?.limit_left != null ? `$${formatMoney(Math.max(0, ledgers.get(card.id).limit_left))}` : '—'}</div>
                  </div>
                  <div>
                     <div className="text-[11px] uppercase font-bold text-gray-500 tracking-wider">Total Spend</div>

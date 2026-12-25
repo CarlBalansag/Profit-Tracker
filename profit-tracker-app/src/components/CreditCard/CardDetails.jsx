@@ -6,8 +6,10 @@ import { billKey } from '../../utils/cardWallet';
 import { useMarkBillPaid } from '../../hooks/useMarkBillPaid';
 import CountUp from '../UI/CountUp';
 import BillPanel from './BillPanel';
+import CardLedger from './CardLedger';
 import { useCardPage } from './context';
-import { balanceText, dueText, money, subtitle } from './format';
+import { balanceText, dueText, limitText, money, rangeText, statementText, subtitle } from './format';
+import { day } from '../../utils/cardBills';
 import { CardChip, UtilBar } from './parts';
 
 const SETTINGS = { tab: 'datasetup', view: 'Payment Methods' };
@@ -22,7 +24,8 @@ function MonthFacts({ card }) {
   return (
     <dl className="cc-facts">
       <Fact label="Total Spend" hint={`${card.txnCount} item${card.txnCount === 1 ? '' : 's'} this month`}>{money(card.spend)}</Fact>
-      <Fact label={card.points ? 'Points Earned' : 'Cashback Earned'} hint={[pointsText(card.earnedPoints, card.reward.unit), card.redeem > 0 && `${money(card.redeem)} redeemed for losses`].filter(Boolean).join(' · ')}>{money(card.earned)}</Fact>
+      <Fact label={card.points ? 'Points Earned' : 'Cashback Earned'} hint={pointsText(card.earnedPoints, card.reward.unit)}>{money(card.earned)}</Fact>
+      {card.redeem > 0 && <Fact label={card.points ? 'Points used for losses' : 'Cashback used for losses'} hint="taken off net to pay">{money(card.redeem)}</Fact>}
       <Fact label="Keep as Points" hint={card.uncoveredLoss > 0 ? `${money(card.uncoveredLoss)} loss not covered` : pointsText(card.keepPoints, card.reward.unit)}><span className={card.uncoveredLoss > 0 ? 'cc-red' : ''}>{money(card.keep)}</span></Fact>
       {card.minPayment !== null && <Fact label="Min payment">{money(card.minPayment)}</Fact>}
     </dl>
@@ -30,12 +33,19 @@ function MonthFacts({ card }) {
 }
 
 function TodayFacts({ card }) {
+  const statement = statementText(card);
+  const balanceHint = card.unallocated > 0
+    ? `${money(card.unallocated)} in payments isn't marked reselling, so it isn't taken off`
+    : card.assumesPaid ? 'older statements counted as paid' : 'charges not paid yet';
   return (
     <dl className="cc-facts">
-      {card.balance !== null && <Fact label="Balance" hint="estimated, less refunds">{balanceText(card.balance)}</Fact>}
+      <Fact label="Statement due" hint={statement.hint}><span className={card.statement ? '' : 'cc-unset'}>{statement.value}</span></Fact>
+      {card.cycle && <Fact label="Current cycle reselling" hint={rangeText(card.cycle)}>{balanceText(card.cycle.reselling_spend)}</Fact>}
+      {card.lastCycle?.reselling_unpaid > 0 && <Fact label="Last cycle reselling" hint={['not paid yet', card.lastCycle.due_date && `due ${day(card.lastCycle.due_date)}`].filter(Boolean).join(' · ')}>{money(card.lastCycle.reselling_unpaid)}</Fact>}
+      {card.balance !== null && <Fact label="Est. reselling balance" hint={balanceHint}>{balanceText(card.balance)}</Fact>}
       {card.statementBalance !== null && <Fact label="Last statement" hint={card.billPaid ? 'paid' : card.nextBill?.remaining_due > 0 && card.nextBill.amount_paid > 0 ? `${money(card.bill)} left` : card.bill !== null ? 'not paid yet' : null}>{balanceText(card.statementBalance)}</Fact>}
-      {card.available !== null && <Fact label="Available credit"><span className={card.available < 0 ? 'cc-red' : ''}>{money(card.available)}</span></Fact>}
-      {card.limit !== null && <Fact label="Credit limit">{money(card.limit)}</Fact>}
+      {card.available !== null && <Fact label="Est. available credit" hint="limit less reselling balance"><span className={card.available < 0 ? 'cc-red' : ''}>{money(card.available)}</span></Fact>}
+      <Fact label="Credit limit" hint={card.limitStatus === 'check' ? `saved as ${money(card.savedLimit)}` : null}>{card.limit !== null ? money(card.limit) : <span className="cc-unset">{limitText(card) ?? 'No limit set'}</span>}</Fact>
       {card.dueLabel && <Fact label="Payment due" hint={card.billPaid ? 'paid' : dueText(card)}>{card.dueLabel}</Fact>}
       <Fact label="Rewards" hint={card.reward.best ? `best: ${formatEarnRate(card.reward.best.value, card.reward.type)} at ${card.reward.best.store}` : card.reward.label}>{card.reward.short}</Fact>
       {card.annualFee !== null && <Fact label="Annual fee">{card.annualFee === 0 ? 'None' : `$${card.annualFee}`}</Fact>}
@@ -44,9 +54,14 @@ function TodayFacts({ card }) {
 }
 
 function MissingSetup({ card }) {
-  const missing = [!card.limit && 'credit limit', !card.dueDay && 'payment due day', !card.closeDay && 'statement close day'].filter(Boolean);
-  if (!missing.length) return null;
-  return <p className="cc-quiet">Add the {list(missing)} <Link className="cc-link" to="/settings" state={SETTINGS}>in Settings</Link> to see more here.</p>;
+  const missing = [card.limitStatus === 'none' && 'credit limit', !card.dueDay && 'payment due day', !card.closeDay && 'statement close day'].filter(Boolean);
+  const settings = <Link className="cc-link" to="/settings" state={SETTINGS}>in Settings</Link>;
+  return (
+    <>
+      {card.limitStatus === 'check' && <p className="cc-quiet">The saved credit limit is only {money(card.savedLimit)}. Check it {settings} to see how much of it is used.</p>}
+      {missing.length > 0 && <p className="cc-quiet">Add the {list(missing)} {settings} to see more here.</p>}
+    </>
+  );
 }
 
 function Actions({ card, onPurchases }) {
@@ -90,6 +105,7 @@ export default function CardDetails({ card, bare = false, monthLabel, onPurchase
         <UtilBar card={card} label />
         <TodayFacts card={card} />
         <MissingSetup card={card} />
+        <CardLedger card={card} />
         <Actions card={card} onPurchases={onPurchases} />
       </div>
     </section>

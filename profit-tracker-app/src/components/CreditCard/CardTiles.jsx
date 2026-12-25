@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { fallbackTheme } from '../../utils/cardThemes';
 import CardFace from './CardFace';
 import { CARD_WIDTH, GAP, useLimited } from './context';
-import { NONE, balanceText, cardLabel, money, subtitle } from './format';
+import { NONE, balanceText, cardLabel, money, rangeText, statementText, subtitle } from './format';
 import { CardChip, FlipButton, ShowMore, UtilRing } from './parts';
 import { useArtwork } from './useArtwork';
 
@@ -10,6 +10,7 @@ import { useArtwork } from './useArtwork';
 function Tile({ card, active, onSelect }) {
   const [flipped, setFlipped] = useState(false);
   const { ref, art } = useArtwork(card);
+  const statement = statementText(card);
   const tint = art ? `rgb(${art.meta.tint.join(' ')})` : fallbackTheme(card).via;
   return (
     <li ref={ref} className={`cc-tile ${active ? 'active' : ''}`} style={{ '--tint': tint }}>
@@ -28,8 +29,9 @@ function Tile({ card, active, onSelect }) {
           <UtilRing card={card} />
         </div>
         <dl className="cc-tile-facts">
-          <div><dt>Balance today</dt><dd>{balanceText(card.balance) ?? NONE}</dd></div>
-          <div><dt>Available</dt><dd className={card.available < 0 ? 'cc-red' : ''}>{money(card.available) ?? NONE}</dd></div>
+          <div><dt>Statement due{statement.hint && <small>{statement.hint}</small>}</dt><dd className={card.statement ? '' : 'cc-unset'}>{statement.value}</dd></div>
+          {card.cycle && <div><dt>Current cycle reselling<small>{rangeText(card.cycle)}</small></dt><dd>{balanceText(card.cycle.reselling_spend)}</dd></div>}
+          <div><dt>Est. reselling balance<small>not paid yet</small></dt><dd>{balanceText(card.balance) ?? NONE}</dd></div>
           <div><dt>Rewards</dt><dd>{card.reward.short}</dd></div>
         </dl>
         <div className="cc-tile-actions">

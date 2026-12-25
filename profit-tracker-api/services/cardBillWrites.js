@@ -6,10 +6,10 @@
 //   ctx = { userId, source: 'web' | 'assistant', today: 'YYYY-MM-DD' }
 const activityLog = require('./activityLog');
 const { decimal } = require('./money');
-const { monthlyDates } = require('./todos');
+const { addDays, monthlyDates } = require('./cardDates');
 const { normalizeExternalId, isExternalIdConflict } = require('./expenseExternalId');
 const {
-  billKey, resolveDueDate, defaultDueDate, presentPayment, loadBill, isCovered, describeBill, knownBalance, addDays, savedDueDate,
+  billKey, resolveDueDate, defaultDueDate, presentPayment, loadBill, isCovered, describeBill, knownBalance, savedDueDate,
 } = require('./cardBills');
 
 // A statement is due within a few weeks of closing; more than this is a typo.

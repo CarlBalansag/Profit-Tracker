@@ -5,7 +5,7 @@ import { formatEarnRate } from '../../utils/cardRewards';
 import CardDetails from './CardDetails';
 import CardFace, { CardThumb } from './CardFace';
 import { useCardPage, useLimited, useSpring, useWidth } from './context';
-import { dueText, money, subtitle, utilText } from './format';
+import { dueText, limitText, money, subtitle, utilText } from './format';
 import { CardChip, FlipButton, ShowMore, UtilBar } from './parts';
 
 const MotionDiv = motion.div;
@@ -33,7 +33,7 @@ export default function CardRows({ cards, openId, onOpen, onActivate, monthLabel
                   <small>{narrow ? [card.last4 && `•••• ${card.last4}`, dueText(card)].filter(Boolean).join(' · ') || card.issuer : subtitle(card)}</small>
                   {narrow && tagged && <span className="cc-row-tag"><CardChip card={card} /></span>}
                 </span>
-                {!narrow && <span className="cc-row-util"><UtilBar card={card} /><small>{utilText(card.utilization) ?? 'No limit set'}</small></span>}
+                {!narrow && <span className="cc-row-util"><UtilBar card={card} /><small>{utilText(card.utilization) ?? limitText(card)}</small></span>}
                 {!narrow && <span className="cc-row-reward">{card.reward.best ? `up to ${formatEarnRate(card.reward.best.value, card.reward.type)}` : card.reward.short}</span>}
                 {!narrow && <span className="cc-row-chip"><CardChip card={card} short /></span>}
                 <span className="cc-list-money"><b>{money(card.netToPay)}</b></span>

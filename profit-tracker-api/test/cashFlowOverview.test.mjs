@@ -11,7 +11,8 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
-const { computeCashFlow, computeCashFlowPeriod, _internal } = require('../services/cashFlow');
+const { computeCashFlow, computeCashFlowPeriod } = require('../services/cashFlow');
+const { dayOfMonth, monthlyDates } = require('../services/cardDates');
 
 let server;
 let baseUrl;
@@ -32,15 +33,14 @@ const get = async (path) => {
 // Runs the service against the harness's in-memory database at a fixed "now".
 const at = (iso) => computeCashFlow(harness.prisma, harness.ids.user, new Date(iso));
 
-describe('cash flow dates', () => {
+describe('card dates', () => {
   it('clamps a day past the end of a short month', () => {
-    expect(_internal.dayInMonth(2026, 1, 31).toISOString().slice(0, 10)).toBe('2026-02-28');
+    expect(dayOfMonth(2026, 1, 31)).toBe('2026-02-28');
   });
   it('finds the last close and next due around month edges', () => {
-    const today = new Date('2026-09-20T00:00:00Z');
-    expect(_internal.lastOccurrence(15, today).toISOString().slice(0, 10)).toBe('2026-09-15');
-    expect(_internal.lastOccurrence(25, today).toISOString().slice(0, 10)).toBe('2026-08-25');
-    expect(_internal.nextOccurrenceAfter(10, new Date('2026-09-15T00:00:00Z')).toISOString().slice(0, 10)).toBe('2026-10-10');
+    expect(monthlyDates(15, '2026-09-20').previous).toBe('2026-09-15');
+    expect(monthlyDates(25, '2026-09-20').previous).toBe('2026-08-25');
+    expect(monthlyDates(10, '2026-09-16').next).toBe('2026-10-10');
   });
 });
 

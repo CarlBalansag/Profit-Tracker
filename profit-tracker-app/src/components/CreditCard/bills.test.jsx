@@ -62,6 +62,13 @@ describe('a bill', () => {
     expect(screen.getByText('Unconfigured')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Record payment/ })).toBeNull();
   });
+  it('says what was already in the statement and what moved to the next one', () => {
+    show(bill({ paid_before_close: 80, reselling_moved_on: 120, payments: [{ id: 'p1', amount: 80, date: '2026-12-20', allocation: 'reselling', in_statement_balance: true }] }));
+    expect(screen.getByText('Paid before it closed').nextSibling).toHaveTextContent('$80.00');
+    expect(screen.getByText('On the next statement').nextSibling).toHaveTextContent('$120.00');
+    click('1 payment');
+    expect(screen.getByText(/already in its balance/)).toBeInTheDocument();
+  });
   it('removes any payment, with Undo', async () => {
     show(bill());
     click('2 payments');
@@ -172,14 +179,13 @@ describe('the strip on top', () => {
 
 describe('the card itself', () => {
   const now = new Date(2026, 11, 24);
-  const build = (b) => buildCards({ dashboard: { cards: [{ id: 'a', name: 'Alpha', due_day: 23, statement_close_day: 29 }] }, cashflow: { cards: [{ id: 'a', balance: 250, statementBalance: 200, statementOpen: true, statementDue: '2027-01-23' }] }, bills: b && [b], now })[0];
+  const build = (b) => buildCards({ dashboard: { cards: [{ id: 'a', name: 'Alpha', due_day: 23, statement_close_day: 29, ledger: { est_reselling_balance: 250, last_cycle: { due_date: '2027-01-23', reselling_unpaid: 200 } } }] }, bills: b && [b], now })[0];
   it('uses the saved statement over the estimate', () => {
     expect(build(null)).toMatchObject({ bill: 200, billPaid: false });
-    expect(build(bill())).toMatchObject({ bill: 350, billPaid: false, statementBalance: 500, balance: 250 });
+    expect(build(bill())).toMatchObject({ bill: 350, billKnown: true, billPaid: false, balance: 250 });
     expect(build(bill({ statement_balance: 0, remaining_due: 0, status: 'paid', marked_paid_in_todo: true }))).toMatchObject({ bill: null, billPaid: true, canUnmark: false, payNext: false });
   });
-  it('takes only the estimate off the balance, and offers to unmark only a mark made by hand', () => {
-    expect(build(bill({ status: 'paid', remaining_due: 0 }))).toMatchObject({ balance: 50 });
+  it('offers to unmark only a mark made by hand', () => {
     expect(build(bill({ status: 'paid', marked_paid_in_todo: true, remaining_due: 350 }))).toMatchObject({ billPaid: true, canUnmark: true });
     expect(build(bill({ status: 'paid', marked_paid_in_todo: true, remaining_due: 0 }))).toMatchObject({ canUnmark: false });
     // A bill for another due date says nothing about the next one.

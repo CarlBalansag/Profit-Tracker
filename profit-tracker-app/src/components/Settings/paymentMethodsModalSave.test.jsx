@@ -5,6 +5,7 @@ import { _resetCatalogCacheForTests } from '../../utils/cardRewards';
 
 const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), invalidatePaymentMethods: vi.fn() }));
 vi.mock('../../hooks/useApi', () => ({
+  useCreditCard: () => ({ data: undefined }),
   apiFetch: mocks.apiFetch,
   useInvalidate: () => ({ paymentMethods: mocks.invalidatePaymentMethods }),
 }));

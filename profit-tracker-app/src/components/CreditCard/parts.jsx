@@ -3,7 +3,7 @@ import React from 'react';
 import { RotateCw, Star } from 'lucide-react';
 import { fallbackTheme } from '../../utils/cardThemes';
 import { dueTone, utilTone } from '../../utils/cardWallet';
-import { NONE, dueText, money, utilText } from './format';
+import { dueText, limitText, money, utilText } from './format';
 import { useArtwork } from './useArtwork';
 
 export function DueChip({ card, short = false }) {
@@ -24,7 +24,7 @@ export function CardChip({ card, short }) {
   if (card.atStore) {
     return <span className={`cc-chip ${card.atStore.best ? 'cc-chip-best' : 'cc-chip-none'}`}>{card.atStore.best && <Star size={11} aria-hidden="true" />}{card.atStore.label}<span className="sr-only">{card.atStore.best ? ', best card here' : ' here'}</span></span>;
   }
-  if (card.payNext) return <span className="cc-chip cc-chip-next" title={dueText(card)}>Pay next · {money(card.bill)}<span className="cc-next-by">&nbsp;by {card.dueLabel}</span></span>;
+  if (card.payNext) return <span className="cc-chip cc-chip-next" title={dueText(card)}>Pay next · {!card.billKnown && 'est. '}{money(card.bill)}<span className="cc-next-by">&nbsp;by {card.dueLabel}</span></span>;
   return <DueChip card={card} short={short} />;
 }
 
@@ -49,12 +49,12 @@ export function UtilRing({ card, size = 58 }) {
   const r = 24;
   const length = 2 * Math.PI * r;
   return (
-    <span className={`cc-ring cc-util-${utilTone(pct) || 'none'}`} style={{ width: size, height: size }} role="img" aria-label={pct === null ? 'No credit limit set' : `Utilization ${utilText(pct)}`}>
+    <span className={`cc-ring cc-util-${utilTone(pct) || 'none'}`} style={{ width: size, height: size }} role="img" aria-label={pct === null ? limitText(card) || 'No limit set' : `Utilization ${utilText(pct)}`}>
       <svg viewBox="0 0 58 58" aria-hidden="true">
         <circle cx="29" cy="29" r={r} className="cc-ring-track" />
         {pct > 0 && <circle cx="29" cy="29" r={r} className="cc-ring-fill" strokeDasharray={`${(Math.min(100, pct) / 100) * length} ${length}`} transform="rotate(-90 29 29)" />}
       </svg>
-      <span aria-hidden="true">{pct === null ? NONE : pct > 999 ? '999+' : `${Math.round(pct)}%`}</span>
+      <span aria-hidden="true" className={pct === null ? 'cc-ring-unset' : undefined}>{pct === null ? limitText(card)?.replace(' set', '') || 'No limit' : pct > 999 ? '999+' : `${Math.round(pct)}%`}</span>
     </span>
   );
 }

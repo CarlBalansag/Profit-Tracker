@@ -356,7 +356,7 @@ function CashFlow() {
           </Panel>
 
           {/* Card balances vs limits */}
-          <Panel title="Card balances vs limits" sub="Estimated balance from what was charged to each card, less store refunds, since its last unpaid statement.">
+          <Panel title="Card balances vs limits" sub="Estimated balance from what was charged to each card, less store refunds and recorded payments.">
             {data.cards.length ? (
               <div className="space-y-4">
                 {data.cards.map((c, i) => {
@@ -368,10 +368,10 @@ function CashFlow() {
                         <span className="truncate font-medium text-[var(--dp-text-primary)]">{c.name}{c.last4 && <span className="text-[var(--dp-text-label)]"> ··{c.last4}</span>}</span>
                         <span className="shrink-0 tabular-nums text-[var(--dp-text-muted)]">
                           <b className="text-[var(--dp-text-primary)]">{c.balance < 0 ? `${usd(-c.balance)} credit` : usd(c.balance)}</b>
-                          {c.balance >= 0 && (c.limit ? ` of ${usd(c.limit)} · ${Math.round(pct)}%` : ' · no limit set')}
+                          {c.balance >= 0 && (pct !== null ? ` of ${usd(c.limit)} · ${Math.round(pct)}%` : c.limit ? ' · check limit' : ' · no limit set')}
                         </span>
                       </div>
-                      <GrowBar pct={c.limit ? pct : 0} color={color} delay={i * 0.07} />
+                      <GrowBar pct={pct ?? 0} color={color} delay={i * 0.07} />
                     </div>
                   );
                 })}

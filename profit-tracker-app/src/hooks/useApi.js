@@ -299,7 +299,14 @@ export const receiptsPageQuery = () => ({
 // ─── Credit Card tracker ───────────────────────────────────────────────────────
 export const creditCardQuery = (month) => ({
   queryKey: ['creditcard', month],
-  queryFn: () => fetcher(`/api/creditcard/dashboard${month ? `?month=${month}` : ''}`),
+  queryFn: () => fetcher(`/api/creditcard/dashboard?today=${localToday()}${month ? `&month=${month}` : ''}`),
+});
+
+// Every row behind one card's numbers, by statement cycle. Loaded when opened.
+export const useCardLedger = (cardId, enabled = true) => useQuery({
+  queryKey: ['creditcard', 'ledger', cardId],
+  queryFn: () => fetcher(`/api/creditcard/ledger/${encodeURIComponent(cardId)}?today=${localToday()}`),
+  enabled: Boolean(cardId) && enabled,
 });
 export const useCreditCard = (month) => useQuery(creditCardQuery(month));
 

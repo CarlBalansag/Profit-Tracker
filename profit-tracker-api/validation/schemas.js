@@ -369,6 +369,7 @@ const paymentMethod = z.object({
   statement_close_day: optionalDay.nullable(),
   due_day: optionalDay.nullable(),
   credit_limit: decimalAmount({ optional: true }).nullable(),
+  confirm_low_limit: z.boolean().optional(),
   min_payment_pct: decimalAmount({ scale: 6, optional: true }).nullable(),
   is_personal: optionalBoolish,
   reward_type: z.enum(['cashback', 'points']).optional(),

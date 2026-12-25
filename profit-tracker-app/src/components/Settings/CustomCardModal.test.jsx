@@ -25,3 +25,46 @@ describe('closing and due days', () => {
     expect(onAddCard).not.toHaveBeenCalled();
   });
 });
+
+describe('credit limit', () => {
+  const open = (credit_limit) => {
+    const onAddCard = vi.fn().mockResolvedValue({});
+    render(<CustomCardModal isOpen onClose={() => {}} onAddCard={onAddCard} cardToEdit={{ id: 'a', name: 'QA Card', type: 'Credit', credit_limit }} />);
+    return onAddCard;
+  };
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+  const type = (value) => fireEvent.change(screen.getByLabelText('Credit Limit ($)'), { target: { value } });
+
+  it('asks before saving one under $100, and saves it once confirmed', async () => {
+    const onAddCard = open(5000);
+    type('5');
+    save();
+    expect(screen.getByRole('alert')).toHaveTextContent('$5 looks too low');
+    expect(onAddCard).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('Yes, the limit really is $5'));
+    save();
+    await waitFor(() => expect(onAddCard).toHaveBeenCalledWith(expect.objectContaining({ credit_limit: 5, confirm_low_limit: true })));
+  });
+
+  it('a new amount has to be confirmed again', () => {
+    const onAddCard = open(5000);
+    type('5');
+    save();
+    fireEvent.click(screen.getByLabelText('Yes, the limit really is $5'));
+    type('50');
+    save();
+    expect(screen.getByRole('alert')).toHaveTextContent('$50 looks too low');
+    expect(onAddCard).not.toHaveBeenCalled();
+  });
+
+  it('does not ask about a normal one, an empty one, or one already saved', async () => {
+    for (const [saved, next] of [[5000, '2250'], [5000, ''], [5, '5']]) {
+      const onAddCard = open(saved);
+      type(next);
+      save();
+      await waitFor(() => expect(onAddCard).toHaveBeenCalled());
+      expect(onAddCard.mock.calls[0][0].confirm_low_limit).toBeUndefined();
+      cleanup();
+    }
+  });
+});

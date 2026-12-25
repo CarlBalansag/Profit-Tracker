@@ -9,44 +9,54 @@ const row = (over = {}) => ({
   credit_limit: 1000, statement_close_day: 4, due_day: 1, min_payment_pct: 2, ...over,
 });
 const method = (over = {}) => ({ id: '1', type: 'Credit', reward_type: 'cashback', default_cashback_rate: 1, category_rates: [{ store: 'Amazon', rate: 5 }], catalog_card_id: 'us-a', ...over });
-const flow = (over = {}) => ({ id: '1', balance: 250, statementBalance: 200, currentCycle: 50, statementOpen: true, statementDue: '2026-12-01', ...over });
-const build = ({ d, m, f, paidBills } = {}) => buildCards({
-  dashboard: { cards: [row(d)] }, methods: [method(m)], cashflow: { cards: [flow(f)] },
-  catalog: [{ id: 'us-a', issuer: 'Chase', network: 'visa' }], paidBills, now: NOW,
+const ledger = (over = {}) => ({
+  statement: null, current_cycle: { start_date: '2026-11-05', end_date: '2026-12-04', reselling_spend: 50 },
+  last_cycle: { start_date: '2026-10-05', end_date: '2026-11-04', due_date: '2026-12-01', reselling_unpaid: 200 },
+  est_reselling_balance: 250, unallocated_payments: 0, assumes_past_paid: false, limit_status: 'ok', limit_left: 750, utilization_pct: 25, ...over,
+});
+const lastCycle = (over) => ({ last_cycle: { ...ledger().last_cycle, ...over } });
+const build = ({ d, m, l, paidBills, bills } = {}) => buildCards({
+  dashboard: { cards: [row({ ledger: ledger(l), ...d })] }, methods: [method(m)],
+  catalog: [{ id: 'us-a', issuer: 'Chase', network: 'visa' }], paidBills, bills, now: NOW,
 })[0];
 
 describe('buildCards', () => {
   it('keeps the month and today apart', () => {
-    expect(build()).toMatchObject({ netToPay: 90, spend: 100, balance: 250, available: 750, utilization: 25, bill: 200, minPayment: 2, dueDate: '2026-12-01', dueInDays: 6, issuer: 'Chase' });
+    expect(build()).toMatchObject({ netToPay: 90, spend: 100, balance: 250, available: 750, utilization: 25, bill: 200, billKnown: false, minPayment: 2, dueDate: '2026-12-01', dueInDays: 6, issuer: 'Chase' });
   });
   it('leaves missing values empty instead of inventing them', () => {
-    expect(build({ d: { credit_limit: null, due_day: null, statement_close_day: null, min_payment_pct: null, last4: 'x' }, m: { catalog_card_id: null } }))
-      .toMatchObject({ limit: null, available: null, utilization: null, dueLabel: null, statementBalance: null, bill: null, minPayment: null, last4: null, issuer: null });
+    expect(build({ d: { credit_limit: null, due_day: null, statement_close_day: null, min_payment_pct: null, last4: 'x' }, m: { catalog_card_id: null }, l: { limit_status: 'none', limit_left: null, utilization_pct: null } }))
+      .toMatchObject({ limit: null, limitStatus: 'none', available: null, utilization: null, dueLabel: null, statement: null, bill: null, minPayment: null, last4: null, issuer: null });
   });
-  it('still shows a card when payment methods, cash flow and the catalog are missing', () => {
+  it('still shows a card when payment methods, the ledger and the catalog are missing', () => {
     const [card] = buildCards({ dashboard: { cards: [row({ rewardType: 'points', pointValueCents: 2 })] }, now: NOW });
-    expect(card).toMatchObject({ netToPay: 90, balance: null, points: true, earnedPoints: 250, method: null });
+    expect(card).toMatchObject({ netToPay: 90, balance: null, statement: null, limitStatus: 'none', points: true, earnedPoints: 250, method: null });
     expect(buildCards({})).toEqual([]);
   });
-  it('takes a bill marked paid off the balance, and undoes it', () => {
-    const paid = build({ paidBills: [{ card_id: '1', due_date: '2026-12-01' }] });
-    expect(paid).toMatchObject({ billPaid: true, balance: 50, available: 950, payNext: false });
+  it('shows the server\'s balance as it is: a paid mark takes nothing more off it', () => {
+    const paid = build({ paidBills: [{ card_id: '1', due_date: '2026-12-01' }], l: { ...lastCycle({ reselling_unpaid: 0 }), est_reselling_balance: 300 } });
+    expect(paid).toMatchObject({ billPaid: true, balance: 300, bill: null, payNext: false });
     expect(build({ paidBills: [{ card_id: '1', due_date: '2026-11-01' }, { card_id: '2', due_date: '2026-12-01' }] })).toMatchObject({ billPaid: false, balance: 250 });
   });
-  it('has no bill before the statement closes, after it is past due, or at zero', () => {
-    expect(build({ f: { statementOpen: false } }).bill).toBe(null);
-    expect(build({ f: { statementDue: '2027-01-01' } }).bill).toBe(null);
-    expect(build({ f: { statementBalance: 0 } }).bill).toBe(null);
-    expect(build({ f: { statementBalance: -20 } }).bill).toBe(null);
+  it('an entered statement is the bill, apart from the reselling estimate', () => {
+    const recorded = { payment_method_id: '1', due_date: '2026-12-01', statement_balance: 2000, remaining_due: 1500, status: 'partial' };
+    expect(build({ bills: [recorded] })).toMatchObject({ bill: 1500, billKnown: true, balance: 250 });
   });
-  it('shows over-limit cards and credits as they are', () => {
-    expect(build({ d: { credit_limit: 5 } }).available).toBe(-245);
-    expect(build({ f: { balance: -20 } })).toMatchObject({ utilization: 0, available: 1020 });
+  it('has no bill for another due date or with nothing unpaid', () => {
+    expect(build({ l: lastCycle({ due_date: '2027-01-01' }) }).bill).toBe(null);
+    expect(build({ l: lastCycle({ reselling_unpaid: 0 }) }).bill).toBe(null);
+    expect(build({ l: { last_cycle: null } }).bill).toBe(null);
+  });
+  it('never measures against a limit that must be a typo', () => {
+    expect(build({ d: { credit_limit: 5 }, l: { limit_status: 'check', limit_left: null, utilization_pct: null } })).toMatchObject({ limit: null, savedLimit: 5, limitStatus: 'check', available: null, utilization: null });
   });
   it('tags one card to pay next: soonest, then the larger bill, skipping paid ones', () => {
     const cards = (paidBills) => buildCards({
-      dashboard: { cards: [row({ id: 'a', due_day: 5 }), row({ id: 'b', due_day: 1 }), row({ id: 'c', due_day: 1 })] },
-      cashflow: { cards: [flow({ id: 'a', statementDue: '2026-12-05' }), flow({ id: 'b' }), flow({ id: 'c', statementBalance: 300 })] },
+      dashboard: { cards: [
+        row({ id: 'a', due_day: 5, ledger: ledger(lastCycle({ due_date: '2026-12-05' })) }),
+        row({ id: 'b', due_day: 1, ledger: ledger() }),
+        row({ id: 'c', due_day: 1, ledger: ledger(lastCycle({ reselling_unpaid: 300 })) }),
+      ] },
       paidBills, now: NOW,
     }).filter((x) => x.payNext).map((x) => x.id);
     expect(cards()).toEqual(['c']);
