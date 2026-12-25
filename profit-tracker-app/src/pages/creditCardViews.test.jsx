@@ -202,6 +202,8 @@ describe('what the numbers are called', () => {
     expect(now).toHaveTextContent('−$30.00');
     expect(screen.getByRole('region', { name: 'Jun 5 – Jul 4 cycle' })).toHaveTextContent('MixedJul 10 · from QA Checking · for the bill due Aug 1');
     expect(screen.getAllByText('Assumed paid').length).toBeGreaterThan(0);
+    // Only the reselling part: the $900 statement can still be owed.
+    expect(screen.getAllByText('Reselling left to pay').length).toBeGreaterThan(0);
     expect(screen.queryByRole('region', { name: 'Apr 5 – May 4 cycle' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 older' }));
     expect(screen.getByRole('region', { name: 'Apr 5 – May 4 cycle' })).toBeInTheDocument();

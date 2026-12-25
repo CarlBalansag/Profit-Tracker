@@ -18,21 +18,21 @@ function cycleState(cycle) {
   if (cycle.state === 'open') return { label: 'Open', tone: 'none' };
   if (cycle.left > 0) return { label: `${money(cycle.left)} not paid`, tone: 'amber' };
   if (cycle.settled_by === 'assumed') return { label: 'Assumed paid', tone: 'none' };
-  if (cycle.settled_by) return { label: 'Paid', tone: 'green' };
-  return { label: cycle.moved_on > 0 ? 'Moved on' : 'Nothing owed', tone: 'none' };
+  if (cycle.settled_by) return { label: 'Reselling paid', tone: 'green' };
+  return { label: cycle.moved_on > 0 ? 'Moved on' : 'No reselling owed', tone: 'none' };
 }
 
 function sumLines(cycle) {
   const open = cycle.state === 'open';
   return [
     cycle.carried_in !== 0 && [cycle.carried_in < 0 ? 'Credit from earlier' : 'Moved in from earlier', cycle.carried_in],
-    ['Charges', cycle.charges],
+    ['Reselling charges', cycle.charges],
     cycle.credits > 0 && ['Store refunds', -cycle.credits],
     cycle.credit_used_before > 0 && ['Refunds that paid the statement before', cycle.credit_used_before],
     cycle.moved_on > 0 && ['Moved to the next statement', -cycle.moved_on],
     cycle.refunded_after > 0 && ['Refunds after it closed', -cycle.refunded_after],
     cycle.settled !== 0 && [cycle.settled_by === 'assumed' ? 'Assumed paid' : cycle.settled_by === 'marked' ? 'Marked paid' : 'Paid', -cycle.settled],
-    [open ? 'Reselling so far' : 'Left to pay', cycle.left],
+    [open ? 'Reselling so far' : 'Reselling left to pay', cycle.left],
   ].filter(Boolean);
 }
 
