@@ -12,7 +12,7 @@
 // read and never stored, so they can't disagree.
 const { Decimal, decimal } = require('./money');
 const { addDays, monthlyDates } = require('./cardDates');
-const { cardCalendar, markCovers, settleCards, splitPayments, usualClose } = require('./cardLedger');
+const { cardCalendar, markCovers, settleCards, splitPayments, userDays, usualClose, withSavedDays } = require('./cardLedger');
 const { computeCardWindows } = require('./cardNetToPay');
 
 const RECENT_DAYS = 31;
@@ -118,6 +118,9 @@ function presentBill(card, dueDate, { bill, payments, marked, reselling = { net:
     reselling_paid: money(resellingPaid),
     // Never more than what is left of the whole bill.
     reselling_remaining: status === 'paid' ? 0 : money(Decimal.max(0, Decimal.min(resellingLeft, remaining ?? resellingLeft, marked && settled ? settled.left : resellingLeft))),
+    // What to pay to clear the reselling charges: the cashback used for losses
+    // lowers reselling_remaining, but the card still charged that money.
+    reselling_to_settle: status === 'paid' ? 0 : settled ? money(Decimal.max(0, settled.settled_by === 'assumed' ? settled.amount : settled.left)) : null,
     reselling_moved_on: money(movedOn),
     personal_paid: money(personalPaid),
     unallocated_paid: money(paid.minus(resellingPaid).minus(personalPaid)),
@@ -137,11 +140,13 @@ function presentBill(card, dueDate, { bill, payments, marked, reselling = { net:
 // What is saved about one bill: its row, its payments and its To-Do mark.
 async function loadBill(client, card, dueDate) {
   const own = { user_id: card.user_id, payment_method_id: card.id, due_date: dueDate };
-  const [bill, payments, state] = await Promise.all([
+  const [saved, payments, state, dayOf] = await Promise.all([
     client.cardBill.findFirst({ where: own }),
     client.cardPayment.findMany({ where: own, include: { paid_from: { select: { name: true } } }, orderBy: [{ date: 'asc' }, { created_at: 'asc' }] }),
     client.todoState.findFirst({ where: { user_id: card.user_id, key: billKey(card.id, dueDate) } }),
+    userDays(client, card.user_id),
   ]);
+  const bill = saved && withSavedDays([saved], dayOf)[0];
   return { bill, payments, state, counted: splitPayments(card, dueDate, bill, payments).after };
 }
 
@@ -151,7 +156,8 @@ const isCovered = ({ bill, counted }) => billState({ balance: knownBalance(bill)
 // One bill exactly as list_card_bills shows it, for the answer to a write.
 async function describeBill(client, card, dueDate, today) {
   const { bill, payments, state } = await loadBill(client, card, dueDate);
-  const cycle = billCycle(card, await client.cardBill.findMany({ where: { user_id: card.user_id, payment_method_id: card.id } }), dueDate);
+  const own = await client.cardBill.findMany({ where: { user_id: card.user_id, payment_method_id: card.id } });
+  const cycle = billCycle(card, withSavedDays(own, await userDays(client, card.user_id)), dueDate);
   const [[nets], ledgers] = await Promise.all([computeCardWindows(client, card.user_id, [cycle]), settleCards(client, card.user_id, today, { cards: [card], card: card.id })]);
   const settled = ledgers.get(card.id).cycles.find((c) => c.due_date === dueDate);
   return presentBill(card, dueDate, { bill, payments, marked: state?.state === 'done', reselling: nets.get(card.id), cycle, settled });
@@ -186,7 +192,8 @@ function billTotals(rows, repeated = { net: 0, left: 0 }) {
 // To-Do key, for the To-Do list. statement_end says which statement it is.
 async function openAmounts(prisma, userId, from, cards) {
   const where = { user_id: userId, due_date: { gte: from } };
-  const [bills, payments] = await Promise.all([prisma.cardBill.findMany({ where }), prisma.cardPayment.findMany({ where })]);
+  const [saved, payments, dayOf] = await Promise.all([prisma.cardBill.findMany({ where }), prisma.cardPayment.findMany({ where }), userDays(prisma, userId)]);
+  const bills = withSavedDays(saved, dayOf);
   const found = new Map();
   for (const bill of bills) {
     const balance = knownBalance(bill);
@@ -207,7 +214,7 @@ async function openAmounts(prisma, userId, from, cards) {
 const unconfiguredRow = (card) => ({
   payment_method_id: card.id, card_name: card.name, last4: card.last4 || null,
   due_date: null, statement_close_date: null, statement_balance: null, minimum_due: null,
-  reselling_net_to_pay: null, reselling_period: null, reselling_paid: 0, reselling_remaining: null, reselling_moved_on: 0,
+  reselling_net_to_pay: null, reselling_period: null, reselling_paid: 0, reselling_remaining: null, reselling_to_settle: null, reselling_moved_on: 0,
   personal_paid: 0, unallocated_paid: 0, personal_remainder: null, amount_paid: 0, paid_before_close: 0, remaining_due: null,
   status: 'unconfigured', marked_paid_in_todo: false, notes: null, payments: [],
 });
@@ -222,12 +229,14 @@ function matchCards(cards, text, { partial = false } = {}) {
 
 async function listCardBills(prisma, userId, { today, month = null, includePaid = true, card = null }) {
   const mine = { where: { user_id: userId } };
-  const [allCards, bills, payments, states] = await Promise.all([
+  const [allCards, saved, payments, states, dayOf] = await Promise.all([
     prisma.paymentMethod.findMany({ where: { user_id: userId, type: 'Credit' }, orderBy: { name: 'asc' } }),
     prisma.cardBill.findMany(mine),
     prisma.cardPayment.findMany({ ...mine, include: { paid_from: { select: { name: true } } }, orderBy: [{ date: 'asc' }, { created_at: 'asc' }] }),
     prisma.todoState.findMany({ where: { user_id: userId, state: 'done', key: { startsWith: 'card-due:' } }, select: { key: true } }),
+    userDays(prisma, userId),
   ]);
+  const bills = withSavedDays(saved, dayOf);
   const cards = card ? matchCards(allCards, card, { partial: true }) : allCards;
   if (card && !cards.length) throw badRequest(`No credit card matches "${card}". Existing cards: ${allCards.map((c) => c.name).join(', ') || '(none set up yet)'}`);
   const done = new Set(states.map((s) => s.key));

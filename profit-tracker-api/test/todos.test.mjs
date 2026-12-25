@@ -376,6 +376,21 @@ describe('card items', () => {
     expect(types(busy.body.items)).toEqual(['card_pay_down']);
     expect(busy.body.items[0].detail).toMatch(/^32% of the limit/);
   });
+  it('asks to pay down what the card still carries, expenses included, refunds taken off', async () => {
+    const card = harness.db.paymentMethod[0];
+    card.statement_close_day = dayOfMonth(2);
+    if (dayOfMonth(2) > 28) return;
+    harness.db.inventory[0].purchase_date = day(-400);
+    harness.db.expense.push({ id: uuid(), user_id: ids.user, name: 'Supplies', amount: 1600, date: day(0), payment_method_id: ids.card });
+    expect(types((await list()).body.items)).toEqual(['card_pay_down']);
+    card.credit_limit = 50; // Too small to be real: no percentage, so nothing to pay down.
+    expect(types((await list()).body.items)).toEqual(['statement_closes']);
+    card.credit_limit = 5000;
+    harness.db.expense = [];
+    const bought = addPurchase({ purchase_date: day(0), unit_purchase_cost: 1600, receiving_status: 'ON_HAND', is_listed: true });
+    harness.db.refund.push({ id: uuid(), user_id: ids.user, inventory_id: bought.id, sale_id: null, amount: '1600', quantity: 0, date: day(0) });
+    expect(types((await list()).body.items)).toEqual(['statement_closes']);
+  });
 });
 
 describe('bookkeeping items', () => {

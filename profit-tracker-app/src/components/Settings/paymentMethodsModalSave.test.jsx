@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PaymentMethods } from './PaymentMethods';
 import { _resetCatalogCacheForTests } from '../../utils/cardRewards';
 
-const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), invalidatePaymentMethods: vi.fn() }));
+const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), invalidatePaymentMethods: vi.fn(), dashboard: undefined }));
 vi.mock('../../hooks/useApi', () => ({
-  useCreditCard: () => ({ data: undefined }),
+  useCreditCard: () => ({ data: mocks.dashboard }),
   apiFetch: mocks.apiFetch,
   useInvalidate: () => ({ paymentMethods: mocks.invalidatePaymentMethods }),
 }));
@@ -412,6 +412,41 @@ describe('"Credit cards were reworked" notice', () => {
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/card-catalog'));
     await screen.findAllByText('My Gold');
     expect(screen.queryByText('Credit cards were reworked')).toBeNull();
+  });
+});
+
+describe('credit limits and what is available', () => {
+  const card = (id, name, credit_limit) => ({ id, name, type: 'Credit', default_cashback_rate: 1, category_rates: [], credit_limit, total_spend: 900 });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _resetCatalogCacheForTests();
+    savedMethods = [card('a', 'Alpha', 1000)];
+    onWrite = () => Promise.resolve(json({}));
+    mocks.apiFetch.mockImplementation(route);
+  });
+  afterEach(() => { mocks.dashboard = undefined; });
+
+  it('sends the confirmation of a tiny limit with the save', async () => {
+    render(<PaymentMethods />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit card' }));
+    fireEvent.change(await screen.findByLabelText('Credit Limit ($)'), { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    expect(writes()).toHaveLength(0);
+    fireEvent.click(screen.getByLabelText('Yes, the limit really is $5'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(JSON.parse(writes()[0][1].body)).toMatchObject({ credit_limit: 5, confirm_low_limit: true });
+  });
+
+  it('takes what is available from the card ledger, never limit less lifetime spend', async () => {
+    mocks.dashboard = { cards: [{ id: 'a', ledger: { limit_status: 'ok', limit_left: 750 } }] };
+    const first = render(<PaymentMethods />);
+    expect((await screen.findByText('Est. available')).nextSibling.textContent).toBe('$750.00');
+    first.unmount();
+    mocks.dashboard = { cards: [{ id: 'a', ledger: { limit_status: 'check', limit_left: null } }] };
+    render(<PaymentMethods />);
+    expect((await screen.findByText('Est. available')).nextSibling.textContent).toBe('—');
+    expect(screen.getByText('Check limit')).toBeTruthy();
   });
 });
 

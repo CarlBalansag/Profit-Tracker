@@ -192,3 +192,12 @@ describe('the card itself', () => {
     expect(build(bill({ due_date: '2026-12-23', status: 'paid' }))).toMatchObject({ bill: 200, billPaid: false, balance: 250, nextBill: null });
   });
 });
+
+it('offers the reselling payment that clears the balance when cashback covered a loss', async () => {
+  show(bill({ reselling_remaining: 396, reselling_to_settle: 400, remaining_due: 500 }));
+  click('Record payment');
+  click('Reselling share $400.00');
+  const dialog = screen.getByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+  await waitFor(() => expect(mocks.pay).toHaveBeenCalledWith(expect.objectContaining({ amount: 400, allocation: 'reselling' })));
+});

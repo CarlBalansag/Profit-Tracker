@@ -79,4 +79,13 @@ describe('GET /api/payment-methods: lifetime spend aggregation (ideas.md #7)', (
     const card = res.body.find(c => c.id === harness.ids.card);
     expect(card.total_spend).toBe(520);
   });
+
+  it("counts this user's expenses on the card, never another user's", async () => {
+    harness.db.expense.push(
+      { id: 'mine', user_id: harness.ids.user, name: 'Boxes', amount: 25, date: new Date('2026-09-05T12:00:00Z'), payment_method_id: harness.ids.card },
+      { id: 'theirs', user_id: harness.ids.other, name: 'Theirs', amount: 999, date: new Date('2026-09-05T12:00:00Z'), payment_method_id: harness.ids.card },
+    );
+    const res = await get('/api/payment-methods');
+    expect(res.body.find(c => c.id === harness.ids.card).total_spend).toBe(545);
+  });
 });

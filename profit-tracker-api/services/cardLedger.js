@@ -84,9 +84,22 @@ const usualClose = (card, dueDate) => monthlyDates(card.statement_close_day || 3
 // The closing date up to which payments are already inside the balance the
 // user typed in, or null when that can't be known: no balance, no closing day,
 // or a balance last saved before that date came (the statement closed earlier).
-// updated_at is the day the balance was saved: other edits leave it alone
-// (cardBillWrites.saveBill).
-const savedOn = (bill) => (known(bill) !== null && (bill.updated_at || bill.created_at) ? isoDay(bill.updated_at || bill.created_at) : null);
+// saved_on is the day the balance was saved, in the user's time zone
+// (withSavedDays).
+const savedOn = (bill) => (known(bill) !== null && (bill.saved_on || bill.updated_at || bill.created_at) ? isoDay(bill.saved_on || bill.updated_at || bill.created_at) : null);
+
+// Turns a saved moment into the user's own day: an evening in the US is already
+// the next day in UTC. Required here, not above: notificationRun reads the To-Do
+// list, which reads this file.
+async function userDays(client, userId) {
+  const { localNow, DEFAULTS } = require('./notificationRun');
+  const settings = await client.notificationSettings.findUnique({ where: { user_id: userId }, select: { timezone: true } });
+  return (date) => localNow(new Date(date), settings?.timezone || DEFAULTS.timezone).date;
+}
+
+// Bills as saved, plus the day each balance was saved. updated_at is that
+// moment: other edits leave it alone (cardBillWrites.saveBill).
+const withSavedDays = (bills, dayOf) => bills.map((b) => ({ ...b, saved_on: b.updated_at || b.created_at ? dayOf(b.updated_at || b.created_at) : null }));
 function balanceCloseDate(card, dueDate, bill) {
   const saved = savedOn(bill);
   const close = bill?.statement_close_date || (card.statement_close_day ? usualClose(card, dueDate) : null);
@@ -357,11 +370,11 @@ async function cardLedger(prisma, userId, cardId, today) {
   return { today, card: { id: card.id, name: card.name, last4: card.last4 || null }, summary: cardSummary(card, settled), cycles: presentCycles(settled, new Map(methods.map((m) => [m.id, m.name]))) };
 }
 
-const marksByCard = (states) => {
+const marksByCard = (states, dayOf) => {
   const found = new Map();
   for (const { key, updated_at } of states) {
     const [, id, due] = /^card-due:(.+):(\d{4}-\d{2}-\d{2})$/.exec(key) || [];
-    if (id) found.set(id, (found.get(id) || new Map()).set(due, updated_at ? isoDay(updated_at) : null));
+    if (id) found.set(id, (found.get(id) || new Map()).set(due, updated_at ? dayOf(updated_at) : null));
   }
   return found;
 };
@@ -369,12 +382,14 @@ const marksByCard = (states) => {
 // The bills, payments and paid marks of a user, ready for settleCard.
 async function loadRecords(prisma, userId) {
   const mine = { where: { user_id: userId } };
-  const [bills, payments, states] = await Promise.all([
+  const [saved, payments, states, dayOf] = await Promise.all([
     prisma.cardBill.findMany(mine),
     prisma.cardPayment.findMany({ ...mine, orderBy: [{ date: 'asc' }, { created_at: 'asc' }] }),
     prisma.todoState.findMany({ where: { user_id: userId, state: 'done', key: { startsWith: 'card-due:' } }, select: { key: true, updated_at: true } }),
+    userDays(prisma, userId),
   ]);
-  const marks = marksByCard(states);
+  const bills = withSavedDays(saved, dayOf);
+  const marks = marksByCard(states, dayOf);
   return (cardId) => ({
     bills: bills.filter((b) => b.payment_method_id === cardId),
     payments: payments.filter((p) => p.payment_method_id === cardId),
@@ -412,5 +427,5 @@ async function settleCards(prisma, userId, today, { cards = null, card = null } 
 }
 
 module.exports = {
-  LOW_LIMIT, cardLedger, cardEntries, cardCalendar, settleCard, settleCards, loadRecords, cardSummary, presentCycles, limitUse, markCovers, splitPayments, usualClose,
+  LOW_LIMIT, cardLedger, cardEntries, cardCalendar, settleCard, settleCards, loadRecords, cardSummary, presentCycles, limitUse, markCovers, splitPayments, userDays, usualClose, withSavedDays,
 };

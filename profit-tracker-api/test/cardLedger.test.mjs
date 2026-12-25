@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
-const { settleCard, cardEntries, cardSummary, presentCycles, limitUse } = require('../services/cardLedger');
+const { cardLedger, settleCard, cardEntries, cardSummary, presentCycles, limitUse } = require('../services/cardLedger');
 const { computeCardDashboard } = require('../services/cardNetToPay');
 const { computeCashFlow } = require('../services/cashFlow');
 const { listCardBills } = require('../services/cardBills');
@@ -187,12 +187,74 @@ describe('a card used for reselling and personal things', () => {
   });
 });
 
+describe('the closing day itself', () => {
+  it('a payment made that day is in the typed balance, one made the next day comes off it', () => {
+    const records = (date, allocation = 'reselling') => ({ entries: [row(500, '2026-11-20')], bills: [bill(500)], payments: [pay(200, date, allocation)] });
+    expect(see(records('2026-12-04'))).toMatchObject({ statement: { amount_paid: 0, remaining_due: 500 }, est_reselling_balance: 300 });
+    expect(see(records('2026-12-05'))).toMatchObject({ statement: { amount_paid: 200, remaining_due: 300 }, est_reselling_balance: 300 });
+    // A personal one leaves the reselling balance, while the statement still has room for it.
+    expect(see({ ...records('2026-12-05', 'personal'), bills: [bill(900)] })).toMatchObject({ statement: { remaining_due: 700 }, est_reselling_balance: 500, unallocated_payments: 0 });
+  });
+});
+
+describe('short months and missing days', () => {
+  it.each([
+    ['2027-02-28', '2027-03-01', '2027-02-01', '2027-03-31'],
+    ['2028-02-29', '2028-03-01', '2028-02-01', '2028-03-31'],
+    ['2027-04-30', '2027-05-01', '2027-04-01', '2027-05-31'],
+  ])('a card closing on the 31st closes on %s', (close, next, start, nextEnd) => {
+    const s = see({ entries: [row(100, close), row(70, next)], today: next }, { ...card, statement_close_day: 31, due_day: 25 });
+    expect(s.last_cycle).toMatchObject({ start_date: start, end_date: close, reselling_unpaid: 100 });
+    expect(s.current_cycle).toEqual({ start_date: next, end_date: nextEnd, reselling_spend: 70 });
+  });
+
+  it('a card with no closing day uses calendar months, the last day included', () => {
+    const none = { ...card, statement_close_day: null, due_day: 15 };
+    const entries = [row(300, '2026-11-30'), row(100, '2026-12-01')];
+    expect(see({ entries, today: '2026-11-30' }, none).current_cycle).toEqual({ start_date: '2026-11-01', end_date: '2026-11-30', reselling_spend: 300 });
+    expect(see({ entries, today: '2026-12-01' }, none)).toMatchObject({
+      last_cycle: { end_date: '2026-11-30', due_date: '2026-12-15', reselling_unpaid: 300 }, current_cycle: { start_date: '2026-12-01', reselling_spend: 100 },
+    });
+  });
+
+  it('a card with no due day takes its closed cycles as paid right away', () => {
+    const s = see({ entries: [row(400, '2026-10-20'), row(500, '2026-11-20'), row(30, '2026-12-10')] }, { ...card, due_day: null });
+    expect(s).toMatchObject({ est_reselling_balance: 30, assumes_past_paid: true, last_cycle: { due_date: null, reselling_unpaid: 0 } });
+  });
+});
+
+describe('what stays owed', () => {
+  it('a charge the typed balance was too low to hold is carried forward once', () => {
+    const records = {
+      entries: [row(500, '2026-10-20')], bills: [bill(300, { due_date: DEC, created_at: new Date('2026-11-08T12:00:00Z') })],
+      payments: [pay(300, '2026-11-20', 'reselling', DEC)],
+    };
+    for (const today of [TODAY, '2027-01-10', '2027-03-10']) expect(see({ ...records, today }).est_reselling_balance).toBe(200);
+  });
+
+  it('a payment or a paid mark ends the assuming, a note on a bill does not', () => {
+    const entries = [row(1000, '2026-08-10'), row(400, '2026-10-20'), row(500, '2026-11-20')];
+    const later = (records) => see({ entries, today: '2027-02-10', ...records });
+    expect(later({ bills: [bill(null, { due_date: DEC })] })).toMatchObject({ est_reselling_balance: 0, assumes_past_paid: true });
+    expect(later({ payments: [pay(400, '2026-11-25', 'reselling', DEC)] })).toMatchObject({ est_reselling_balance: 500, assumes_past_paid: false });
+    expect(later({ marks: new Map([[DEC, '2026-11-25']]) })).toMatchObject({ est_reselling_balance: 500, assumes_past_paid: false });
+  });
+
+  it('a refund on the due date pays the estimated statement down, one the day after does not', () => {
+    const at = (date) => see({ entries: [row(500, '2026-11-20'), row(-150, date)], payments: [pay(100, '2026-12-20', 'reselling')], today: '2027-01-03' });
+    expect(at(JAN)).toMatchObject({ est_reselling_balance: 250, last_cycle: { reselling_unpaid: 250 }, current_cycle: { reselling_spend: 0 } });
+    expect(at('2027-01-02')).toMatchObject({ est_reselling_balance: 250, last_cycle: { reselling_unpaid: 400 }, current_cycle: { reselling_spend: -150 } });
+  });
+});
+
 describe('credit limits', () => {
   it('gives no percentage without a limit, or with one that must be a typo', () => {
     for (const limit of [null, undefined, 0, -5]) expect(limitUse(limit, 100)).toEqual({ limit_status: 'none', limit_left: null, utilization_pct: null });
     expect(limitUse(5, 100)).toEqual({ limit_status: 'check', limit_left: null, utilization_pct: null });
     expect(limitUse(5000, 1000)).toEqual({ limit_status: 'ok', limit_left: 4000, utilization_pct: 20 });
     expect(limitUse(5000, -40).utilization_pct).toBe(0);
+    expect(limitUse(99.99, 10).limit_status).toBe('check');
+    expect(limitUse(100, 10)).toEqual({ limit_status: 'ok', limit_left: 90, utilization_pct: 10 });
   });
 });
 
@@ -366,10 +428,201 @@ describe('every screen and tool', () => {
     // Saving something else on a card that already has it doesn't ask again.
     expect((await put({ credit_limit: 5, last4: '1234' })).status).toBe(200);
   });
+
+  const api = async (path, method = 'GET', body) => {
+    const r = await fetch(`${base}${path}`, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: r.status, body: await r.json() };
+  };
+  const dashboard = async () => (await computeCardDashboard(prisma, ids.user, '2026-12', { today: TODAY })).cards[0].ledger;
+  const flowNow = () => computeCashFlow(prisma, ids.user, at(TODAY));
+  const mine = () => harness.db.paymentMethod.find((p) => p.id === ids.card);
+  const web = { userId: ids.user, source: 'web', today: TODAY };
+  const paid = (over) => harness.db.cardPayment.push({ id: `p${harness.db.cardPayment.length}`, user_id: ids.user, payment_method_id: ids.card, due_date: JAN, allocation: 'reselling', paid_from_id: null, notes: null, external_id: null, created_at: at(over.date), ...over });
+
+  it('one statement and payment read the same on the page, Cash Flow and the bill', async () => {
+    only([[500, '2026-11-20'], [70, '2026-12-10']]);
+    saved({ due_date: JAN, statement_balance: 500 });
+    paid({ amount: 200, date: '2026-12-20' });
+    expect(await dashboard()).toMatchObject({ statement: { remaining_due: 300 }, last_cycle: { reselling_unpaid: 300 }, current_cycle: { reselling_spend: 70 }, est_reselling_balance: 370, utilization_pct: 7.4 });
+    const flow = await flowNow();
+    expect(flow.cards[0]).toMatchObject({ balance: 370, statementBalance: 300, currentCycle: 70, limit: 5000, limitStatus: 'ok', utilizationPct: 7.4, hasDates: true });
+    expect(flow.coverage.map((b) => [b.dueDate, b.amount, b.final])).toEqual([[JAN, 300, true], ['2027-02-01', 70, false]]);
+    expect(await billDue(JAN)).toMatchObject({ remaining_due: 300, reselling_remaining: 300, status: 'partial' });
+    expect((await api(`/api/creditcard/ledger/${ids.card}`)).status).toBe(200);
+  });
+
+  it('a limit that must be a typo gives Cash Flow no percentage', async () => {
+    mine().credit_limit = 5;
+    expect((await flowNow()).cards[0]).toMatchObject({ limit: 5, limitStatus: 'check', utilizationPct: null });
+  });
+
+  it('payouts expected today count against an overdue statement', async () => {
+    mine().due_day = 20;
+    Object.assign(harness.db.inventory[0], { purchase_date: at('2026-11-20') });
+    // Sold long ago and still unpaid: its money could land any day.
+    Object.assign(harness.db.sales[0], { sale_date: at('2026-10-01'), payout_date: null, paid_at: null, unit_price: 1000, quantity: 1, status: 'SOLD', workflow_status: 'AWAITING_PAYOUT' });
+    saved({ due_date: '2026-12-20', statement_balance: 500 });
+    const { coverage } = await flowNow();
+    expect(coverage[0]).toMatchObject({ dueDate: '2026-12-20', dueInDays: -4 });
+    expect(coverage[0].payoutsBefore).toBeGreaterThan(0);
+  });
+
+  it('never counts another user\'s rows, even ones pointing at this card', async () => {
+    const before = { page: await dashboard(), balance: (await flowNow()).cards[0].balance, bill: (await billDue(JAN)).reselling_remaining };
+    const theirs = { user_id: ids.other, payment_method_id: ids.card };
+    const inv = { ...harness.db.inventory[0], ...theirs, id: 'their-inv', purchase_date: at('2026-12-10'), unit_purchase_cost: 9000 };
+    harness.db.inventory.push(inv);
+    harness.db.sales.push({ ...harness.db.sales[0], id: 'their-sale', inventory_id: inv.id, sale_date: at('2026-12-11'), sale_shipping: 800, sale_shipping_payment_method_id: ids.card });
+    harness.db.expense.push({ ...theirs, id: 'their-exp', name: 'Theirs', amount: 700, date: at('2026-12-10') });
+    harness.db.refund.push({ id: 'their-refund', user_id: ids.other, inventory_id: inv.id, sale_id: null, amount: '600', quantity: 0, date: at('2026-12-11') });
+    harness.db.cardBill.push({ ...theirs, id: 'their-bill', due_date: JAN, statement_balance: 4000, statement_close_date: null, created_at: at('2026-12-10') });
+    harness.db.cardPayment.push({ ...theirs, id: 'their-pay', due_date: JAN, amount: 300, date: '2026-12-20', allocation: 'reselling', created_at: at('2026-12-20') });
+    harness.db.todoState.push({ id: 'their-mark', user_id: ids.other, key: `card-due:${ids.card}:${JAN}`, state: 'done', until: null, updated_at: at('2026-12-20') });
+    expect({ page: await dashboard(), balance: (await flowNow()).cards[0].balance, bill: (await billDue(JAN)).reselling_remaining }).toEqual(before);
+    const { body } = await api(`/api/creditcard/ledger/${ids.card}`);
+    expect(JSON.stringify(body)).not.toMatch(/their-/);
+  });
+
+  it('a buyer\'s refund is not a card credit', async () => {
+    only([[500, '2026-12-10']]);
+    harness.db.refund.push({ id: 'r1', user_id: ids.user, inventory_id: 'inv0', sale_id: ids.sale, amount: '150', quantity: 0, date: at('2026-12-11') });
+    expect((await dashboard()).est_reselling_balance).toBe(500);
+  });
+
+  it('has no ledger for a card that is not a credit card', async () => {
+    harness.db.paymentMethod.push({ id: 'debit', user_id: ids.user, name: 'Checking', type: 'Debit' });
+    expect((await api('/api/creditcard/ledger/debit')).status).toBe(404);
+  });
+
+  it('taking the paid mark back off owes the statement again', async () => {
+    only([[500, '2026-11-20']]);
+    const key = `card-due:${ids.card}:${JAN}`;
+    harness.db.todoState.push({ id: 't', user_id: ids.user, key, state: 'done', until: null, updated_at: at('2026-12-20') });
+    expect((await dashboard()).est_reselling_balance).toBe(0);
+    expect((await api(`/api/todos/state?key=${encodeURIComponent(key)}`, 'DELETE')).status).toBe(200);
+    expect((await dashboard()).est_reselling_balance).toBe(500);
+  });
+
+  it('removing a payment puts the ledger back as it was', async () => {
+    only([[500, '2026-11-20']]);
+    saved({ due_date: JAN, statement_balance: 500 });
+    const before = await dashboard();
+    paid({ amount: 500, date: '2026-12-20' });
+    expect((await dashboard()).est_reselling_balance).toBe(0);
+    expect((await api(`/api/creditcard/payments/${harness.db.cardPayment[0].id}`, 'DELETE')).status).toBe(200);
+    expect(await dashboard()).toEqual(before);
+  });
+
+  it('redoing a corrected balance brings back the day it was corrected', async () => {
+    saved({ due_date: JAN, statement_balance: 100, updated_at: at('2026-12-03') });
+    const { activity_id } = await setCardBill(prisma, web, mine(), { due_date: JAN, statement_balance: 120 });
+    const corrected = new Date(harness.db.cardBill[0].updated_at);
+    const undone = await api(`/api/activity/${activity_id}/undo`, 'POST');
+    expect(undone.status).toBe(200);
+    const entry = harness.db.activityLog.find((a) => a.reverts_id === activity_id);
+    expect((await api(`/api/activity/${entry.id}/undo`, 'POST')).status).toBe(200);
+    expect(Number(harness.db.cardBill[0].statement_balance)).toBe(120);
+    expect(new Date(harness.db.cardBill[0].updated_at)).toEqual(corrected);
+  });
+
+  it('a bill moved to another due date keeps the day of its balance and of its paid mark', async () => {
+    const [balanceDay, markDay] = [at('2026-12-06'), at('2026-12-07')];
+    saved({ due_date: JAN, statement_balance: 100, updated_at: balanceDay });
+    harness.db.todoState.push({ id: 't', user_id: ids.user, key: `card-due:${ids.card}:${JAN}`, state: 'done', until: null, updated_at: markDay });
+    await setCardBill(prisma, web, mine(), { from_due_date: JAN, due_date: '2027-01-08', due_day: 8 });
+    expect(harness.db.cardBill[0]).toMatchObject({ due_date: '2027-01-08', updated_at: balanceDay });
+    expect(harness.db.todoState).toEqual([expect.objectContaining({ key: `card-due:${ids.card}:2027-01-08`, updated_at: markDay })]);
+  });
+
+  it('a card in credit from refunds takes nothing off another card\'s reselling total', async () => {
+    only([[300, '2026-11-20']]);
+    const alone = (await listCardBills(prisma, ids.user, { today: TODAY })).totals;
+    harness.db.paymentMethod.push({ ...mine(), id: 'second', name: 'Second', last4: '2222' });
+    harness.db.inventory.push({ ...harness.db.inventory[0], id: 'old', payment_method_id: 'second', unit_purchase_cost: 90, purchase_date: at('2026-08-10') });
+    harness.db.refund.push({ id: 'r1', user_id: ids.user, inventory_id: 'old', sale_id: null, amount: '90', quantity: 0, date: at('2026-11-20') });
+    const both = await listCardBills(prisma, ids.user, { today: TODAY });
+    expect(both.bills.find((b) => b.card_name === 'Second' && b.due_date === JAN).reselling_net_to_pay).toBe(-90);
+    expect(both.totals).toMatchObject({ total_reselling_net_to_pay: alone.total_reselling_net_to_pay, total_reselling_remaining: alone.total_reselling_remaining });
+  });
+
+  it('asks about a tiny limit on a new card too', async () => {
+    const add = (body) => api('/api/payment-methods', 'POST', { name: 'New card', type: 'Credit', ...body });
+    const count = harness.db.paymentMethod.length;
+    expect(await add({ credit_limit: 99 })).toMatchObject({ status: 400, body: { code: 'LOW_CREDIT_LIMIT' } });
+    expect(harness.db.paymentMethod).toHaveLength(count);
+    expect((await add({ credit_limit: 99, confirm_low_limit: true })).status).toBeLessThan(300);
+    expect((await add({ name: 'Another', credit_limit: 100 })).status).toBeLessThan(300);
+    expect(harness.db.paymentMethod).toHaveLength(count + 2);
+  });
+
+  it('the page and Cash Flow take the user\'s own day, and only a believable one', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.parse(`${today}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
+    only([[100, today]]);
+    const balances = async (day) => [
+      (await api(`/api/creditcard/dashboard?today=${day}`)).body.summary.totalResellingBalance,
+      (await api(`/api/analytics/cashflow?today=${day}`)).body.cards[0].balance,
+      (await api(`/api/creditcard/ledger/${ids.card}?today=${day}`)).body.summary.est_reselling_balance,
+    ];
+    expect(await balances(today)).toEqual([100, 100, 100]);
+    expect(await balances(yesterday)).toEqual([0, 0, 0]);
+    expect(await balances('2001-01-01')).toEqual([100, 100, 100]);
+  });
 });
 
 it('cardEntries counts one user\'s rows by card and skips cancelled orders never charged', () => {
   const inv = { id: 'i', payment_method_id: 'c', purchase_date: '2026-12-01', unit_purchase_cost: 10, qty_purchased: 1, product_name: 'A' };
   const map = cardEntries({ inventories: [inv, { ...inv, id: 'j', cancel_kind: 'not_charged' }], refunds: [{ id: 'r', inventory_id: 'j', amount: 10, date: '2026-12-02' }] });
   expect(map.get('c').map((e) => e.id)).toEqual(['i']);
+});
+
+// Evenings in the US are already the next day in UTC, where dates are stored.
+describe('the day something was saved is the user\'s own day', () => {
+  beforeEach(() => {
+    harness.reset();
+    Object.assign(harness.db.paymentMethod.find((c) => c.id === ids.card), { statement_close_day: 28, due_day: 23, credit_limit: 5000 });
+    for (const model of ['inventory', 'sales', 'expense', 'refund', 'cardBill', 'cardPayment', 'todoState']) harness.db[model].length = 0;
+    harness.db.notificationSettings = [{ id: 'n', user_id: ids.user, timezone: 'America/Los_Angeles' }];
+  });
+  const evening = new Date('2026-12-25T03:00:00Z'); // 7pm on the 24th in Los Angeles
+  const spent = (id, date, amount) => harness.db.expense.push({ id, user_id: ids.user, payment_method_id: ids.card, name: 'Boxes', category: 'Supplies', amount, date: new Date(`${date}T12:00:00Z`) });
+  const today = '2026-12-26';
+
+  it('a bill marked paid in the evening doesn\'t cover the next day\'s charge', async () => {
+    spent('a', '2026-12-10', 100);
+    spent('b', '2026-12-25', 70);
+    harness.db.todoState.push({ id: 't', user_id: ids.user, key: `card-due:${ids.card}:2027-01-23`, state: 'done', until: null, updated_at: evening });
+    const { summary } = await cardLedger(prisma, ids.user, ids.card, today);
+    expect(summary.est_reselling_balance).toBe(70);
+  });
+
+  it('a balance typed in early in the evening closes that statement that day, for the page and the bill list', async () => {
+    spent('a', '2026-12-10', 100);
+    spent('b', '2026-12-25', 70);
+    harness.db.cardBill.push({ id: 'b1', user_id: ids.user, payment_method_id: ids.card, due_date: '2027-01-23', statement_balance: 100, statement_close_date: null, created_at: evening, updated_at: evening });
+    const { cycles } = await cardLedger(prisma, ids.user, ids.card, today);
+    expect(cycles.map((c) => c.end_date)).toContain('2026-12-24');
+    const { bills } = await listCardBills(prisma, ids.user, { today });
+    expect(bills.find((b) => b.due_date === '2027-01-23')).toMatchObject({ reselling_net_to_pay: 100, reselling_period: { end_date: '2026-12-24' } });
+  });
+});
+
+describe('paying the reselling part of a bill', () => {
+  it('reselling_to_settle clears the balance even when cashback covered a loss', async () => {
+    harness.reset();
+    Object.assign(harness.db.paymentMethod.find((c) => c.id === ids.card), { statement_close_day: 4, due_day: 1, credit_limit: 5000, default_cashback_rate: 1, category_rates: [] });
+    for (const model of ['expense', 'refund', 'cardBill', 'cardPayment', 'todoState']) harness.db[model].length = 0;
+    const bought = harness.db.inventory[0];
+    const sold = harness.db.sales[0];
+    harness.db.inventory.splice(0, Infinity, { ...bought, payment_method_id: ids.card, purchase_date: new Date('2026-11-20T12:00:00Z'), qty_purchased: 1, unit_purchase_cost: 400, sales_tax: 0, fees: 0, shipping_cost_inbound: 0, gift_card_amount: 0 });
+    harness.db.sales.splice(0, Infinity, { ...sold, inventory_id: bought.id, sale_date: new Date('2026-11-25T12:00:00Z'), quantity: 1, unit_price: 300, commission_fee: 0, sale_shipping: 0, sale_tax_collected: 0, sale_shipping_payment_method_id: null });
+    const find = async () => (await listCardBills(prisma, ids.user, { today: TODAY })).bills.find((b) => b.due_date === JAN);
+
+    const before = await find();
+    expect(before.reselling_remaining).toBe(396); // $4 cashback goes to the loss
+    expect(before.reselling_to_settle).toBe(400);
+    harness.db.cardPayment.push({ id: 'p', user_id: ids.user, payment_method_id: ids.card, due_date: JAN, amount: before.reselling_to_settle, date: TODAY, allocation: 'reselling', created_at: new Date() });
+    expect((await cardLedger(prisma, ids.user, ids.card, TODAY)).summary.est_reselling_balance).toBe(0);
+    expect((await find()).reselling_to_settle).toBe(0);
+  });
 });
