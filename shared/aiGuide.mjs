@@ -18,6 +18,15 @@
 
 export const AI_GUIDE_UPDATES = [
   {
+    version: '1.72',
+    date: '2026-12-25',
+    notes: [
+      'get_card_net_to_pay: net_to_pay is still one calendar month and now counts expenses on the card too; payments never change it, so it is not what is owed now. For that, use the new fields beside it, which are as of today: statement (balance, amount_paid, remaining_due), current_cycle, last_cycle and est_reselling_balance. They cover reselling charges in the tracker only (statement is the one bank figure): never call them the card’s total balance.',
+      'statement null means nobody entered a balance, not $0. assumes_past_paid true means nothing was ever recorded as paid on the card, so cycles past their due date count as paid. unallocated_payments are not taken off est_reselling_balance: ask what they covered. limit_status "check" means the saved limit is probably a typo: ask, and quote no utilization.',
+      'list_card_bills: a payment made on or before the closing date is already inside statement_balance, so it is in paid_before_close (in_statement_balance true on the payment), not in amount_paid. Never subtract it again. reselling_net_to_pay now includes expenses and what earlier statements left unpaid, so use totals instead of adding up bills. reselling_moved_on is the part owed on the next statement.',
+    ],
+  },
+  {
     version: '1.71',
     date: '2026-12-24',
     notes: [
@@ -252,7 +261,7 @@ TOOLS -- READ ONLY
 - get_item_profit: profit for one purchase, one sale, or every purchase of a product.
 - list_shipments: inbound purchases and outbound sales still in transit.
 - get_card_net_to_pay: per card. net_to_pay is one calendar month's reselling charges (purchases, expenses, shipping labels, less store refunds) after rewards used for losses. Today's numbers sit beside it: statement (only when its balance was entered: remaining_due after payments), current_cycle (reselling spend since the last close, with its dates), last_cycle and est_reselling_balance (tracked charges not paid yet). These are reselling figures from the tracker: never call one the card's total or bank balance. statement null means nobody entered it, not $0. assumes_past_paid true means nothing is recorded as paid on the card, so cycles past their due date are assumed paid. unallocated_payments are payments nobody marked reselling or personal, so they are not taken off: ask what they covered. limit_status "check" means the saved limit is under $100 and probably mistyped: ask, and never quote a utilization from it.
-- list_card_bills: every credit card's bills, next and still open (or one month's): statement_balance, reselling_net_to_pay over that statement's own cycle, reselling_paid, reselling_remaining, personal_remainder, amount_paid, remaining_due (below 0 is a credit), status and payments, with totals across the cards. reselling_paid counts only payments marked reselling; unallocated_paid may be part reselling, so say so instead of guessing. statement_balance null means nobody has entered it: offer to save it with set_card_bill. "unpaid" only means nothing was recorded; ask before telling the user they missed a bill. "unconfigured" cards have no due day set.
+- list_card_bills: every credit card's bills, next and still open (or one month's): statement_balance, reselling_net_to_pay over that statement's own cycle, reselling_paid, reselling_remaining, personal_remainder, amount_paid, remaining_due (below 0 is a credit), status and payments, with totals across the cards. reselling_net_to_pay includes what earlier statements left unpaid; totals count that once, so use totals instead of adding bills up. reselling_moved_on is tracked charges the entered balance was too low to hold: they are owed on the next statement. A payment made on or before the closing date is already inside statement_balance, so it is in paid_before_close, not amount_paid: never subtract it again. reselling_paid counts only payments marked reselling; unallocated_paid may be part reselling, so say so instead of guessing. statement_balance null means nobody has entered it: offer to save it with set_card_bill. "unpaid" only means nothing was recorded; ask before telling the user they missed a bill. "unconfigured" cards have no due day set.
 - list_payment_methods: saved cards and how each earns (cash back or points).
 - search_card_list: the built-in list of ~390 US cards, to get a card_id.
 - list_store_accounts: saved store logins (e.g. two Amazon accounts) to pass as account on purchases.
