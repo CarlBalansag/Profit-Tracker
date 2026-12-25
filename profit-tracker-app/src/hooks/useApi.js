@@ -242,7 +242,7 @@ export const cashFlowQuery = () => ({
   // 'v2': the response gained onTheWay (owed = taken in only). A new key
   // keeps a saved response from before that from showing after an update.
   queryKey: ['dashboard', 'cashflow', 'v2'],
-  queryFn: () => fetcher('/api/analytics/cashflow'),
+  queryFn: () => fetcher(`/api/analytics/cashflow?today=${localToday()}`),
   staleTime: 1000 * 60 * 10,
 });
 export const useCashFlow = () => useQuery(cashFlowQuery());
@@ -605,10 +605,10 @@ export const useTodoState = () => {
     onError: (_err, _vars, context) => {
       if (context?.previous) qc.setQueryData(['todos'], context.previous);
     },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: ['todos'] });
-      qc.invalidateQueries({ queryKey: ['creditcard', 'paid-bills'] });
-      qc.invalidateQueries({ queryKey: ['creditcard', 'bills'] });
+    onSettled: (_data, _err, { key }) => {
+      // A bill marked paid (or not) changes what the card carries everywhere.
+      if (key.startsWith('card-due:')) refreshCardBills(qc);
+      else qc.invalidateQueries({ queryKey: ['todos'] });
     },
   });
 };

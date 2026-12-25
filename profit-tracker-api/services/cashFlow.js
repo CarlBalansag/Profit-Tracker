@@ -222,7 +222,8 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
     const statementOpen = statementDue && statementDue >= today;
     const { utilization_pct, limit_status } = limitUse(card.credit_limit, balance);
 
-    if (statementOpen && statement.gt(0)) {
+    // An overdue one with something recorded on the card is still owed.
+    if (statementDue && statement.gt(0) && (statementOpen || last.settled_by !== 'assumed')) {
       bills.push({ card: card.name, cardId: card.id, dueDate: statementDue, amount: statement, final: true });
     }
     if (current.due_date && sinceClose.gt(0)) {
@@ -251,7 +252,7 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
   const coverage = bills.map((bill) => {
     billsSoFar = billsSoFar.plus(bill.amount);
     const payoutsBefore = expectedPayouts
-      .filter((p) => p.date <= bill.dueDate)
+      .filter((p) => p.date <= (bill.dueDate < today ? today : bill.dueDate))
       .reduce((s, p) => s.plus(p.amount), zero());
     const gap = payoutsBefore.minus(billsSoFar);
     return {

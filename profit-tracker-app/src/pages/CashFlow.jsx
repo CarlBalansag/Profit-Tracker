@@ -174,7 +174,7 @@ function BillRow({ bill, index }) {
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-[var(--dp-text-primary)]">{bill.card}</span>
           <span className="block text-[11px] text-[var(--dp-text-muted)]">
-            Due {dayLabel(bill.dueDate)} · {bill.dueInDays === 0 ? 'today' : `in ${bill.dueInDays}d`}{!bill.final && ' · cycle still open'}
+            Due {dayLabel(bill.dueDate)} · {bill.dueInDays === 0 ? 'today' : bill.dueInDays < 0 ? `${-bill.dueInDays}d late` : `in ${bill.dueInDays}d`}{!bill.final && ' · cycle still open'}
           </span>
         </span>
         <span className="flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
@@ -385,7 +385,7 @@ function CashFlow() {
         </Panel>
 
         <p className="text-[11px] text-[var(--dp-text-label)]">
-          Card bills are estimates from purchases, expenses and shipping labels charged to each card, less store refunds; payments to the card aren't recorded in the app. Cashback isn't counted as money in.
+          Card bills are estimates from purchases, expenses and shipping labels charged to each card, less store refunds and the payments you record on the Credit Card page. Cashback isn't counted as money in.
         </p>
       </div>
     </div>

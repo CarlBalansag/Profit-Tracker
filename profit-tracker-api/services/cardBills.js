@@ -12,7 +12,7 @@
 // read and never stored, so they can't disagree.
 const { Decimal, decimal } = require('./money');
 const { addDays, monthlyDates } = require('./cardDates');
-const { cardCalendar, splitPayments, usualClose } = require('./cardLedger');
+const { cardCalendar, settleCards, splitPayments, usualClose } = require('./cardLedger');
 const { computeCardWindows } = require('./cardNetToPay');
 
 const RECENT_DAYS = 31;
@@ -85,7 +85,7 @@ const presentPayment = (p, paidFrom) => ({
   allocation: p.allocation || null, external_id: p.external_id || null, notes: p.notes || null,
 });
 
-function presentBill(card, dueDate, { bill, payments, marked, reselling = { net: 0, spend: 0 }, cycle }) {
+function presentBill(card, dueDate, { bill, payments, marked, reselling = { net: 0 }, cycle, settled = null }) {
   // A payment made by the closing date is already inside the balance the
   // statement shows, so it never comes off that balance a second time.
   const { before, after } = splitPayments(card, dueDate, bill, payments);
@@ -95,11 +95,13 @@ function presentBill(card, dueDate, { bill, payments, marked, reselling = { net:
   // Only what was said to be reselling counts as reselling: a mixed or
   // unmarked payment is reported apart, never split by a guess.
   const resellingPaid = sumOf(after.filter((p) => p.allocation === 'reselling'));
-  const resellingLeft = decimal(reselling.net).minus(sumOf(payments.filter((p) => p.allocation === 'reselling')));
+  // The cycle's own charges, plus what came onto this statement from earlier
+  // ones, less refunds that paid it down after it closed (cardLedger.js).
+  const net = decimal(reselling.net).plus(settled ? settled.carried_in.plus(settled.credit_used_before).minus(settled.refundedAfter || 0) : 0);
+  const resellingLeft = net.minus(sumOf(payments.filter((p) => p.allocation === 'reselling')));
   const personalPaid = sumOf(after.filter((p) => p.allocation === 'personal'));
-  const net = decimal(reselling.net);
   // Charges the statement was too low to hold: they are on the next one.
-  const movedOn = balance === null ? decimal(0) : Decimal.max(0, decimal(reselling.spend).minus(Decimal.max(0, balance)).minus(paidBefore));
+  const movedOn = decimal(settled?.excess || 0);
   const remaining = balance === null ? null : balance.minus(paid);
   const status = billState({ balance, paid, marked });
   return {
@@ -146,16 +148,19 @@ async function loadBill(client, card, dueDate) {
 const isCovered = ({ bill, counted }) => billState({ balance: knownBalance(bill), paid: sumOf(counted), marked: false }) === 'paid';
 
 // One bill exactly as list_card_bills shows it, for the answer to a write.
-async function describeBill(client, card, dueDate) {
+async function describeBill(client, card, dueDate, today) {
   const { bill, payments, state } = await loadBill(client, card, dueDate);
   const cycle = billCycle(card, await client.cardBill.findMany({ where: { user_id: card.user_id, payment_method_id: card.id } }), dueDate);
-  const [nets] = await computeCardWindows(client, card.user_id, [cycle]);
-  return presentBill(card, dueDate, { bill, payments, marked: state?.state === 'done', reselling: nets.get(card.id), cycle });
+  const [[nets], ledgers] = await Promise.all([computeCardWindows(client, card.user_id, [cycle]), settleCards(client, card.user_id, today, { cards: [card], card: card.id })]);
+  const settled = ledgers.get(card.id).cycles.find((c) => c.due_date === dueDate);
+  return presentBill(card, dueDate, { bill, payments, marked: state?.state === 'done', reselling: nets.get(card.id), cycle, settled });
 }
 
 // All the listed bills together. One card's credit never pays another card's
 // bill, so credits are kept apart, and a bill marked paid by hand owes nothing.
-function billTotals(rows) {
+// repeated: reselling charges two listed bills both show, because the later
+// statement carries what the earlier one left. They count once.
+function billTotals(rows, repeated = { net: 0, left: 0 }) {
   const add = (list, pick) => list.reduce((sum, row) => sum.plus(decimal(pick(row) ?? 0)), decimal(0));
   const known = rows.filter((r) => r.statement_balance !== null);
   const owing = known.filter((r) => r.statement_balance > 0);
@@ -165,8 +170,8 @@ function billTotals(rows) {
   return {
     total_statement_balance: money(billed),
     total_credits: money(add(known.filter((r) => r.statement_balance < 0), (r) => -r.statement_balance)),
-    total_reselling_net_to_pay: money(add(rows.filter((r) => r.reselling_net_to_pay > 0), (r) => r.reselling_net_to_pay)),
-    total_reselling_remaining: money(add(rows, (r) => r.reselling_remaining)),
+    total_reselling_net_to_pay: money(add(rows.filter((r) => r.reselling_net_to_pay > 0), (r) => r.reselling_net_to_pay).minus(repeated.net)),
+    total_reselling_remaining: money(add(rows, (r) => r.reselling_remaining).minus(repeated.left)),
     total_amount_paid: money(add(rows, (r) => r.amount_paid)),
     total_remaining_due: money(left),
     // Rounded down, so it says 100 only when nothing is left.
@@ -263,11 +268,26 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
     }
   }
 
-  const nets = await computeCardWindows(prisma, userId, found.map(({ facts }) => facts.cycle));
-  const rows = found.map(({ pm, dueDate, facts }, i) => presentBill(pm, dueDate, { ...facts, reselling: nets[i].get(pm.id) }));
+  const [nets, ledgers] = await Promise.all([
+    computeCardWindows(prisma, userId, found.map(({ facts }) => facts.cycle)),
+    found.length ? settleCards(prisma, userId, today, { cards }) : new Map(),
+  ]);
+  const repeated = { net: decimal(0), left: decimal(0) };
+  const rows = found.map(({ pm, dueDate, facts }, i) => {
+    const { cycles } = ledgers.get(pm.id);
+    const at = cycles.findIndex((c) => c.due_date === dueDate);
+    const next = at >= 0 && cycles[at + 1];
+    if (next && found.some((f) => f.pm === pm && f.dueDate === next.due_date)) {
+      // The last closed statement's unpaid part isn't on the open cycle.
+      const left = next.state === 'open' ? decimal(0) : cycles[at].left;
+      repeated.left = repeated.left.plus(left);
+      repeated.net = repeated.net.plus(left).plus(cycles[at].excess || 0);
+    }
+    return presentBill(pm, dueDate, { ...facts, reselling: nets[i].get(pm.id), settled: cycles[at] });
+  });
   rows.sort((a, b) => a.due_date.localeCompare(b.due_date) || a.card_name.localeCompare(b.card_name));
   const all = [...rows, ...unconfigured.map(unconfiguredRow)];
-  return { today, totals: billTotals(all), bills: all };
+  return { today, totals: billTotals(all, repeated), bills: all };
 }
 
 // The bill a new payment goes to when none is named: an earlier one the tracker

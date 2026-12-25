@@ -10,6 +10,7 @@ const { settleCard, cardEntries, cardSummary, presentCycles, limitUse } = requir
 const { computeCardDashboard } = require('../services/cardNetToPay');
 const { computeCashFlow } = require('../services/cashFlow');
 const { listCardBills } = require('../services/cardBills');
+const { setCardBill } = require('../services/cardBillWrites');
 const { Decimal } = require('../services/money');
 const { ids, prisma } = harness;
 
@@ -112,6 +113,36 @@ describe('payments', () => {
     expect(see({ entries, bills }).est_reselling_balance).toBe(900);
     expect(see({ entries, bills, payments: [pay(900, '2026-12-20')] }).est_reselling_balance).toBe(0);
   });
+});
+
+describe('a paid mark', () => {
+  const marked = (day, due = JAN) => new Map([[due, day]]);
+  it('leaves a refund that came after it as a credit', () => {
+    const entries = [row(500, '2026-11-20'), row(-150, '2026-12-20')];
+    expect(see({ entries, marks: marked('2026-12-10') }).est_reselling_balance).toBe(-150);
+    expect(see({ entries, payments: [pay(500, '2026-12-10', 'reselling')] }).est_reselling_balance).toBe(-150);
+    expect(see({ entries, marks: marked('2026-12-22') }).est_reselling_balance).toBe(0);
+  });
+  it('made before the statement closed does not clear charges made after it', () => {
+    const late = { ...card, statement_close_day: 28, due_day: 23 };
+    const entries = [row(100, '2026-12-10'), row(70, '2026-12-26')];
+    for (const today of ['2026-12-27', '2026-12-28', '2026-12-29']) {
+      expect(see({ entries, marks: marked('2026-12-24', '2027-01-23'), today }, late).est_reselling_balance).toBe(70);
+    }
+  });
+});
+
+describe('payments nobody explained', () => {
+  const unallocated = (p, statement = 900) => see({ entries: [row(500, '2026-11-20')], bills: [bill(statement)], payments: [p] });
+  it('leave out personal ones', () => expect(unallocated(pay(200, '2026-12-20', 'personal')).unallocated_payments).toBe(0));
+  it('leave out the part that had to pay reselling', () => {
+    expect(unallocated(pay(700, '2026-12-20', 'mixed'))).toMatchObject({ est_reselling_balance: 200, unallocated_payments: 400 });
+  });
+});
+
+it('a refund that paid the last statement down is not also a negative open cycle', () => {
+  const s = see({ entries: [row(500, '2026-11-20'), row(-150, '2026-12-20')] });
+  expect(s).toMatchObject({ est_reselling_balance: 350, last_cycle: { reselling_unpaid: 350 }, current_cycle: { reselling_spend: 0 } });
 });
 
 describe('old cycles', () => {
@@ -230,6 +261,50 @@ describe('every screen and tool', () => {
     expect(listed).toMatchObject({ statement_balance: 0, remaining_due: 0, reselling_remaining: 0 });
     expect(listed.reselling_moved_on).toBe(page.ledger.est_reselling_balance);
     expect(listed.reselling_moved_on).toBeGreaterThan(0);
+  });
+
+  const only = (rows) => {
+    const inv = harness.db.inventory[0];
+    harness.db.sales.length = 0;
+    harness.db.inventory.splice(0, harness.db.inventory.length, ...rows.map(([amount, date], i) => ({ ...inv, id: `inv${i}`, purchase_date: at(date), unit_purchase_cost: amount, qty_purchased: 1, sales_tax: 0, fees: 0, shipping_cost_inbound: 0, gift_card_amount: 0, cashback_earned: 0 })));
+  };
+  const saved = (over) => harness.db.cardBill.push({ id: `b${harness.db.cardBill.length}`, user_id: ids.user, payment_method_id: ids.card, statement_close_date: null, minimum_due: null, notes: null, created_at: at('2026-12-10'), ...over });
+  const billDue = async (due) => { const all = await listCardBills(prisma, ids.user, { today: TODAY }); return { ...all.bills.find((b) => b.due_date === due), totals: all.totals }; };
+
+  it('a bill counts what an earlier statement left for it as reselling, never personal, and once in the totals', async () => {
+    only([[300, '2026-11-04'], [50, '2026-11-20']]);
+    saved({ due_date: DEC, statement_balance: 0, created_at: at('2026-11-06') });
+    saved({ due_date: JAN, statement_balance: 350 });
+    const jan = await billDue(JAN);
+    expect(jan).toMatchObject({ reselling_net_to_pay: 350, reselling_remaining: 350, personal_remainder: 0 });
+    expect(jan.totals).toMatchObject({ total_reselling_remaining: 350, total_reselling_net_to_pay: 350 });
+  });
+
+  it('a refund after the close lowers the bill like the ledger', async () => {
+    only([[500, '2026-11-20']]);
+    harness.db.refund.push({ id: 'r1', user_id: ids.user, inventory_id: 'inv0', sale_id: null, amount: '150', quantity: 0, date: at('2026-12-20') });
+    const page = (await computeCardDashboard(prisma, ids.user, '2026-12', { today: TODAY })).cards[0].ledger;
+    expect((await billDue(JAN)).reselling_remaining).toBe(350);
+    expect(page.last_cycle.reselling_unpaid).toBe(350);
+  });
+
+  it('Cash Flow still counts an overdue statement nobody paid', async () => {
+    harness.db.paymentMethod.find((p) => p.id === ids.card).due_day = 20;
+    only([[500, '2026-11-20']]);
+    saved({ due_date: '2026-12-20', statement_balance: 500 });
+    const { coverage } = await computeCashFlow(prisma, ids.user, at(TODAY));
+    expect(coverage).toEqual([expect.objectContaining({ dueDate: '2026-12-20', dueInDays: -4, amount: 500 })]);
+  });
+
+  it('a new note keeps the day the balance was saved', async () => {
+    const day = at('2026-12-03');
+    saved({ due_date: JAN, statement_balance: 100, updated_at: day });
+    const mine = harness.db.paymentMethod.find((p) => p.id === ids.card);
+    const set = (input) => setCardBill(prisma, { userId: ids.user, source: 'web', today: TODAY }, mine, { due_date: JAN, ...input });
+    await set({ notes: 'called the bank', statement_balance: 100 });
+    expect(harness.db.cardBill[0]).toMatchObject({ notes: 'called the bank', updated_at: day });
+    await set({ statement_balance: 120 });
+    expect(harness.db.cardBill[0].updated_at).not.toEqual(day);
   });
 
   it('the ledger adds up to the balance, and another user\'s card is not found', async () => {

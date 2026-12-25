@@ -747,6 +747,9 @@ async function undoChange(tx, userId, entry, source) {
         .map(([key, f]) => [key, writeValue(change.model, key, restoreValue(f, f.before))]));
       // An expense's tax worksheet watches tax_version to notice edits.
       if (change.model === 'expense') data.tax_version = { increment: 1 };
+      // A bill's updated_at is the day its balance was saved (cardBillWrites.js).
+      const saved = change.model === 'cardBill' && !change.fields.statement_balance && current.get(`cardBill:${change.id}`)?.updated_at;
+      if (saved) data.updated_at = saved;
       await tx[change.model].update({ where: { id: change.id }, data });
     }
     for (const [model, changes] of [...added].reverse()) {

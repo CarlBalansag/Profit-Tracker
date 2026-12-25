@@ -43,11 +43,12 @@ async function paidFrom(prisma, userId, card, name) {
   return typed.toLowerCase() === 'unknown' ? {} : { paid_from_label: typed.slice(0, 200) };
 }
 
-async function markPaid(tx, userId, key) {
+// on: when it was marked, for a mark that moves (cardLedger.js uses the day).
+async function markPaid(tx, userId, key, on = new Date()) {
   await tx.todoState.upsert({
     where: { user_id_key: { user_id: userId, key } },
-    create: { user_id: userId, key, state: 'done', until: null },
-    update: { state: 'done', until: null },
+    create: { user_id: userId, key, state: 'done', until: null, updated_at: on },
+    update: { state: 'done', until: null, updated_at: on },
   });
 }
 
@@ -59,7 +60,14 @@ function checkCloseDate(closeDate, dueDate) {
 
 async function saveBill(tx, userId, card, dueDate, existing, said) {
   if (!Object.keys(said).length) return existing;
-  if (existing) return tx.cardBill.update({ where: { id: existing.id }, data: said });
+  if (existing) {
+    // updated_at is the day the balance was saved (cardLedger.js tells from it
+    // which payments are already in it), so a new note or minimum keeps it.
+    const was = knownBalance(existing);
+    const now = said.statement_balance === undefined ? was : knownBalance(said);
+    const same = was === null ? now === null : now !== null && now.equals(was);
+    return tx.cardBill.update({ where: { id: existing.id }, data: { ...said, updated_at: (same && existing.updated_at) || new Date() } });
+  }
   return tx.cardBill.create({ data: { user_id: userId, payment_method_id: card.id, due_date: dueDate, ...said } });
 }
 
@@ -82,7 +90,7 @@ async function recordCardPayment(prisma, ctx, findCard, input) {
   const externalId = normalizeExternalId(input.external_id) ?? null;
   const answer = async (payment, extra) => {
     const card = await prisma.paymentMethod.findUnique({ where: { id: payment.payment_method_id } });
-    const bill = await describeBill(prisma, card, payment.due_date);
+    const bill = await describeBill(prisma, card, payment.due_date, today);
     return { payment: bill.payments.find((p) => p.id === payment.id) || presentPayment(payment), card, bill, ...extra };
   };
   const alreadyRecorded = async () => {
@@ -202,11 +210,11 @@ async function setCardBill(prisma, ctx, card, input) {
       if (!due) return;
       if (old) {
         const where = { user_id: userId, payment_method_id: card.id, due_date: movedFrom };
-        await tx.cardBill.updateMany({ where, data: { due_date: due } });
+        await tx.cardBill.updateMany({ where, data: { due_date: due, ...(old.bill?.updated_at ? { updated_at: old.bill.updated_at } : {}) } });
         await tx.cardPayment.updateMany({ where, data: { due_date: due } });
         if (old.state?.state === 'done') {
           await tx.todoState.delete({ where: { id: old.state.id } });
-          await markPaid(tx, userId, billKey(card.id, due));
+          await markPaid(tx, userId, billKey(card.id, due), old.state.updated_at || undefined);
         }
       }
       const before = await loadBill(tx, card, due);
@@ -223,7 +231,7 @@ async function setCardBill(prisma, ctx, card, input) {
     return { dueDate: due, activity: entry };
   });
   const saved = await prisma.paymentMethod.findUnique({ where: { id: card.id } });
-  return { card: saved, bill: dueDate ? await describeBill(prisma, saved, dueDate) : null, activity_id: activity?.id ?? null };
+  return { card: saved, bill: dueDate ? await describeBill(prisma, saved, dueDate, today) : null, activity_id: activity?.id ?? null };
 }
 
 // Takes a payment out of a bill's history, whichever it is.
@@ -244,7 +252,7 @@ async function removeCardPayment(prisma, ctx, id) {
       await reopenIfShort(tx, card, found.due_date, isCovered(before), found.created_at);
     });
   });
-  return { bill: await describeBill(prisma, card, found.due_date), activity_id: activity?.id ?? null };
+  return { bill: await describeBill(prisma, card, found.due_date, ctx.today), activity_id: activity?.id ?? null };
 }
 
 // After a payment or balance is taken back: a bill that was covered and no

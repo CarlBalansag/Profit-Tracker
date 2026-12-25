@@ -21,6 +21,8 @@
 //   - Paying a statement in full, or marking it paid, settles what was on it.
 //     Otherwise only payments marked reselling do: a mixed or unmarked payment
 //     is reported apart, never split by a guess.
+//     A paid mark settles only what was there the day it was made: a later
+//     charge is still owed, and a later refund is a credit.
 //   - A store refund before the due date pays an estimated statement down
 //     first, as issuers do. It never changes a balance the user typed in: that
 //     refund comes off the cycle it arrived in.
@@ -82,6 +84,8 @@ const usualClose = (card, dueDate) => monthlyDates(card.statement_close_day || 3
 // The closing date up to which payments are already inside the balance the
 // user typed in, or null when that can't be known: no balance, no closing day,
 // or a balance last saved before that date came (the statement closed earlier).
+// updated_at is the day the balance was saved: other edits leave it alone
+// (cardBillWrites.saveBill).
 const savedOn = (bill) => (known(bill) !== null && (bill.updated_at || bill.created_at) ? isoDay(bill.updated_at || bill.created_at) : null);
 function balanceCloseDate(card, dueDate, bill) {
   const saved = savedOn(bill);
@@ -146,16 +150,17 @@ function cardCalendar(card, bills, from, today) {
 // One card's cycles, oldest first, and what is open today.
 //   entries  its rows from cardEntries (one dated after today is left out)
 //   bills    its CardBill rows; payments its CardPayment rows
-//   marks    the due dates marked paid on the To-Do list (Set)
+//   marks    the due dates marked paid on the To-Do list, with the day each was
+//            marked (Map), or without (Set)
 function settleCard({ card, entries = [], bills = [], payments = [], marks = new Set(), today }) {
   const rows = entries.filter((e) => e.date <= today).sort((a, b) => a.date.localeCompare(b.date));
-  const dueDates = [...new Set([...bills, ...payments].map((r) => r.due_date).concat([...marks]))].sort();
+  const dueDates = [...new Set([...bills, ...payments].map((r) => r.due_date).concat([...marks.keys()]))].sort();
   // Always at least the last closed cycle, even on a card with nothing on it.
   const from = [rows[0]?.date, dueDates[0] && usualClose(card, dueDates[0]), usualClose(card, today)].filter(Boolean).sort()[0];
   const { cycles: ranges, indexOf, indexForDue } = cardCalendar(card, bills, from, today);
   const dueAfter = (end) => (card.due_day ? monthlyDates(card.due_day, addDays(end, 1)).next : null);
 
-  const cycles = ranges.map(({ start, end }) => ({ start, end, due_date: dueAfter(end), rows: [], payments: [], bill: null, marked: false, recorded: false }));
+  const cycles = ranges.map(({ start, end }) => ({ start, end, due_date: dueAfter(end), rows: [], payments: [], bill: null, marked: false, marked_on: '', recorded: false }));
   rows.forEach((row) => cycles[indexOf(row.date)].rows.push(row));
   for (const dueDate of dueDates) {
     const cycle = cycles[indexForDue(dueDate)];
@@ -167,7 +172,10 @@ function settleCard({ card, entries = [], bills = [], payments = [], marks = new
     cycle.payments.push(...own.map((p) => ({ ...p, in_statement: before.includes(p) })));
     cycle.before = [...(cycle.before || []), ...before];
     cycle.after = [...(cycle.after || []), ...after];
-    cycle.marked = cycle.marked || marks.has(dueDate);
+    if (marks.has(dueDate)) {
+      cycle.marked = true;
+      cycle.marked_on = [cycle.marked_on, marks.get?.(dueDate) || '9999-12-31'].sort()[1];
+    }
     cycle.recorded = cycle.recorded || known(bill) !== null || own.length > 0 || marks.has(dueDate);
   }
   const firstRecord = cycles.findIndex((c) => c.recorded);
@@ -186,10 +194,17 @@ function settleCard({ card, entries = [], bills = [], payments = [], marks = new
     const total = carry.plus(charges).minus(credits.minus(usedBefore));
     Object.assign(cycle, { state: open ? 'open' : 'closed', carried_in: carry, charges, credits, credit_used_before: usedBefore });
 
+    // Payments nobody said were reselling or personal.
+    const unsaid = (list) => sum(list.filter((p) => p.allocation !== 'reselling' && p.allocation !== 'personal'));
+    // What was on the cycle the day it was marked paid.
+    const markedAmount = () => Decimal.max(0, carry.plus(usedBefore).plus(sum(cycle.rows.filter((r) => r.date <= cycle.marked_on))));
+
     if (open) {
-      const otherPaid = sum(cycle.payments).minus(resellingPaid);
-      unallocated = unallocated.plus(otherPaid);
-      Object.assign(cycle, { settled: resellingPaid, settled_by: resellingPaid.isZero() ? null : 'payments', left: total.minus(resellingPaid) });
+      unallocated = unallocated.plus(unsaid(cycle.payments));
+      const byMark = cycle.marked ? markedAmount() : zero();
+      const settled = Decimal.max(resellingPaid, byMark);
+      const by = byMark.greaterThan(resellingPaid) ? 'marked' : 'payments';
+      Object.assign(cycle, { settled, settled_by: settled.isZero() ? null : by, left: total.minus(settled) });
       return;
     }
 
@@ -215,24 +230,34 @@ function settleCard({ card, entries = [], bills = [], payments = [], marks = new
         const left = Decimal.min(amount.minus(Decimal.min(amount, resellingPaid)), balance.minus(paid));
         settled = amount.minus(left);
         by = settled.isZero() ? null : 'payments';
-        unallocated = unallocated.plus(paid.minus(sum(paidNow.filter((p) => p.allocation === 'reselling'))));
+        // Less the part that had to be reselling for the statement to be this low.
+        const beyond = settled.minus(Decimal.min(amount, resellingPaid));
+        unallocated = unallocated.plus(Decimal.max(0, unsaid(paidNow).minus(beyond)));
       }
     } else {
       // Refunds that came by the due date paid this statement down.
       const next = cycles[i + 1];
-      const arrived = cycle.due_date ? sum(next.rows.filter((r) => r.amount.lessThan(0) && r.date <= cycle.due_date)).negated() : zero();
+      // One that came after it was marked paid is a credit instead.
+      const until = [cycle.due_date, cycle.marked ? cycle.marked_on : cycle.due_date].sort()[0];
+      const arrived = cycle.due_date ? sum(next.rows.filter((r) => r.amount.lessThan(0) && r.date <= until)).negated() : zero();
       next.creditUsed = Decimal.min(amount, arrived);
       amount = amount.minus(next.creditUsed);
       cycle.refundedAfter = next.creditUsed;
       const assumed = (firstRecord < 0 || i < firstRecord) && (!cycle.due_date || cycle.due_date < today);
-      if (cycle.marked || assumed) {
+      if (cycle.marked) {
+        const byMark = cycle.marked_on >= cycle.end ? amount : markedAmount();
+        const paidUp = Decimal.max(byMark, resellingPaid);
+        settled = Decimal.min(amount, paidUp);
+        over = paidUp.minus(settled);
+        by = 'marked';
+      } else if (assumed) {
         settled = amount;
-        by = cycle.marked ? 'marked' : 'assumed';
+        by = 'assumed';
       } else {
         settled = Decimal.min(amount, resellingPaid);
         over = resellingPaid.minus(settled);
         by = resellingPaid.isZero() ? null : 'payments';
-        unallocated = unallocated.plus(sum(cycle.payments).minus(resellingPaid));
+        unallocated = unallocated.plus(unsaid(cycle.payments));
       }
     }
     const left = amount.minus(settled);
@@ -283,7 +308,8 @@ function cardSummary(card, settled) {
       due_date: shown.bill.due_date, close_date: shown.end, balance: money(known(shown.bill)), amount_paid: money(paid),
       remaining_due: money(known(shown.bill).minus(paid)), paid: !owes(shown),
     } : null,
-    current_cycle: { start_date: current.start, end_date: current.end, reselling_spend: money(current.charges.minus(current.credits)) },
+    // A refund that paid the last statement down is counted there, not here.
+    current_cycle: { start_date: current.start, end_date: current.end, reselling_spend: money(current.charges.minus(current.credits).plus(current.credit_used_before)) },
     // The last closed cycle's tracked part still unpaid, and when it is due.
     last_cycle: last ? { start_date: last.start, end_date: last.end, due_date: last.due_date, reselling_unpaid: money(last.left) } : null,
     est_reselling_balance: money(running),
@@ -326,9 +352,9 @@ async function cardLedger(prisma, userId, cardId, today) {
 
 const marksByCard = (states) => {
   const found = new Map();
-  for (const { key } of states) {
+  for (const { key, updated_at } of states) {
     const [, id, due] = /^card-due:(.+):(\d{4}-\d{2}-\d{2})$/.exec(key) || [];
-    if (id) found.set(id, (found.get(id) || new Set()).add(due));
+    if (id) found.set(id, (found.get(id) || new Map()).set(due, updated_at ? isoDay(updated_at) : null));
   }
   return found;
 };
@@ -339,13 +365,13 @@ async function loadRecords(prisma, userId) {
   const [bills, payments, states] = await Promise.all([
     prisma.cardBill.findMany(mine),
     prisma.cardPayment.findMany({ ...mine, orderBy: [{ date: 'asc' }, { created_at: 'asc' }] }),
-    prisma.todoState.findMany({ where: { user_id: userId, state: 'done', key: { startsWith: 'card-due:' } }, select: { key: true } }),
+    prisma.todoState.findMany({ where: { user_id: userId, state: 'done', key: { startsWith: 'card-due:' } }, select: { key: true, updated_at: true } }),
   ]);
   const marks = marksByCard(states);
   return (cardId) => ({
     bills: bills.filter((b) => b.payment_method_id === cardId),
     payments: payments.filter((p) => p.payment_method_id === cardId),
-    marks: marks.get(cardId) || new Set(),
+    marks: marks.get(cardId) || new Map(),
   });
 }
 

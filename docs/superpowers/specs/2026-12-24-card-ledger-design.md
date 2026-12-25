@@ -15,6 +15,9 @@ Approved 2026-12-24. Follows the card bills shipped in 1.71.
 - An entered balance lower than the tracked charges moves the difference to the next cycle. A missing balance is never read as $0.
 - A payment made on or before the closing date is already in the statement balance, so it is not taken off again.
 - Only payments marked `reselling` lower the reselling balance, unless the whole statement is paid. The rest is reported as `unallocated_payments`.
+- A paid mark settles only what was there the day it was made. A later charge is still owed and a later refund is a credit.
+- `CardBill.updated_at` is the day the balance was saved. Edits that leave the balance alone keep it.
+- A bill's reselling figures include what earlier statements left for it; totals count that once.
 - Until a card has a saved statement, a payment or a paid mark, cycles past their due date count as paid ("Assumed paid"). After that nothing drops off unless it is paid. A card with no due day has no due date to wait for, so its closed cycles are assumed paid right away.
 - A limit under $100 needs `confirm_low_limit` to be saved; one already saved shows "Check limit" and no utilization.
 
