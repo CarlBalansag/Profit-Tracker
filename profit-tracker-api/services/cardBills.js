@@ -12,7 +12,7 @@
 // read and never stored, so they can't disagree.
 const { Decimal, decimal } = require('./money');
 const { addDays, monthlyDates } = require('./cardDates');
-const { cardCalendar, settleCards, splitPayments, usualClose } = require('./cardLedger');
+const { cardCalendar, markCovers, settleCards, splitPayments, usualClose } = require('./cardLedger');
 const { computeCardWindows } = require('./cardNetToPay');
 
 const RECENT_DAYS = 31;
@@ -103,7 +103,8 @@ function presentBill(card, dueDate, { bill, payments, marked, reselling = { net:
   // Charges the statement was too low to hold: they are on the next one.
   const movedOn = decimal(settled?.excess || 0);
   const remaining = balance === null ? null : balance.minus(paid);
-  const status = billState({ balance, paid, marked });
+  const covers = marked && !(settled?.marked && !markCovers(settled));
+  const status = billState({ balance, paid, marked: covers });
   return {
     payment_method_id: card.id,
     card_name: card.name,
@@ -116,7 +117,7 @@ function presentBill(card, dueDate, { bill, payments, marked, reselling = { net:
     reselling_period: { start_date: cycle.start, end_date: cycle.end },
     reselling_paid: money(resellingPaid),
     // Never more than what is left of the whole bill.
-    reselling_remaining: status === 'paid' ? 0 : money(Decimal.max(0, remaining === null ? resellingLeft : Decimal.min(resellingLeft, remaining))),
+    reselling_remaining: status === 'paid' ? 0 : money(Decimal.max(0, Decimal.min(resellingLeft, remaining ?? resellingLeft, marked && settled ? settled.left : resellingLeft))),
     reselling_moved_on: money(movedOn),
     personal_paid: money(personalPaid),
     unallocated_paid: money(paid.minus(resellingPaid).minus(personalPaid)),
@@ -231,6 +232,9 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
   if (card && !cards.length) throw badRequest(`No credit card matches "${card}". Existing cards: ${allCards.map((c) => c.name).join(', ') || '(none set up yet)'}`);
   const done = new Set(states.map((s) => s.key));
 
+  const ledgers = cards.length ? await settleCards(prisma, userId, today, { cards }) : new Map();
+  const settledFor = (pm, dueDate) => ledgers.get(pm.id).cycles.find((c) => c.due_date === dueDate);
+
   const found = [];
   const unconfigured = [];
   for (const pm of cards) {
@@ -254,7 +258,7 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
         marked: done.has(billKey(pm.id, dueDate)),
         cycle: billCycle(pm, own.bills, dueDate),
       };
-      const status = presentBill(pm, dueDate, facts).status;
+      const status = presentBill(pm, dueDate, { ...facts, settled: settledFor(pm, dueDate) }).status;
       const lastTouched = [dueDate, ...facts.payments.map((p) => p.date)].sort().pop();
       const recent = lastTouched >= addDays(today, -RECENT_DAYS);
       // Without a balance a bill can never be known to be covered, so it drops
@@ -268,22 +272,22 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
     }
   }
 
-  const [nets, ledgers] = await Promise.all([
-    computeCardWindows(prisma, userId, found.map(({ facts }) => facts.cycle)),
-    found.length ? settleCards(prisma, userId, today, { cards }) : new Map(),
-  ]);
+  const nets = await computeCardWindows(prisma, userId, found.map(({ facts }) => facts.cycle));
+  const rows = found.map(({ pm, dueDate, facts }, i) => presentBill(pm, dueDate, { ...facts, reselling: nets[i].get(pm.id), settled: settledFor(pm, dueDate) }));
+  // What a later listed bill shows again: never more than both of them show.
   const repeated = { net: decimal(0), left: decimal(0) };
-  const rows = found.map(({ pm, dueDate, facts }, i) => {
+  found.forEach(({ pm, dueDate }, i) => {
     const { cycles } = ledgers.get(pm.id);
     const at = cycles.findIndex((c) => c.due_date === dueDate);
     const next = at >= 0 && cycles[at + 1];
-    if (next && found.some((f) => f.pm === pm && f.dueDate === next.due_date)) {
+    const j = next ? found.findIndex((f) => f.pm === pm && f.dueDate === next.due_date) : -1;
+    if (j >= 0) {
+      const both = (amount, field) => Decimal.max(0, Decimal.min(amount, rows[i][field], rows[j][field]));
       // The last closed statement's unpaid part isn't on the open cycle.
       const left = next.state === 'open' ? decimal(0) : cycles[at].left;
-      repeated.left = repeated.left.plus(left);
-      repeated.net = repeated.net.plus(left).plus(cycles[at].excess || 0);
+      repeated.left = repeated.left.plus(both(left, 'reselling_remaining'));
+      repeated.net = repeated.net.plus(both(left.plus(cycles[at].excess || 0), 'reselling_net_to_pay'));
     }
-    return presentBill(pm, dueDate, { ...facts, reselling: nets[i].get(pm.id), settled: cycles[at] });
   });
   rows.sort((a, b) => a.due_date.localeCompare(b.due_date) || a.card_name.localeCompare(b.card_name));
   const all = [...rows, ...unconfigured.map(unconfiguredRow)];

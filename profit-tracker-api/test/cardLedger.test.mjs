@@ -132,7 +132,20 @@ describe('a paid mark', () => {
   });
 });
 
+it('an early mark never clears later charges, even once the statement is entered', () => {
+  const late = { ...card, statement_close_day: 28, due_day: 23 };
+  const s = see({
+    entries: [row(100, '2026-12-10'), row(70, '2026-12-26')], marks: new Map([['2027-01-23', '2026-12-24']]), today: '2027-01-03',
+    bills: [bill(170, { due_date: '2027-01-23', created_at: new Date('2027-01-02T12:00:00Z') })],
+  }, late);
+  expect(s).toMatchObject({ est_reselling_balance: 70, statement: { paid: false } });
+});
+
 describe('payments nobody explained', () => {
+  it('leave out one the paid mark settled', () => {
+    const s = see({ entries: [row(100, '2026-12-10')], payments: [pay(100, '2026-12-20', null, '2027-02-01')], marks: new Map([['2027-02-01', '2026-12-20']]) });
+    expect(s).toMatchObject({ est_reselling_balance: 0, unallocated_payments: 0 });
+  });
   const unallocated = (p, statement = 900) => see({ entries: [row(500, '2026-11-20')], bills: [bill(statement)], payments: [p] });
   it('leave out personal ones', () => expect(unallocated(pay(200, '2026-12-20', 'personal')).unallocated_payments).toBe(0));
   it('leave out the part that had to pay reselling', () => {
@@ -278,6 +291,31 @@ describe('every screen and tool', () => {
     const jan = await billDue(JAN);
     expect(jan).toMatchObject({ reselling_net_to_pay: 350, reselling_remaining: 350, personal_remainder: 0 });
     expect(jan.totals).toMatchObject({ total_reselling_remaining: 350, total_reselling_net_to_pay: 350 });
+  });
+
+  it('the totals never hide what an earlier bill still owes', async () => {
+    only([[400, '2026-10-20']]);
+    saved({ due_date: DEC, statement_balance: 400, created_at: at('2026-11-06') });
+    saved({ due_date: JAN, statement_balance: 0 });
+    expect((await billDue(DEC)).totals.total_reselling_remaining).toBe(400);
+  });
+
+  it('a bill marked paid before it closed shows what was charged after', async () => {
+    Object.assign(harness.db.paymentMethod.find((p) => p.id === ids.card), { statement_close_day: 20, due_day: 15 });
+    only([[100, '2026-12-10'], [70, '2026-12-19']]);
+    harness.db.todoState.push({ id: 't', user_id: ids.user, key: `card-due:${ids.card}:2027-01-15`, state: 'done', until: null, updated_at: at('2026-12-15') });
+    expect(await billDue('2027-01-15')).toMatchObject({ status: 'unpaid', reselling_net_to_pay: 170, reselling_remaining: 70 });
+  });
+
+  it('undoing a corrected balance brings back the day it was saved, and so what was paid since', async () => {
+    const day = at('2026-12-03');
+    saved({ due_date: JAN, statement_balance: 100, updated_at: day });
+    const mine = harness.db.paymentMethod.find((p) => p.id === ids.card);
+    const { activity_id } = await setCardBill(prisma, { userId: ids.user, source: 'web', today: TODAY }, mine, { due_date: JAN, statement_balance: 120 });
+    const undo = async (id) => { const r = await fetch(`${base}/api/activity/${id}/undo`, { method: 'POST' }); return { status: r.status, body: await r.json() }; };
+    expect((await undo(activity_id)).status).toBe(200);
+    expect(Number(harness.db.cardBill[0].statement_balance)).toBe(100);
+    expect(new Date(harness.db.cardBill[0].updated_at)).toEqual(day);
   });
 
   it('a refund after the close lowers the bill like the ledger', async () => {

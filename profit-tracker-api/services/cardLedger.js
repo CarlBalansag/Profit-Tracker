@@ -200,7 +200,8 @@ function settleCard({ card, entries = [], bills = [], payments = [], marks = new
     const markedAmount = () => Decimal.max(0, carry.plus(usedBefore).plus(sum(cycle.rows.filter((r) => r.date <= cycle.marked_on))));
 
     if (open) {
-      unallocated = unallocated.plus(unsaid(cycle.payments));
+      // The mark already settled what a payment before it paid.
+      unallocated = unallocated.plus(unsaid(cycle.payments.filter((p) => !cycle.marked || p.date > cycle.marked_on)));
       const byMark = cycle.marked ? markedAmount() : zero();
       const settled = Decimal.max(resellingPaid, byMark);
       const by = byMark.greaterThan(resellingPaid) ? 'marked' : 'payments';
@@ -220,16 +221,18 @@ function settleCard({ card, entries = [], bills = [], payments = [], marks = new
       excess = amount.minus(onIt);
       amount = onIt;
       const paid = sum(paidNow);
-      if (cycle.marked || paid.greaterThanOrEqualTo(balance)) {
+      // Marked before it closed: only what was there that day (see below).
+      const early = cycle.marked && cycle.marked_on < cycle.end ? markedAmount() : null;
+      if ((cycle.marked && early === null) || paid.greaterThanOrEqualTo(balance)) {
         settled = amount;
         by = paid.greaterThanOrEqualTo(balance) ? 'payments' : 'marked';
         // Reselling money beyond the whole statement is a credit on the card.
         over = Decimal.min(Decimal.max(0, paid.minus(billed)), sum(paidNow.filter((p) => p.allocation === 'reselling')));
       } else {
         // Never more left than what is left of the statement itself.
-        const left = Decimal.min(amount.minus(Decimal.min(amount, resellingPaid)), balance.minus(paid));
+        const left = Decimal.min(amount.minus(Decimal.min(amount, Decimal.max(resellingPaid, early || 0))), balance.minus(paid));
         settled = amount.minus(left);
-        by = settled.isZero() ? null : 'payments';
+        by = settled.isZero() ? null : early?.greaterThan(resellingPaid) ? 'marked' : 'payments';
         // Less the part that had to be reselling for the statement to be this low.
         const beyond = settled.minus(Decimal.min(amount, resellingPaid));
         unallocated = unallocated.plus(Decimal.max(0, unsaid(paidNow).minus(beyond)));
@@ -294,11 +297,15 @@ function limitUse(limit, balance) {
   };
 }
 
+// Whether a cycle's paid mark covers its whole statement: not when it was made
+// before the close and more was charged since.
+const markCovers = (cycle) => cycle.marked && !(cycle.marked_on < cycle.end && cycle.left.greaterThan(0));
+
 // The short version every surface shows for one card.
 function cardSummary(card, settled) {
   const { current, last, running, unallocated, tracked } = settled;
   // The statement the user typed in: the last one, else an older one still owed.
-  const owes = (c) => known(c.bill) !== null && !c.marked && sum(c.after || []).lessThan(known(c.bill));
+  const owes = (c) => known(c.bill) !== null && !markCovers(c) && sum(c.after || []).lessThan(known(c.bill));
   const typed = settled.cycles.filter((c) => c.bill && known(c.bill) !== null);
   const shown = typed.at(-1) === last ? last : typed.filter(owes).at(-1);
   const paid = shown && sum(shown.after || []);
@@ -405,5 +412,5 @@ async function settleCards(prisma, userId, today, { cards = null, card = null } 
 }
 
 module.exports = {
-  LOW_LIMIT, cardLedger, cardEntries, cardCalendar, settleCard, settleCards, loadRecords, cardSummary, presentCycles, limitUse, splitPayments, usualClose,
+  LOW_LIMIT, cardLedger, cardEntries, cardCalendar, settleCard, settleCards, loadRecords, cardSummary, presentCycles, limitUse, markCovers, splitPayments, usualClose,
 };

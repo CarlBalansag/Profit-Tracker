@@ -370,6 +370,15 @@ function diffRows(before, after, linkKeys = new Set()) {
 // Returns { result, activity } (activity is null when nothing changed).
 //   meta.linkRefs(tx)      optional: rows that point at a setup record being
 //                          deleted (see linkedRefs), snapshotted for undo.
+// The day each bill's balance was saved, for the changes that touch a balance:
+// updated_at is not part of a change, but an undo has to bring that day back.
+async function balanceDays(tx, ids) {
+  if (!ids?.length) return {};
+  const bills = await tx.cardBill.findMany({ where: { id: { in: ids } }, select: { id: true, updated_at: true } });
+  return Object.fromEntries(bills.filter((b) => b.updated_at).map((b) => [b.id, new Date(b.updated_at).toISOString()]));
+}
+const changedBalances = (rows) => rows.filter((c) => c.model === 'cardBill' && c.op === 'update' && c.fields.statement_balance).map((c) => c.id);
+
 async function trackChange(tx, userId, meta, work) {
   const refs = await meta.refs(tx);
   const links = meta.linkRefs ? await meta.linkRefs(tx) : {};
@@ -378,6 +387,7 @@ async function trackChange(tx, userId, meta, work) {
   const merged = { ...refs };
   for (const [m, ids] of Object.entries(links)) merged[m] = [...(merged[m] || []), ...ids];
   const before = await snapshotRows(tx, merged);
+  const days = await balanceDays(tx, merged.cardBill);
   const result = await work();
   const afterRefs = await meta.refs(tx, result);
   // Rows that existed before stay in view after, so a delete is noticed too.
@@ -402,6 +412,7 @@ async function trackChange(tx, userId, meta, work) {
       product_name: productName,
       rows: changes,
       // e.g. { email_order_id } so the Automation page can reject the change.
+      ...(changedBalances(changes).length ? { balance_days: days } : {}),
       ...(meta.extra || {}),
     },
     source: meta.source,
@@ -732,6 +743,7 @@ async function undoChange(tx, userId, entry, source) {
     }
   }
 
+  const balanceDaysNow = await balanceDays(tx, changedBalances(applied));
   const cardBillsBefore = await cardBillsTouched(tx, userId, entry, applied, current);
 
   // Write: put removed rows back (parents first), restore edited fields, then
@@ -748,8 +760,8 @@ async function undoChange(tx, userId, entry, source) {
       // An expense's tax worksheet watches tax_version to notice edits.
       if (change.model === 'expense') data.tax_version = { increment: 1 };
       // A bill's updated_at is the day its balance was saved (cardBillWrites.js).
-      const saved = change.model === 'cardBill' && !change.fields.statement_balance && current.get(`cardBill:${change.id}`)?.updated_at;
-      if (saved) data.updated_at = saved;
+      const saved = change.model === 'cardBill' && (change.fields.statement_balance ? entry.detail.balance_days?.[change.id] : current.get(`cardBill:${change.id}`)?.updated_at);
+      if (saved) data.updated_at = new Date(saved);
       await tx[change.model].update({ where: { id: change.id }, data });
     }
     for (const [model, changes] of [...added].reverse()) {
@@ -777,7 +789,7 @@ async function undoChange(tx, userId, entry, source) {
     kind: 'change',
     recordType: entry.record_type,
     recordId: entry.record_id,
-    detail: { ...entry.detail, undo: !entry.detail.undo, rows: inverse, ...(keyNeeded ? { key_needed: true } : {}) },
+    detail: { ...entry.detail, undo: !entry.detail.undo, rows: inverse, ...(entry.detail.balance_days ? { balance_days: balanceDaysNow } : {}), ...(keyNeeded ? { key_needed: true } : {}) },
     revertsId: entry.id,
     source,
   });
