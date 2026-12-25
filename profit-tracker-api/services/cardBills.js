@@ -118,6 +118,9 @@ function presentBill(card, dueDate, { bill, payments, marked, reselling = { net:
     reselling_paid: money(resellingPaid),
     // Never more than what is left of the whole bill.
     reselling_remaining: status === 'paid' ? 0 : money(Decimal.max(0, Decimal.min(resellingLeft, remaining ?? resellingLeft, marked && settled ? settled.left : resellingLeft))),
+    // What to pay to clear the reselling charges: the cashback used for losses
+    // lowers reselling_remaining, but the card still charged that money.
+    reselling_to_settle: status === 'paid' ? 0 : settled ? money(Decimal.max(0, settled.settled_by === 'assumed' ? settled.amount : settled.left)) : null,
     reselling_moved_on: money(movedOn),
     personal_paid: money(personalPaid),
     unallocated_paid: money(paid.minus(resellingPaid).minus(personalPaid)),
@@ -211,7 +214,7 @@ async function openAmounts(prisma, userId, from, cards) {
 const unconfiguredRow = (card) => ({
   payment_method_id: card.id, card_name: card.name, last4: card.last4 || null,
   due_date: null, statement_close_date: null, statement_balance: null, minimum_due: null,
-  reselling_net_to_pay: null, reselling_period: null, reselling_paid: 0, reselling_remaining: null, reselling_moved_on: 0,
+  reselling_net_to_pay: null, reselling_period: null, reselling_paid: 0, reselling_remaining: null, reselling_to_settle: null, reselling_moved_on: 0,
   personal_paid: 0, unallocated_paid: 0, personal_remainder: null, amount_paid: 0, paid_before_close: 0, remaining_due: null,
   status: 'unconfigured', marked_paid_in_todo: false, notes: null, payments: [],
 });

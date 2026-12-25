@@ -164,6 +164,8 @@ describe('what the numbers are called', () => {
     expect(fact('Current cycle reselling')).toHaveTextContent('$50.00Nov 5 – Dec 4');
     expect(fact('Est. reselling balance')).toHaveTextContent('$250.00');
     expect(screen.queryByText('Balance today')).toBeNull();
+    // Every label has a value behind it.
+    for (const dd of document.querySelectorAll('.cc-fact dd')) expect(dd).not.toBeEmptyDOMElement();
   });
   it('says a statement was not entered instead of showing $0', () => {
     open();

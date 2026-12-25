@@ -606,3 +606,23 @@ describe('the day something was saved is the user\'s own day', () => {
     expect(bills.find((b) => b.due_date === '2027-01-23')).toMatchObject({ reselling_net_to_pay: 100, reselling_period: { end_date: '2026-12-24' } });
   });
 });
+
+describe('paying the reselling part of a bill', () => {
+  it('reselling_to_settle clears the balance even when cashback covered a loss', async () => {
+    harness.reset();
+    Object.assign(harness.db.paymentMethod.find((c) => c.id === ids.card), { statement_close_day: 4, due_day: 1, credit_limit: 5000, default_cashback_rate: 1, category_rates: [] });
+    for (const model of ['expense', 'refund', 'cardBill', 'cardPayment', 'todoState']) harness.db[model].length = 0;
+    const bought = harness.db.inventory[0];
+    const sold = harness.db.sales[0];
+    harness.db.inventory.splice(0, Infinity, { ...bought, payment_method_id: ids.card, purchase_date: new Date('2026-11-20T12:00:00Z'), qty_purchased: 1, unit_purchase_cost: 400, sales_tax: 0, fees: 0, shipping_cost_inbound: 0, gift_card_amount: 0 });
+    harness.db.sales.splice(0, Infinity, { ...sold, inventory_id: bought.id, sale_date: new Date('2026-11-25T12:00:00Z'), quantity: 1, unit_price: 300, commission_fee: 0, sale_shipping: 0, sale_tax_collected: 0, sale_shipping_payment_method_id: null });
+    const find = async () => (await listCardBills(prisma, ids.user, { today: TODAY })).bills.find((b) => b.due_date === JAN);
+
+    const before = await find();
+    expect(before.reselling_remaining).toBe(396); // $4 cashback goes to the loss
+    expect(before.reselling_to_settle).toBe(400);
+    harness.db.cardPayment.push({ id: 'p', user_id: ids.user, payment_method_id: ids.card, due_date: JAN, amount: before.reselling_to_settle, date: TODAY, allocation: 'reselling', created_at: new Date() });
+    expect((await cardLedger(prisma, ids.user, ids.card, TODAY)).summary.est_reselling_balance).toBe(0);
+    expect((await find()).reselling_to_settle).toBe(0);
+  });
+});

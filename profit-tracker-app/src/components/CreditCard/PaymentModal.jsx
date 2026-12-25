@@ -18,10 +18,11 @@ export default function PaymentModal({ bill, cardName, onClose }) {
   const [error, setError] = useState('');
   const set = (field) => (event) => setForm((f) => ({ ...f, [field]: event.target.value }));
 
-  // The reselling share also says what the payment is for.
+  // The reselling share also says what the payment is for. It is the whole
+  // amount that clears it, cashback used for losses included.
   const fills = [
     ['Remaining due', bill.remaining_due],
-    ['Reselling share', bill.reselling_remaining, 'reselling'],
+    ['Reselling share', bill.reselling_to_settle ?? bill.reselling_remaining, 'reselling'],
     ['Minimum due', bill.status === 'paid' ? null : bill.minimum_due],
   ].filter(([, value]) => value > 0);
   const fill = (value, allocation) => setForm((f) => ({ ...f, amount: value.toFixed(2), allocation: allocation ?? f.allocation }));
