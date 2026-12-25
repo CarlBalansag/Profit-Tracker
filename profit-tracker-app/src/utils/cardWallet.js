@@ -1,7 +1,7 @@
 // One view model per credit card for the Credit Card page, from what the app
-// already loads: the month's dashboard (the page's own numbers), Cash Flow
-// (today's balances), Payment Methods (rewards and limits), the catalog faces
-// and the bills marked paid. A value the app doesn't have stays null and is
+// already loads: the month's dashboard (with each card's `ledger`: its entered
+// statement, open cycle and estimated reselling balance today), Payment Methods
+// (rewards), the catalog faces and the bills marked paid. A value the app doesn't have stays null and is
 // shown as missing, never guessed.
 import { markedByHand } from './cardBills';
 import { daysUntilDue, dueDateLabel, nextDueDate } from './cardDueDates';
@@ -70,32 +70,30 @@ export const storeSuggestions = (methods, platforms) => [...new Set([
 // ─── Cards ────────────────────────────────────────────────────────────────────
 export const billKey = (cardId, dueDate) => `card-due:${cardId}:${dueDate}`;
 
-export function buildCards({ dashboard, cashflow, methods, catalog, paidBills, bills, monthBills = bills, now = new Date() }) {
+export function buildCards({ dashboard, methods, catalog, paidBills, bills, monthBills = bills, now = new Date() }) {
   const byId = (list) => new Map((list || []).map((x) => [x.id, x]));
-  const flow = byId(cashflow?.cards);
   const method = byId(methods);
   const catalogById = byId(catalog);
   const paid = new Set((paidBills || []).map((b) => `${b.card_id} ${b.due_date}`));
 
   const cards = (dashboard?.cards || []).map((d) => {
     const m = method.get(d.id) || null;
-    const f = flow.get(d.id);
+    const ledger = d.ledger || null;
     const c = catalogById.get(m?.catalog_card_id);
-    const limit = positive(d.credit_limit);
+    // A saved limit too low to be real is asked about, never measured against.
+    const limitStatus = ledger?.limit_status || 'none';
     const points = d.rewardType === 'points';
     const asPoints = (dollars) => (points ? pointsFromDollars(dollars, d.pointValueCents) : null);
     const due = nextDueDate(d.due_day, now);
     const dueDate = due ? localToday(due) : null;
-    // The bill for the next due date: only when that statement has closed.
-    const estimate = f?.statementOpen && f.statementDue === dueDate && f.statementBalance > 0 ? f.statementBalance : null;
+    // The tracked part of the bill for the next due date, once it has closed.
+    const last = ledger?.last_cycle;
+    const estimate = last && dueDate && last.due_date === dueDate && last.reselling_unpaid > 0 ? last.reselling_unpaid : null;
     // What was recorded about that bill wins over the estimate.
     const recorded = (bills || []).find((b) => b.payment_method_id === d.id && dueDate && b.due_date === dueDate) || null;
     const known = recorded && recorded.statement_balance !== null;
     const bill = known ? positive(recorded.remaining_due) : estimate;
     const billPaid = recorded ? recorded.status === 'paid' : Boolean(dueDate && paid.has(`${d.id} ${dueDate}`));
-    // A bill marked paid is no longer part of what the card carries. The balance
-    // is an estimate from tracked charges, so it only ever loses the estimate.
-    const balance = f ? (billPaid && estimate !== null ? round2(f.balance - estimate) : f.balance) : null;
     const pct = positive(d.min_payment_pct);
     return {
       id: d.id,
@@ -121,18 +119,28 @@ export function buildCards({ dashboard, cashflow, methods, catalog, paidBills, b
       txnCount: d.txnCount,
       minPayment: pct !== null ? Math.max(0, round2((d.totalSpend * pct) / 100)) : null,
       // Today, whatever month is chosen
-      balance,
-      limit,
-      available: limit !== null && balance !== null ? round2(limit - balance) : null,
-      utilization: limit !== null && balance !== null ? Math.max(0, (balance / limit) * 100) : null,
-      // Without a close day the app only knows a calendar month, not a statement.
-      statementBalance: known ? recorded.statement_balance : f && d.statement_close_day ? f.statementBalance : null,
+      // Reselling charges not paid yet: an estimate, never the bank's balance.
+      balance: ledger?.est_reselling_balance ?? null,
+      // The statement the user entered (null until one is), the open cycle and
+      // the last closed one.
+      statement: ledger?.statement || null,
+      cycle: ledger?.current_cycle || null,
+      lastCycle: last || null,
+      unallocated: ledger?.unallocated_payments || 0,
+      assumesPaid: Boolean(ledger?.assumes_past_paid),
+      limit: limitStatus === 'ok' ? positive(d.credit_limit) : null,
+      limitStatus,
+      savedLimit: positive(d.credit_limit),
+      available: ledger?.limit_left ?? null,
+      utilization: ledger?.utilization_pct ?? null,
       closeDay: d.statement_close_day || null,
       dueDay: d.due_day || null,
       dueDate,
       dueInDays: d.due_day ? daysUntilDue(d.due_day, now) : null,
       dueLabel: d.due_day ? dueDateLabel(d.due_day, now) : null,
       bill,
+      // False while the bill is only the tracked reselling part.
+      billKnown: Boolean(known),
       billPaid,
       canUnmark: billPaid && (recorded ? markedByHand(recorded) : true),
       // The next bill, and the ones the chosen month lists.
@@ -155,7 +163,7 @@ export const SORTS = {
   custom: { label: 'My order' },
   due: { label: 'Payment due first', value: (c) => (c.billPaid ? null : c.dueInDays), dir: 1 },
   netToPay: { label: 'Most to pay', value: (c) => c.netToPay, dir: -1 },
-  balance: { label: 'Highest balance', value: (c) => c.balance, dir: -1 },
+  balance: { label: 'Highest reselling balance', value: (c) => c.balance, dir: -1 },
   utilization: { label: 'Highest utilization', value: (c) => c.utilization, dir: -1 },
   reward: { label: 'Best rewards', value: (c) => c.reward.sortValue, dir: -1 },
   name: { label: 'Name A–Z', value: (c) => c.name.toLowerCase(), dir: 1 },

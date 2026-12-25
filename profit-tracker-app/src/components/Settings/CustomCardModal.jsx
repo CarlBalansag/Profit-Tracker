@@ -42,6 +42,11 @@ export const CustomCardModal = ({ isOpen, onClose, onAddCard, cardToEdit, defaul
   const [saving, setSaving] = useState(false);
   // A catalog card picked in "Card from the list", applied on save.
   const [relinkTo, setRelinkTo] = useState(null);
+  // A limit under $100 is probably a typo (5 for 5000): it is saved only once
+  // it is said to be right, and only asked about when it changes.
+  const [lowLimitOk, setLowLimitOk] = useState(false);
+  const typedLimit = parseFloat(formData.credit_limit);
+  const askLowLimit = typedLimit > 0 && typedLimit < 100 && typedLimit !== Number(cardToEdit?.credit_limit ?? cardToEdit?.creditLimit);
   const modalRef = useModalKeyboard(isOpen, () => { if (!saving) onClose(); });
 
   useEffect(() => {
@@ -64,6 +69,7 @@ export const CustomCardModal = ({ isOpen, onClose, onAddCard, cardToEdit, defaul
       setFormData({ ...INITIAL_STATE, type: defaultType ? normalizeType(defaultType) : INITIAL_STATE.type });
     }
     setRelinkTo(null);
+    setLowLimitOk(false);
     setErrors({});
   }, [cardToEdit, isOpen, defaultType]);
 
@@ -73,6 +79,7 @@ export const CustomCardModal = ({ isOpen, onClose, onAddCard, cardToEdit, defaul
     const { name, value } = e.target;
     setFormData(prev => ({ ...prev, [name]: value }));
     if (errors[name]) setErrors(prev => ({ ...prev, [name]: '' }));
+    if (name === 'credit_limit') setLowLimitOk(false);
   };
 
   const validate = () => {
@@ -100,6 +107,9 @@ export const CustomCardModal = ({ isOpen, onClose, onAddCard, cardToEdit, defaul
       newErrors.statement_close_day = 'Must be 1–31';
     if (formData.due_day && (isNaN(dueDay) || dueDay < 1 || dueDay > 31))
       newErrors.due_day = 'Must be 1–31';
+    const limit = parseFloat(formData.credit_limit);
+    if (limit < 0) newErrors.credit_limit = 'Enter 0 or more';
+    else if (askLowLimit && !lowLimitOk) newErrors.credit_limit = `$${limit} looks too low for a credit limit. Correct it, or tick the box if it is right.`;
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -119,6 +129,7 @@ export const CustomCardModal = ({ isOpen, onClose, onAddCard, cardToEdit, defaul
       statement_close_day: formData.statement_close_day ? parseInt(formData.statement_close_day) : null,
       due_day: formData.due_day ? parseInt(formData.due_day) : null,
       credit_limit: formData.credit_limit ? parseFloat(formData.credit_limit) : null,
+      confirm_low_limit: (askLowLimit && lowLimitOk) || undefined,
       min_payment_pct: formData.min_payment_pct ? parseFloat(formData.min_payment_pct) : null,
       is_personal: Boolean(formData.is_personal),
       relinkTo,
@@ -390,9 +401,10 @@ export const CustomCardModal = ({ isOpen, onClose, onAddCard, cardToEdit, defaul
                 {errors.due_day && <p className="text-[11px] text-red-500 font-medium mt-1">{errors.due_day}</p>}
               </div>
               <div className="space-y-2">
-                <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">Credit Limit ($)</label>
+                <label htmlFor="card-credit-limit" className="text-xs font-bold text-gray-500 uppercase tracking-wider">Credit Limit ($)</label>
                 <input
                   type="number" inputMode="decimal"
+                  id="card-credit-limit"
                   name="credit_limit"
                   min="0"
                   step="100"
@@ -401,6 +413,13 @@ export const CustomCardModal = ({ isOpen, onClose, onAddCard, cardToEdit, defaul
                   onChange={handleChange}
                   className={inputClass('credit_limit')}
                 />
+                {errors.credit_limit && <p role="alert" className="text-[11px] text-[var(--dp-red-text)] font-medium mt-1">{errors.credit_limit}</p>}
+                {askLowLimit && (errors.credit_limit || lowLimitOk) && (
+                  <label className="flex items-center gap-2 min-h-[44px] text-xs text-[var(--dp-text-secondary)]">
+                    <input type="checkbox" checked={lowLimitOk} onChange={(e) => { setLowLimitOk(e.target.checked); if (e.target.checked) setErrors((prior) => ({ ...prior, credit_limit: undefined })); }} />
+                    Yes, the limit really is ${parseFloat(formData.credit_limit)}
+                  </label>
+                )}
               </div>
               <div className="space-y-2">
                 <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">Min Payment (%)</label>

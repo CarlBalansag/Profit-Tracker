@@ -7,13 +7,14 @@ import CreditCard from './CreditCard';
 
 globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
 
-const mocks = vi.hoisted(() => ({ dashboard: null, flow: null, paid: null, methods: null, bills: null, monthBills: {}, mutateAsync: vi.fn(), pay: vi.fn(), remove: vi.fn(), setBill: vi.fn(), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+const mocks = vi.hoisted(() => ({ dashboard: null, ledger: null, paid: null, methods: null, bills: null, monthBills: {}, mutateAsync: vi.fn(), pay: vi.fn(), remove: vi.fn(), setBill: vi.fn(), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('../hooks/useApi', () => ({
   useCardBills: (month) => ({ data: month ? mocks.monthBills[month] : mocks.bills }),
   useCardBillMutations: () => ({ pay: { mutateAsync: mocks.pay }, remove: { mutateAsync: mocks.remove }, setBill: { mutateAsync: mocks.setBill } }),
   refreshCardBills: vi.fn(),
   useCreditCard: () => ({ data: mocks.dashboard, isLoading: false }),
-  useCashFlow: () => ({ data: mocks.flow }),
+  useCardLedger: () => ({ data: mocks.ledger }),
+  useCashFlow: () => ({ data: undefined }), // the due-soon banner
   usePaymentMethods: () => ({ data: mocks.methods }),
   usePaidBills: () => ({ data: mocks.paid }),
   useCardFaces: () => ({ data: { cards: [] } }),
@@ -35,6 +36,12 @@ const dueDate = () => {
   const d = now.getDate() === 1 ? now : new Date(now.getFullYear(), now.getMonth() + 1, 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
 };
+const ledger = (over = {}) => ({
+  statement: null, current_cycle: { start_date: '2026-11-05', end_date: '2026-12-04', reselling_spend: 50 },
+  last_cycle: { start_date: '2026-10-05', end_date: '2026-11-04', due_date: dueDate(), reselling_unpaid: 200 },
+  est_reselling_balance: 250, unallocated_payments: 0, assumes_past_paid: false, limit_status: 'ok', limit_left: 750, utilization_pct: 25, ...over,
+});
+const alpha = (over) => { mocks.dashboard.cards[0].ledger = ledger(over); };
 const method = (id, rates = []) => ({ id, type: 'Credit', name: id, reward_type: 'cashback', default_cashback_rate: 1, category_rates: rates });
 
 beforeEach(() => {
@@ -42,7 +49,8 @@ beforeEach(() => {
   localStorage.clear();
   mocks.mutateAsync.mockResolvedValue({});
   mocks.dashboard = { month: '2026-11', summary: { totalAmountToPay: 200, totalCashbackToKeep: 8 }, cards: [card('a', 'Alpha'), card('b', 'Beta', { amountToPay: 55.5, due_day: null })] };
-  mocks.flow = { cards: [{ id: 'a', balance: 250, statementBalance: 200, statementOpen: true, statementDue: dueDate() }] };
+  mocks.ledger = null;
+  alpha();
   mocks.methods = [method('a'), method('b', [{ store: 'Best Buy', rate: 5 }])];
   mocks.paid = { bills: [] };
   mocks.bills = undefined;
@@ -106,7 +114,7 @@ describe('paying a bill', () => {
   it('marks it paid with the to-do list\'s own key, with Undo', async () => {
     open();
     details();
-    expect(screen.getAllByText(/Pay next · \$200\.00/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Pay next · est\. \$200\.00/).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: /Mark paid/ }));
     expect(mocks.mutateAsync).toHaveBeenCalledWith({ key: `card-due:a:${dueDate()}`, action: 'done' });
     await waitFor(() => expect(mocks.toast.success).toHaveBeenCalledWith('Marked paid.', expect.anything()));
@@ -120,20 +128,21 @@ describe('paying a bill', () => {
     fireEvent.click(screen.getByRole('button', { name: /Mark paid/ }));
     await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith('Could not save: offline'));
   });
-  it('shows a paid bill as paid and takes it off the balance', () => {
+  it('shows a paid bill as paid', () => {
     mocks.paid = { bills: [{ card_id: 'a', due_date: dueDate() }] };
+    alpha({ last_cycle: { ...ledger().last_cycle, reselling_unpaid: 0 }, est_reselling_balance: 50 });
     open();
     details();
     expect(screen.queryByText(/Pay next/)).toBeNull();
     expect(screen.queryByRole('button', { name: /Mark paid/ })).toBeNull();
     expect(screen.getByRole('button', { name: /Not paid yet/ })).toBeInTheDocument();
-    expect(screen.getByText('Balance').nextSibling).toHaveTextContent('$50.00');
+    expect(screen.getByText('Est. reselling balance', { selector: '.cc-fact dt' }).nextSibling).toHaveTextContent('$50.00');
   });
   it('calls a balance below zero a credit', () => {
-    mocks.flow = { cards: [{ id: 'a', balance: -42.5, statementBalance: 0, statementOpen: true, statementDue: dueDate() }] };
+    alpha({ last_cycle: null, est_reselling_balance: -42.5 });
     open();
     details();
-    expect(screen.getByText('Balance').nextSibling).toHaveTextContent('$42.50 credit');
+    expect(screen.getByText('Est. reselling balance', { selector: '.cc-fact dt' }).nextSibling).toHaveTextContent('$42.50 credit');
     expect(screen.queryByRole('button', { name: /Mark paid/ })).toBeNull();
   });
   it('offers nothing to pay on a card with no due day', () => {
@@ -141,6 +150,63 @@ describe('paying a bill', () => {
     view('Rows');
     fireEvent.click(screen.getByRole('button', { name: /Beta/, expanded: false }));
     expect(screen.queryByRole('button', { name: /Mark paid/ })).toBeNull();
+  });
+});
+
+describe('what the numbers are called', () => {
+  const details = () => { view('Rows'); fireEvent.click(screen.getByRole('button', { name: /Alpha/, expanded: false })); };
+  const fact = (label) => screen.getByText(label, { selector: '.cc-fact dt' }).nextSibling;
+  it('keeps the entered statement apart from the reselling figures', () => {
+    alpha({ statement: { due_date: '2026-12-01', close_date: '2026-11-04', balance: 2000, amount_paid: 500, remaining_due: 1500, paid: false } });
+    open();
+    details();
+    expect(fact('Statement due')).toHaveTextContent('$1,500.00due Dec 1 · $500.00 of $2,000.00 paid');
+    expect(fact('Current cycle reselling')).toHaveTextContent('$50.00Nov 5 – Dec 4');
+    expect(fact('Est. reselling balance')).toHaveTextContent('$250.00');
+    expect(screen.queryByText('Balance today')).toBeNull();
+  });
+  it('says a statement was not entered instead of showing $0', () => {
+    open();
+    view('Tiles');
+    expect(screen.getAllByText('Not entered').length).toBeGreaterThan(0);
+  });
+  it('has a clean state for a missing limit and one that looks mistyped', () => {
+    mocks.dashboard.cards[0].credit_limit = 5;
+    alpha({ limit_status: 'check', limit_left: null, utilization_pct: null });
+    open();
+    details();
+    expect(fact('Credit limit')).toHaveTextContent('Check limitsaved as $5.00');
+    expect(screen.queryByRole('img', { name: /Utilization/ })).toBeNull();
+    expect(screen.queryByText('Est. available credit')).toBeNull();
+    view('Tiles');
+    expect(screen.getByRole('img', { name: 'Check limit' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'No limit set' })).toBeInTheDocument();
+  });
+  it('lists every charge and payment by cycle, older ones on request', () => {
+    const cycle = (n, over = {}) => ({
+      start_date: `2026-0${n}-05`, end_date: `2026-0${n + 1}-04`, due_date: `2026-0${n + 2}-01`, state: 'closed', carried_in: 0, charges: 100, credits: 0, credit_used_before: 0,
+      statement_balance: null, moved_on: 0, refunded_after: 0, settled: 100, settled_by: 'assumed', left: 0, rows: [], payments: [], ...over,
+    });
+    mocks.ledger = { summary: ledger({ assumes_past_paid: true }), cycles: [
+      cycle(7, { state: 'open', charges: 80, credits: 30, settled: 0, settled_by: null, left: 50, rows: [
+        { kind: 'purchase', id: 'x', date: '2026-07-06', name: 'Made-up item', amount: 55, parts: { items: 50, tax: 5 } },
+        { kind: 'expense', id: 'y', date: '2026-07-07', name: 'Boxes', amount: 25 }, { kind: 'refund', id: 'z', date: '2026-07-08', name: 'Made-up item', amount: -30 }] }),
+      cycle(6, { settled: 0, settled_by: null, left: 200, statement_balance: 900, payments: [{ id: 'p', amount: 40, date: '2026-07-10', due_date: '2026-08-01', allocation: 'mixed', paid_from_account: 'QA Checking', in_statement: false }] }),
+      cycle(5), cycle(4)] };
+    open();
+    details();
+    fireEvent.click(screen.getByRole('button', { name: 'Every charge behind these numbers' }));
+    const now = screen.getByRole('region', { name: 'Jul 5 – Aug 4 cycle' });
+    expect(now).toHaveTextContent('items $50.00 · tax $5.00');
+    expect(now).toHaveTextContent('Expense · Jul 7');
+    expect(now).toHaveTextContent('−$30.00');
+    expect(screen.getByRole('region', { name: 'Jun 5 – Jul 4 cycle' })).toHaveTextContent('MixedJul 10 · from QA Checking · for the bill due Aug 1');
+    expect(screen.getAllByText('Assumed paid').length).toBeGreaterThan(0);
+    // Only the reselling part: the $900 statement can still be owed.
+    expect(screen.getAllByText('Reselling left to pay').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('region', { name: 'Apr 5 – May 4 cycle' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 older' }));
+    expect(screen.getByRole('region', { name: 'Apr 5 – May 4 cycle' })).toBeInTheDocument();
   });
 });
 
@@ -152,7 +218,7 @@ describe('states', () => {
     expect(screen.queryByRole('group', { name: 'View' })).toBeNull();
   });
   it('works before the other data arrives', () => {
-    mocks.flow = undefined; mocks.methods = undefined; mocks.paid = undefined;
+    delete mocks.dashboard.cards[0].ledger; mocks.methods = undefined; mocks.paid = undefined;
     open();
     expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
     for (const name of ['Deck', 'Rows', 'Tiles', 'Wallet']) view(name);

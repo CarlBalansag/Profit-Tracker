@@ -13,7 +13,8 @@ const { payoutStatus } = require('./payoutStatus');
 const { receivablesSummary, UNPAID_SALE_WHERE } = require('./owed');
 const { cashoutName } = require('./cashouts/cashoutName');
 const { LEGACY_TO_RECEIVING_STATUS, legacyWorkflowStatus, allowedActions } = require('./statusTransitions');
-const { computeCardDashboard } = require('./cardNetToPay');
+const { addDays, daysBetween, dayOfMonth, monthlyDates } = require('./cardDates');
+const { limitUse, settleCards } = require('./cardLedger');
 const { REPEAT_LABEL } = require('./reminders');
 const { attentionDetails } = require('./email/attention');
 const { listReviewItems } = require('./statusReview');
@@ -65,29 +66,6 @@ const toUtc = (str) => {
   const [y, m, d] = str.split('-').map(Number);
   return Date.UTC(y, m - 1, d);
 };
-
-// Whole days from a to b (b later = positive).
-const daysBetween = (a, b) => Math.round((toUtc(b) - toUtc(a)) / 86400000);
-
-function addDays(str, n) {
-  const d = new Date(toUtc(str) + n * 86400000);
-  return d.toISOString().slice(0, 10);
-}
-
-// The given day of a month, clamped to the month's length.
-function dayOfMonth(year, monthIndex, day) {
-  const last = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
-  return new Date(Date.UTC(year, monthIndex, Math.min(day, last))).toISOString().slice(0, 10);
-}
-
-// The next date on or after `today` that falls on `day` of a month, and the
-// last one before it.
-function monthlyDates(day, today) {
-  const [y, m] = today.split('-').map(Number);
-  const thisMonth = dayOfMonth(y, m - 1, day);
-  if (thisMonth >= today) return { next: thisMonth, previous: dayOfMonth(y, m - 2, day) };
-  return { next: dayOfMonth(y, m, day), previous: thisMonth };
-}
 
 function shortDate(str) {
   return new Date(toUtc(str)).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -908,7 +886,8 @@ const leftText = (bill) => {
 };
 
 // amounts: To-Do key -> what is known about that bill (cardBills.openAmounts).
-function cardItems(cards, today, spendByCard, amounts = new Map()) {
+// balances: card id -> its estimated reselling balance (cardLedger.js).
+function cardItems(cards, today, balances, amounts = new Map()) {
   const items = [];
   for (const card of cards) {
     if (card.type !== 'Credit') continue;
@@ -945,7 +924,7 @@ function cardItems(cards, today, spendByCard, amounts = new Map()) {
       const saved = [...amounts].filter(([key]) => key.startsWith(prefix)).map(([key, bill]) => ({ due: key.slice(prefix.length), ...bill }));
       const elsewhere = saved.filter((b) => b.due !== next && b.due !== previous);
       const again = usual && !amounts.has(prefix + usual)
-        && elsewhere.some((b) => b.statement_end === require('./cardBills').statementCycle(card, usual).end);
+        && elsewhere.some((b) => b.statement_end === require('./cardBills').statementEnd(card, usual));
       for (const b of elsewhere) {
         if (b.remaining_due > 0 && b.due <= addDays(today, THRESHOLDS.cardDueAhead) && b.due >= addDays(today, -THRESHOLDS.cardOverdueShown)) dueItem(b.due);
       }
@@ -955,14 +934,12 @@ function cardItems(cards, today, spendByCard, amounts = new Map()) {
     if (card.statement_close_day) {
       const { next } = monthlyDates(card.statement_close_day, today);
       const ahead = daysBetween(today, next);
-      const spend = spendByCard.get(card.id);
-      const limit = Number(card.credit_limit) || 0;
-      const pct = limit > 0 && spend > 0 ? (spend / limit) * 100 : 0;
+      const pct = limitUse(card.credit_limit, balances.get(card.id) || 0).utilization_pct || 0;
       if (ahead <= THRESHOLDS.payDownAhead && pct > THRESHOLDS.payDownPct) {
         items.push(item({
           key: `card-paydown:${card.id}:${next}`, type: 'card_pay_down', group: 'cards', urgency: 'soon',
           title: `Pay down ${label} before the statement`,
-          detail: `${Math.round(pct)}% of the limit in tracked spend · closes ${inDays(ahead)}`,
+          detail: `${Math.round(pct)}% of the limit in reselling charges · closes ${inDays(ahead)}`,
           due_date: next, link,
         }));
       } else if (ahead <= THRESHOLDS.statementAhead) {
@@ -1132,7 +1109,7 @@ function buildTodos(data, today) {
     ...saleItems(data.sales || [], today),
     ...purchaseItems(data.inventories || [], today, data.skipTracking),
     ...cardSetupItem(data.cards || [], data.inventories || [], today),
-    ...cardItems(data.cards || [], today, data.spendByCard || new Map(), data.cardAmounts),
+    ...cardItems(data.cards || [], today, data.cardBalances || new Map(), data.cardAmounts),
     ...recurringItems(data.recurring || [], today),
     ...reminderItems(data.reminders || [], today),
     ...emailItems(data.emailReview || { count: 0 }, data.emailAccounts || [], { ...(data.emailExtra || {}), today }),
@@ -1364,13 +1341,12 @@ async function loadTodoData(prisma, userId, today) {
     ordersToTrack(prisma, userId),
   ]);
 
-  // Tracked spend this month, only needed when a card's statement is close.
-  const spendByCard = new Map();
+  // What each card carries, only needed when a card's statement is close.
+  const cardBalances = new Map();
   const needsSpend = cards.some((card) => card.credit_limit && card.statement_close_day
     && daysBetween(today, monthlyDates(card.statement_close_day, today).next) <= THRESHOLDS.payDownAhead);
   if (needsSpend) {
-    const dashboard = await computeCardDashboard(prisma, userId, today.slice(0, 7));
-    for (const card of dashboard.cards) spendByCard.set(card.id, card.totalSpend);
+    for (const [id, { running }] of await settleCards(prisma, userId, today)) cardBalances.set(id, running);
   }
 
   // Receipts from stores kept as expenses (a "create_expense" rule) that
@@ -1430,7 +1406,7 @@ async function loadTodoData(prisma, userId, today) {
   const cardAmounts = prisma.cardBill && cards.length
     ? await require('./cardBills').openAmounts(prisma, userId, addDays(today, -THRESHOLDS.cardOverdueShown), cards) : new Map();
 
-  return { cardAmounts, commitments, connections, sales, olderUnpaid, inventories, cards, recurring, reminders, spendByCard, skipTracking, statusReview, received, paidTo,
+  return { cardAmounts, commitments, connections, sales, olderUnpaid, inventories, cards, recurring, reminders, cardBalances, skipTracking, statusReview, received, paidTo,
     emailReview: { count: emailReviewCount || 0, newestId: emailReviewOrders?.[0]?.id || null, orders: await reviewOrders(prisma, userId, emailReviewOrders || []) }, emailAccounts: emailAccounts || [],
     emailExtra: { attention, taxForms: emailTaxForms || [], toAdd, toTrack: emailToTrack || [], toAddExpense: emailToAddExpense } };
 }

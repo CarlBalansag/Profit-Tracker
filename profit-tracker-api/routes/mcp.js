@@ -1022,8 +1022,9 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   server.registerTool('list_card_bills', {
     description: 'Every credit card\'s bills: what the statement said, how much of it is reselling, what was paid and what is left. Without month: each card\'s next bill, plus earlier ones with a balance that isn\'t covered yet, ones paid (or partly paid with no balance known) in the last 31 days, and ones missed in the last 5 days. Use month for any older bill. With month: the bills due in that month. '
       + 'Every credit card is listed; one with no due day set and nothing recorded has status "unconfigured" and due_date null. '
-      + 'statement_balance and minimum_due are null until told (set_card_bill or record_card_payment). reselling_net_to_pay is get_card_net_to_pay\'s calculation, but over the bill\'s own statement cycle (reselling_period) instead of a calendar month, so the two differ; it counts purchases, shipping labels and store refunds, not manual expenses. personal_remainder = statement_balance - reselling_net_to_pay: the rest of the statement, manual expenses and anything not in the tracker included. '
-      + 'amount_paid adds up the recorded payments (payments lists them); remaining_due = statement_balance - amount_paid, below 0 when the card has a credit. '
+      + 'statement_balance and minimum_due are null until told (set_card_bill or record_card_payment). reselling_net_to_pay is get_card_net_to_pay\'s calculation, but over the bill\'s own statement cycle (reselling_period) instead of a calendar month, so the two differ; it counts purchases, expenses, shipping labels and store refunds. personal_remainder: the rest of the statement, anything not in the tracker included. '
+      + 'reselling_moved_on = tracked charges the entered balance was too low to hold (they posted after it closed): they are owed on the next statement, not dropped. '
+      + 'amount_paid adds up the payments made after the statement closed; remaining_due = statement_balance - amount_paid, below 0 when the card has a credit. A payment made on or before the closing date is already inside statement_balance, so it is in paid_before_close instead (in_statement_balance: true in payments) and never subtracted again. '
       + 'reselling_paid counts only payments marked reselling; reselling_remaining is what is left of reselling_net_to_pay after them, never more than remaining_due (0 once the bill is paid); unallocated_paid is payments marked mixed or not marked, which may be part reselling. '
       + 'totals adds up the bills listed: total_remaining_due leaves out paid bills and credits (total_credits), and count_without_balance says how many have no balance saved, so are not in it. total_reselling_net_to_pay counts a card whose store refunds outweigh its purchases as 0: that credit pays no other card. '
       + 'status: "paid" when payments cover the statement balance or the bill was marked paid by hand (marked_paid_in_todo); "partial" when something was paid but not all, or the balance isn\'t known; "unpaid" when nothing is recorded -- the user may still have paid it and not said so. Read-only.',
@@ -2105,19 +2106,24 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('get_card_net_to_pay', {
-    description: 'Per-card reselling snapshot: the same numbers as the Credit Card page -- card name, last 4 digits, "Net to Pay" (reselling spend still owed after rewards earned are applied to losses), the next payment due date if the card has one configured, and the rewards earned that month (in dollars, plus points for a points card). One short row per card. For statement balances, payments and which bills are paid, use list_card_bills.',
+    description: 'Per-card reselling snapshot, from the same calculation as the Credit Card page. Every figure is reselling only, from what is in the tracker, never the card\'s real bank balance; the one bank figure is statement, which the user entered. '
+      + 'net_to_pay: one calendar month of purchases (tax, fees and inbound shipping included), expenses and shipping labels on the card, less store refunds and the rewards used to cover losses. Payments don\'t change it: it is not what is owed now. '
+      + 'As of today, whatever the month: statement = the latest entered statement (balance, amount_paid since it closed, remaining_due), null when no balance was entered: say it isn\'t known, never $0. current_cycle = the open statement cycle and its reselling_spend. last_cycle = the last closed one and what of its reselling is unpaid. est_reselling_balance = reselling charges not paid yet over every cycle, less refunds and payments. '
+      + 'unallocated_payments = payments marked mixed or not marked that did not finish their statement. They are not taken off est_reselling_balance: ask what they covered. assumes_past_paid true = nothing was ever recorded on this card, so cycles past their due date count as paid. '
+      + 'limit_status: "none" = no limit saved, "check" = the saved limit is under $100 and probably a typo; utilization_pct is null for both. rewards_earned is for the month. For every bill and payment use list_card_bills.',
     inputSchema: {
       month: z.string().regex(/^\d{4}-\d{2}$/, 'month must be YYYY-MM').optional().describe('Defaults to the current month. Only changes which purchases count toward Net to Pay -- due dates are always the next real one from today.'),
     },
   }, async ({ month }) => {
-    const { cards } = await computeCardDashboard(prisma, userId, month);
     // The bill the To-Do list and Credit Card page show: due today or next,
     // in the user's own time zone.
     const today = await userToday();
+    const { cards } = await computeCardDashboard(prisma, userId, month, { today });
     return jsonResult(cards.map((card) => ({
       card: card.name,
       last4: card.last4,
       net_to_pay: card.amountToPay,
+      ...card.ledger,
       due_date: card.due_day ? monthlyDates(card.due_day, today).next : null,
       // Rewards earned this month in dollars; for a points card, also the points.
       rewards_type: card.rewardType,

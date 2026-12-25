@@ -1,9 +1,11 @@
-// Per-card credit-card dashboard math, shared by routes/creditcard.js (the
+// Per-card credit-card dashboard math for a month, shared by routes/creditcard.js (the
 // Credit Card page) and routes/mcp.js's get_card_net_to_pay tool. Factored out
-// so the two can never drift onto different numbers for the same month --
-// moved here verbatim from routes/creditcard.js, no behavior change.
+// so the two can never drift onto different numbers for the same month. What a
+// card was charged comes from cardLedger.js, the same rows its statement cycles
+// and running balance use; this file adds the month's rewards and item list.
 const { accountTag, ACCOUNT_SELECT } = require('./storeAccounts');
-const { Decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, batchCost, grossBatchCost, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics, heldSaleQuantity } = require('./decimalFinance');
+const { cardEntries, cardSummary, settleCards } = require('./cardLedger');
+const { Decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, batchCost, grossBatchCost, countsAsPurchase, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics, heldSaleQuantity } = require('./decimalFinance');
 
 // The card was charged the full amount in the purchase month; a refund is a
 // separate credit in the month it arrived (see the refund loop below), just as
@@ -43,11 +45,22 @@ function nextDueDate(dueDay, now = new Date()) {
 
 // Returns the same per-card breakdown the Credit Card page's GET /dashboard
 // renders, for the given month (YYYY-MM, optional). Only inventory purchased
-// with PaymentMethod.type = 'Credit' counts.
-async function computeCardDashboard(prisma, userId, monthParam) {
+// with PaymentMethod.type = 'Credit' counts. With today (YYYY-MM-DD, the user's
+// own date) each card also gets `ledger`: its entered statement, the open
+// cycle's reselling spend and the estimated reselling balance, as of that day
+// whatever month is asked for.
+async function computeCardDashboard(prisma, userId, monthParam, { today = null } = {}) {
   const { monthStart, monthEnd, monthLabel } = resolveMonthRange(monthParam);
-  const rows = await loadCardRows(prisma, userId, monthStart, monthEnd);
-  return { month: monthLabel, ...cardTotals(rows, userId, monthStart, monthEnd) };
+  const [rows, settled] = await Promise.all([
+    loadCardRows(prisma, userId, monthStart, monthEnd),
+    today ? settleCards(prisma, userId, today) : null,
+  ]);
+  const { cards, summary } = cardTotals(rows, userId, monthStart, monthEnd);
+  if (!settled) return { month: monthLabel, cards, summary };
+  const byId = new Map(rows.creditPaymentMethods.map((pm) => [pm.id, pm]));
+  const withLedger = cards.filter((c) => settled.has(c.id)).map((c) => ({ ...c, ledger: cardSummary(byId.get(c.id), settled.get(c.id)) }));
+  const total = withLedger.reduce((sum, c) => sum.plus(c.ledger.est_reselling_balance), zero());
+  return { month: monthLabel, today, cards: withLedger, summary: { ...summary, totalResellingBalance: money(total) } };
 }
 
 // The same Net to Pay for other date ranges, such as statement cycles, read
@@ -64,7 +77,7 @@ async function computeCardWindows(prisma, userId, windows) {
   const done = new Map();
   return ranges.map(([from, to]) => {
     const key = `${+from}:${+to}`;
-    if (!done.has(key)) done.set(key, new Map(cardTotals(rows, userId, from, to).cards.map((card) => [card.id, card.amountToPay])));
+    if (!done.has(key)) done.set(key, new Map(cardTotals(rows, userId, from, to).cards.map((card) => [card.id, { net: card.amountToPay, spend: card.totalSpend }])));
     return done.get(key);
   });
 }
@@ -104,11 +117,14 @@ async function loadCardRows(prisma, userId, monthStart, monthEnd) {
     where: {
       user_id: userId,
       date: { gte: monthStart, lt: monthEnd },
-      inventory: { payment_method: { type: 'Credit' } },
+      inventory: { user_id: userId, payment_method: { type: 'Credit' } },
     },
     include: { inventory: { include: { payment_method: true, vendor: true } } },
   });
-  return { creditPaymentMethods, inventories, labelSales, refunds };
+  const expenses = await prisma.expense.findMany({
+    where: { user_id: userId, date: { gte: monthStart, lt: monthEnd }, payment_method: { type: 'Credit' } },
+  });
+  return { creditPaymentMethods, inventories, labelSales, refunds, expenses };
 }
 
 // The per-card figures for the loaded rows dated in [start, end).
@@ -117,7 +133,10 @@ function cardTotals(loaded, userId, start, end) {
   const { creditPaymentMethods } = loaded;
   const inventories = loaded.inventories.filter((inv) => inside(inv.purchase_date));
   const labelSales = loaded.labelSales.filter((sale) => inside(sale.sale_date));
-  const refunds = loaded.refunds.filter((refund) => inside(refund.date));
+  // The same refunds cardEntries counts: store refunds on counting purchases.
+  const refunds = loaded.refunds.filter((refund) => inside(refund.date) && !refund.sale_id && countsAsPurchase(refund.inventory));
+  const expenses = loaded.expenses.filter((expense) => inside(expense.date));
+  const entries = cardEntries({ inventories, sales: labelSales, refunds, expenses });
 
   const cardMap = {};
   for (const pm of creditPaymentMethods) {
@@ -132,7 +151,7 @@ function cardTotals(loaded, userId, start, end) {
       rewardType: pm.reward_type === 'points' ? 'points' : 'cashback',
       pointValueCents: pm.reward_type === 'points' ? (pm.point_value_cents ?? 1) : null,
       rewardsLabel: pm.rewards_label ?? null,
-      totalSpend: zero(),
+      totalSpend: (entries.get(pm.id) || []).reduce((sum, e) => sum.plus(e.amount), zero()),
       cashbackEarned: zero(),
       totalLosses: zero(),
       txnCount: 0,
@@ -158,7 +177,6 @@ function cardTotals(loaded, userId, start, end) {
     const itemCost = batchCost(inv);
     const itemCashback = inventoryCashback(inv, rate);
 
-    card.totalSpend = card.totalSpend.plus(itemCost);
     card.cashbackEarned = card.cashbackEarned.plus(itemCashback);
     card.txnCount += 1;
 
@@ -250,7 +268,6 @@ function cardTotals(loaded, userId, start, end) {
     if (!card || !labelCost.greaterThan(0)) continue;
     const rate = Math.max(0, Number(sale.sale_shipping_payment_method.default_cashback_rate) || 0);
     const labelCashback = labelCost.times(rate).div(100);
-    card.totalSpend = card.totalSpend.plus(labelCost);
     card.cashbackEarned = card.cashbackEarned.plus(labelCashback);
     card.txnCount += 1;
     card.items.push({
@@ -269,6 +286,28 @@ function cardTotals(loaded, userId, start, end) {
     });
   }
 
+  // Expenses put on the card. No cashback is counted on them.
+  for (const expense of expenses) {
+    const card = cardMap[expense.payment_method_id];
+    const amount = new Decimal(expense.amount || 0);
+    if (!card || amount.isZero()) continue;
+    card.txnCount += 1;
+    card.items.push({
+      id: expense.id,
+      saleId: null,
+      kind: 'expense',
+      product: expense.name,
+      cost: money(amount),
+      cashback: 0,
+      status: 'Expense',
+      revenue: null,
+      netPnl: null,
+      lossAmount: 0,
+      lossToRedeem: 0,
+      cashbackRate: 0,
+    });
+  }
+
   // Store refunds on a credit card: a credit in the month the refund arrived,
   // taking back the matching share of the cashback that charge earned.
   for (const refund of refunds) {
@@ -280,7 +319,6 @@ function cardTotals(loaded, userId, start, end) {
     const rate = effectiveCashbackRate(charged);
     const gross = grossBatchCost(charged);
     const cashbackBack = gross.greaterThan(0) ? inventoryCashback(charged, rate).times(amount).div(gross) : new Decimal(0);
-    card.totalSpend = card.totalSpend.minus(amount);
     card.cashbackEarned = card.cashbackEarned.minus(cashbackBack);
     card.txnCount += 1;
     card.items.push({

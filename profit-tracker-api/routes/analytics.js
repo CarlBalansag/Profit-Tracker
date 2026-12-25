@@ -9,6 +9,7 @@ const { buildWorkflowPipelines } = require('../services/workflowPipeline');
 const { payoutStatus } = require('../services/payoutStatus');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { computeCashFlow, computeCashFlowPeriod } = require('../services/cashFlow');
+const { resolveToday } = require('./todos');
 const { ACCOUNT_SELECT, ownAccount, accountTag, splitToCents } = require('../services/storeAccounts');
 
 const isAuthenticated = (req, res, next) => {
@@ -890,7 +891,8 @@ router.get('/cashflow/period', isAuthenticated, validateQuery(analyticsDashboard
 // GET /cashflow -- everything the Cash Flow page shows (services/cashFlow.js).
 router.get('/cashflow', isAuthenticated, async (req, res, next) => {
   try {
-    res.json(await computeCashFlow(prisma, req.user.id));
+    // The user's own day, so its card balances match the Credit Card page's.
+    res.json(await computeCashFlow(prisma, req.user.id, new Date(`${resolveToday(req.query.today)}T12:00:00.000Z`)));
   } catch (err) {
     next(err);
   }

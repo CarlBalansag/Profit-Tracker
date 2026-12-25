@@ -174,7 +174,7 @@ function BillRow({ bill, index }) {
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-[var(--dp-text-primary)]">{bill.card}</span>
           <span className="block text-[11px] text-[var(--dp-text-muted)]">
-            Due {dayLabel(bill.dueDate)} · {bill.dueInDays === 0 ? 'today' : `in ${bill.dueInDays}d`}{!bill.final && ' · cycle still open'}
+            Due {dayLabel(bill.dueDate)} · {bill.dueInDays === 0 ? 'today' : bill.dueInDays < 0 ? `${-bill.dueInDays}d late` : `in ${bill.dueInDays}d`}{!bill.final && ' · cycle still open'}
           </span>
         </span>
         <span className="flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
@@ -356,7 +356,7 @@ function CashFlow() {
           </Panel>
 
           {/* Card balances vs limits */}
-          <Panel title="Card balances vs limits" sub="Estimated balance from what was charged to each card, less store refunds, since its last unpaid statement.">
+          <Panel title="Card balances vs limits" sub="Estimated balance from what was charged to each card, less store refunds and recorded payments.">
             {data.cards.length ? (
               <div className="space-y-4">
                 {data.cards.map((c, i) => {
@@ -368,10 +368,10 @@ function CashFlow() {
                         <span className="truncate font-medium text-[var(--dp-text-primary)]">{c.name}{c.last4 && <span className="text-[var(--dp-text-label)]"> ··{c.last4}</span>}</span>
                         <span className="shrink-0 tabular-nums text-[var(--dp-text-muted)]">
                           <b className="text-[var(--dp-text-primary)]">{c.balance < 0 ? `${usd(-c.balance)} credit` : usd(c.balance)}</b>
-                          {c.balance >= 0 && (c.limit ? ` of ${usd(c.limit)} · ${Math.round(pct)}%` : ' · no limit set')}
+                          {c.balance >= 0 && (pct !== null ? ` of ${usd(c.limit)} · ${Math.round(pct)}%` : c.limit ? ' · check limit' : ' · no limit set')}
                         </span>
                       </div>
-                      <GrowBar pct={c.limit ? pct : 0} color={color} delay={i * 0.07} />
+                      <GrowBar pct={pct ?? 0} color={color} delay={i * 0.07} />
                     </div>
                   );
                 })}
@@ -385,7 +385,7 @@ function CashFlow() {
         </Panel>
 
         <p className="text-[11px] text-[var(--dp-text-label)]">
-          Card bills are estimates from purchases, expenses and shipping labels charged to each card, less store refunds; payments to the card aren't recorded in the app. Cashback isn't counted as money in.
+          Card bills are estimates from purchases, expenses and shipping labels charged to each card, less store refunds and the payments you record on the Credit Card page. Cashback isn't counted as money in.
         </p>
       </div>
     </div>

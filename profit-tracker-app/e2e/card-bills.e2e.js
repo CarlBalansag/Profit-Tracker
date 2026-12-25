@@ -89,6 +89,13 @@ test('a card bill from statement to paid, and undo', async ({ page, playwright, 
     await expect(bills.getByText('from Made-up Bank')).toBeVisible()
     await bills.scrollIntoViewIfNeeded()
     await shot(page, testInfo, '3-partial')
+    // Every charge and payment behind the numbers, by cycle.
+    await sheet.getByRole('button', { name: 'Every charge behind these numbers' }).click()
+    const cycle = sheet.locator('.cc-ledger-cycle', { hasText: 'Made-up Bank' })
+    await expect(cycle.getByText('$3,000.00', { exact: true })).toBeVisible()
+    await cycle.scrollIntoViewIfNeeded()
+    await shot(page, testInfo, '3b-ledger')
+    expect(await findSidewaysScroll(page)).toEqual([])
     await sheet.getByRole('button', { name: 'Close' }).first().click()
     await page.locator('.cc-bills').scrollIntoViewIfNeeded()
     await shot(page, testInfo, '4-page')

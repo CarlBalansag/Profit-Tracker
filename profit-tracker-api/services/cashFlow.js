@@ -12,14 +12,14 @@
 //                split into still on the way vs delivered, waiting for payout
 //   - map:       where the money put in sits right now
 //
-// Card bills are estimates: the app records what was charged to a card, not
-// the payments made to it, so a bill is "what was charged in that statement
-// cycle, less store refunds" (see cardBalances). Cashback is left out of cash in, because the card pays it out on
+// Card bills are estimates from what was charged to the card in that statement
+// cycle, less store refunds and the payments recorded (see cardLedger.js). Cashback is left out of cash in, because the card pays it out on
 // its own schedule.
 const { Decimal, decimal, isRealizedSale, countsAsPurchase, grossBatchCost, batchCost, keptQuantity, heldSaleQuantity, allocatedCost, saleEconomics, expectedPayout } = require('./decimalFinance');
 const { payoutStatus } = require('./payoutStatus');
 const { onTheWayStep } = require('./owed');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
+const { cardEntries, limitUse, loadRecords, settleCard } = require('./cardLedger');
 const { ACCOUNT_SELECT, ownAccount } = require('./storeAccounts');
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -38,81 +38,6 @@ const isoDay = (date) => utcDay(date).toISOString().slice(0, 10);
 const monthKey = (date) => new Date(date).toISOString().slice(0, 7);
 const daysBetween = (a, b) => Math.floor((utcDay(b) - utcDay(a)) / DAY);
 const addDays = (date, n) => new Date(utcDay(date).getTime() + n * DAY);
-
-// A day-of-month clamped to the month's length, so a 31 on a 30-day month
-// lands on the 30th instead of rolling into the next month.
-function dayInMonth(year, month, day) {
-  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-  return new Date(Date.UTC(year, month, Math.min(day, last)));
-}
-
-// The most recent date on or before `today` that falls on `day` of a month.
-function lastOccurrence(day, today) {
-  const t = utcDay(today);
-  const thisMonth = dayInMonth(t.getUTCFullYear(), t.getUTCMonth(), day);
-  return thisMonth <= t ? thisMonth : dayInMonth(t.getUTCFullYear(), t.getUTCMonth() - 1, day);
-}
-// The first date strictly after `after` that falls on `day` of a month.
-function nextOccurrenceAfter(day, after) {
-  const a = utcDay(after);
-  const thisMonth = dayInMonth(a.getUTCFullYear(), a.getUTCMonth(), day);
-  return thisMonth > a ? thisMonth : dayInMonth(a.getUTCFullYear(), a.getUTCMonth() + 1, day);
-}
-const monthBefore = (date, day) => dayInMonth(date.getUTCFullYear(), date.getUTCMonth() - 1, day);
-
-// The statement that closed on `lastClose` and the cycle open since, from a
-// card's dated entries ({ day, charge } or { day, credit }, as Decimals).
-// Payments aren't recorded, so every statement counts as paid in full once its
-// due date passes (at once on a card with no due day). A store refund is a
-// credit on its own date, inside the same (close, next close] window as charges:
-//   - while the last statement is still unpaid (up to and on its due date) it
-//     pays that statement down first, as card issuers do;
-//   - anything left comes off the cycle it arrived in;
-//   - if that takes a cycle below zero, its bill is $0 and the rest carries into
-//     the following cycles until charges use it up.
-// So a bill is never negative, and no refund is dropped or counted twice.
-// `sinceClose` is below zero when the card owes the user.
-function cardBalances(entries, { closeDay, dueDay, lastClose, prevClose, today }) {
-  const cycles = new Map([[prevClose.getTime(), []], [lastClose.getTime(), []]]);
-  const current = [];
-  entries.forEach((entry) => {
-    if (entry.day > today) return;
-    if (entry.day > lastClose) { current.push(entry); return; }
-    // The cycle an entry belongs to is named by its close: the first one on or
-    // after the entry's day. Without a close day cycles are calendar months.
-    const close = nextOccurrenceAfter(closeDay || 31, addDays(entry.day, -1)).getTime();
-    if (!cycles.has(close)) cycles.set(close, []);
-    cycles.get(close).push(entry);
-  });
-
-  let statement = { close: null, amount: zero(), credit: zero() };
-  // What one cycle's entries do to the statement before it and to the cycle.
-  const apply = (cycle, followsStatement) => {
-    const owed = followsStatement ? statement.amount : zero();
-    const due = dueDay && statement.close ? nextOccurrenceAfter(dueDay, statement.close) : null;
-    let charges = zero();
-    let credits = zero();
-    let creditsByDue = zero();
-    cycle.forEach(({ day, charge, credit }) => {
-      if (charge) charges = charges.plus(charge);
-      if (!credit) return;
-      credits = credits.plus(credit);
-      if (due && day <= due) creditsByDue = creditsByDue.plus(credit);
-    });
-    const paidDown = Decimal.min(owed, creditsByDue);
-    return { owed: owed.minus(paidDown), net: charges.minus(credits.minus(paidDown)).minus(statement.credit) };
-  };
-  Array.from(cycles.keys()).sort((a, b) => a - b).forEach((time) => {
-    const close = new Date(time);
-    // Cycles with nothing in them aren't listed; the statement before a gap has
-    // been paid by now, and only a leftover credit carries over it.
-    const follows = Boolean(statement.close) && monthBefore(close, closeDay || 31).getTime() === statement.close.getTime();
-    const { net } = apply(cycles.get(time), follows);
-    statement = { close, amount: Decimal.max(0, net), credit: Decimal.max(0, net.negated()) };
-  });
-  const { owed, net } = apply(current, true);
-  return { statement: owed, sinceClose: net };
-}
 
 const exactInventory = (inv) => {
   const result = withExactFields(inv, MAPPINGS.inventory);
@@ -151,7 +76,7 @@ const ownerNameOf = (sale) => sale.buyer?.name || sale.platform?.name || 'Direct
 async function computeCashFlow(prisma, userId, now = new Date()) {
   const today = utcDay(now);
 
-  const [rawInventories, rawSales, rawExpenses, refunds, cards] = await Promise.all([
+  const [rawInventories, rawSales, rawExpenses, refunds, cards, recordsOf] = await Promise.all([
     prisma.inventory.findMany({ where: { user_id: userId }, include: { payment_method: true } }),
     prisma.sales.findMany({
       where: { inventory: { user_id: userId } },
@@ -160,6 +85,7 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
     prisma.expense.findMany({ where: { user_id: userId } }),
     prisma.refund.findMany({ where: { user_id: userId } }),
     prisma.paymentMethod.findMany({ where: { user_id: userId, type: 'Credit' } }),
+    loadRecords(prisma, userId),
   ]);
   // A cancel you weren't charged for counts nowhere (decimalFinance.countsAsPurchase).
   const inventories = rawInventories.filter(countsAsPurchase).map(exactInventory);
@@ -279,38 +205,29 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
   const owedTotal = owed.reduce((s, g) => s.plus(g.amount), zero());
 
   // ── Card bills and balances ──────────────────────────────────────────────
-  const entriesByCard = new Map(cards.map((card) => [card.id, []]));
-  const addEntry = (cardId, date, entry) => entriesByCard.get(cardId)?.push({ day: utcDay(date), ...entry });
-  inventories.forEach((inv) => addEntry(inv.payment_method_id, inv.purchase_date, { charge: grossBatchCost(inv) }));
-  expenses.forEach((e) => addEntry(e.payment_method_id, e.date, { charge: decimal(e.amount || 0) }));
-  sales.forEach((s) => addEntry(s.sale_shipping_payment_method_id, s.sale_date, { charge: decimal(s.sale_shipping || 0) }));
-  // Store refunds go back to the card that paid for the purchase. A buyer
-  // refund (sale_id) is money the user pays out, not a card credit.
-  const cardOfPurchase = new Map(inventories.map((inv) => [inv.id, inv.payment_method_id]));
-  refunds.forEach((r) => {
-    const amount = decimal(r.amount || 0);
-    if (r.inventory_id && !r.sale_id && amount.gt(0)) addEntry(cardOfPurchase.get(r.inventory_id), r.date, { credit: amount });
-  });
+  // Everything about what a card carries is cardLedger.js, as on the Credit
+  // Card page. The statement is an estimate from tracked charges: once its due
+  // date has passed with nothing recorded, it counts as paid.
+  const entries = cardEntries({ inventories, sales, expenses, refunds });
+  const day = isoDay(today);
   const bills = [];
   const cardRows = cards.map((rawCard) => {
     const card = withExactFields(rawCard, MAPPINGS.paymentMethod);
-    const closeDay = card.statement_close_day || null;
-    const dueDay = card.due_day || null;
-    // Without a close day, treat each calendar month as the statement cycle.
-    const lastClose = closeDay ? lastOccurrence(closeDay, today) : new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0));
-    const prevClose = closeDay ? monthBefore(lastClose, closeDay) : new Date(Date.UTC(lastClose.getUTCFullYear(), lastClose.getUTCMonth(), 0));
-    const nextClose = closeDay ? nextOccurrenceAfter(closeDay, today) : new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0));
-    const { statement, sinceClose } = cardBalances(entriesByCard.get(card.id), { closeDay, dueDay, lastClose, prevClose, today });
-    const statementDue = dueDay ? nextOccurrenceAfter(dueDay, lastClose) : null;
+    const { last, current, openCycle: sinceClose, running: balance } = settleCard({ card, entries: entries.get(card.id), ...recordsOf(card.id), today: day });
+    // An assumed-paid statement still shows what it was; one with records shows
+    // what is left on it.
+    const statement = !last ? zero() : last.settled_by === 'assumed' ? last.amount : last.left;
+    const nextClose = new Date(`${current.end}T00:00:00Z`);
+    const statementDue = card.due_day && last ? new Date(`${last.due_date}T00:00:00Z`) : null;
     const statementOpen = statementDue && statementDue >= today;
-    const balance = (statementOpen ? statement : zero()).plus(sinceClose);
-    const limit = card.credit_limit ? decimal(card.credit_limit) : null;
+    const { utilization_pct, limit_status } = limitUse(card.credit_limit, balance);
 
-    if (statementOpen && statement.gt(0)) {
+    // An overdue one with something recorded on the card is still owed.
+    if (statementDue && statement.gt(0) && (statementOpen || last.settled_by !== 'assumed')) {
       bills.push({ card: card.name, cardId: card.id, dueDate: statementDue, amount: statement, final: true });
     }
-    if (dueDay && sinceClose.gt(0)) {
-      bills.push({ card: card.name, cardId: card.id, dueDate: nextOccurrenceAfter(dueDay, nextClose), amount: sinceClose, final: false });
+    if (current.due_date && sinceClose.gt(0)) {
+      bills.push({ card: card.name, cardId: card.id, dueDate: new Date(`${current.due_date}T00:00:00Z`), amount: sinceClose, final: false });
     }
     return {
       id: card.id,
@@ -322,9 +239,10 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
       statementDue: statementDue ? isoDay(statementDue) : null,
       statementOpen: Boolean(statementOpen),
       nextClose: isoDay(nextClose),
-      limit: limit ? money(limit) : null,
-      utilizationPct: limit && limit.gt(0) ? money(Decimal.max(0, balance).div(limit).times(100)) : null,
-      hasDates: Boolean(closeDay && dueDay),
+      limit: Number(card.credit_limit) > 0 ? money(card.credit_limit) : null,
+      limitStatus: limit_status,
+      utilizationPct: utilization_pct,
+      hasDates: Boolean(card.statement_close_day && card.due_day),
     };
   }).sort((a, b) => b.balance - a.balance);
 
@@ -334,7 +252,7 @@ async function computeCashFlow(prisma, userId, now = new Date()) {
   const coverage = bills.map((bill) => {
     billsSoFar = billsSoFar.plus(bill.amount);
     const payoutsBefore = expectedPayouts
-      .filter((p) => p.date <= bill.dueDate)
+      .filter((p) => p.date <= (bill.dueDate < today ? today : bill.dueDate))
       .reduce((s, p) => s.plus(p.amount), zero());
     const gap = payoutsBefore.minus(billsSoFar);
     return {
@@ -559,4 +477,4 @@ async function computeCashFlowPeriod(prisma, userId, { date = '30 Days', from, t
   };
 }
 
-module.exports = { computeCashFlow, computeCashFlowPeriod, exactSale, paidDateOf, _internal: { cardBalances, lastOccurrence, nextOccurrenceAfter, dayInMonth } };
+module.exports = { computeCashFlow, computeCashFlowPeriod, exactSale, paidDateOf };

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   apiFetch: vi.fn(), invalidatePaymentMethods: vi.fn(), invalidateAll: vi.fn(), success: vi.fn(), error: vi.fn(),
 }));
 vi.mock('../../hooks/useApi', () => ({
+  useCreditCard: () => ({ data: undefined }),
   apiFetch: mocks.apiFetch,
   useInvalidate: () => ({ paymentMethods: mocks.invalidatePaymentMethods, all: mocks.invalidateAll }),
 }));

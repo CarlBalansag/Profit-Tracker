@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { MotionConfig, motion } from 'motion/react';
 import { ChevronLeft, ChevronRight, CreditCard as CreditCardIcon, GalleryHorizontalEnd, LayoutGrid, Rows3, WalletCards } from 'lucide-react';
-import { useCardBills, useCardFaces, useCashFlow, useCreditCard, usePaidBills, usePaymentMethods, usePlatforms } from '../hooks/useApi';
+import { useCardBills, useCardFaces, useCreditCard, usePaidBills, usePaymentMethods, usePlatforms } from '../hooks/useApi';
 import { PageLoader } from '../components/PageLoader';
 import LoadError from '../components/UI/LoadError';
 import CountUp from '../components/UI/CountUp';
@@ -40,10 +40,9 @@ const monthKeyToLabel = (key) => monthDate(key).toLocaleString('en-US', { month:
 
 function Summary({ cards, summary, play }) {
   const next = cards.find((c) => c.payNext) || cards.filter((c) => c.dueInDays !== null && !c.billPaid).sort((a, b) => a.dueInDays - b.dueInDays)[0];
-  const balances = cards.filter((c) => c.balance !== null);
   const tiles = [
-    ['Net to pay', money(summary.totalAmountToPay) ?? '—', `${cards.length} card${cards.length === 1 ? '' : 's'} this month`],
-    ['Balance today', balances.length ? balanceText(balances.reduce((s, c) => s + c.balance, 0)) : '—', 'estimated'],
+    ['Net to pay', money(summary.totalAmountToPay) ?? '—', `reselling, ${cards.length} card${cards.length === 1 ? '' : 's'} this month`],
+    ['Est. reselling balance', summary.totalResellingBalance === undefined ? '—' : balanceText(summary.totalResellingBalance), 'today, not paid yet'],
     ['Next payment', next ? next.dueLabel : '—', next ? `${next.name}, ${dueText(next).toLowerCase()}` : 'no due dates set'],
     ['Cashback to keep', money(summary.totalCashbackToKeep) ?? '—', summary.totalUncoveredLoss > 0 ? `${money(summary.totalUncoveredLoss)} loss not covered` : 'after covering losses'],
   ];
@@ -76,7 +75,6 @@ function CreditCard() {
   const [selectedMonth, setSelectedMonth] = useState(() => toMonthKey(new Date()));
   const { data, isLoading, isLoadingError, refetch } = useCreditCard(selectedMonth);
   const { data: methods } = usePaymentMethods();
-  const { data: cashflow } = useCashFlow();
   const { data: paid } = usePaidBills();
   const { data: platforms } = usePlatforms();
   // The next bills always; a past month's own when one is chosen.
@@ -105,7 +103,7 @@ function CreditCard() {
   }, [ready]);
 
   const catalogById = useMemo(() => new Map((faces?.cards || []).map((c) => [c.id, c])), [faces]);
-  const cards = useMemo(() => buildCards({ dashboard: data, cashflow, methods, catalog: faces?.cards, paidBills: paid?.bills, bills: nextBills?.bills, monthBills: monthBills?.bills ?? (pastMonth ? [] : undefined) }), [data, cashflow, methods, faces, paid, nextBills, monthBills, pastMonth]);
+  const cards = useMemo(() => buildCards({ dashboard: data, methods, catalog: faces?.cards, paidBills: paid?.bills, bills: nextBills?.bills, monthBills: monthBills?.bills ?? (pastMonth ? [] : undefined) }), [data, methods, faces, paid, nextBills, monthBills, pastMonth]);
   const searching = store.trim().length > 0;
   const shown = useMemo(() => (searching ? rankForStore(cards, store) : sortCards(cards, page.sort, page.order)), [cards, searching, store, page.sort, page.order]);
   const suggestions = useMemo(() => storeSuggestions(methods, platforms), [methods, platforms]);

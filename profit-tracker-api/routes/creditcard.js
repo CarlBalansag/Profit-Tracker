@@ -4,6 +4,7 @@ const prisma = require('../prisma');
 const { z } = require('zod');
 const { computeCardDashboard } = require('../services/cardNetToPay');
 const { listCardBills } = require('../services/cardBills');
+const { cardLedger } = require('../services/cardLedger');
 const { recordCardPayment, setCardBill, removeCardPayment } = require('../services/cardBillWrites');
 const { queueCalendarFeed } = require('../services/calendarFeed');
 const { validateBody } = require('../middleware/validate');
@@ -15,13 +16,14 @@ const isAuthenticated = (req, res, next) => {
 };
 
 // GET /dashboard
-// Returns credit-card spending breakdown for the current calendar month.
+// Returns credit-card spending breakdown for a calendar month, plus each card's
+// statement, open cycle and estimated reselling balance as of today.
 // Only includes inventory purchased with PaymentMethod.type = 'Credit'.
 // The actual math lives in services/cardNetToPay.js, shared with the MCP
 // server's get_card_net_to_pay tool so the two never disagree.
 router.get('/dashboard', isAuthenticated, async (req, res, next) => {
   try {
-    const result = await computeCardDashboard(prisma, req.user.id, req.query.month);
+    const result = await computeCardDashboard(prisma, req.user.id, req.query.month, { today: resolveToday(req.query.today) });
     res.json(result);
   } catch (err) {
     next(err);
@@ -93,6 +95,14 @@ const answer = (work) => async (req, res, next) => {
     next(err);
   }
 };
+
+// GET /ledger/:cardId?today=YYYY-MM-DD
+// Every row behind one card's numbers, grouped by statement cycle.
+router.get('/ledger/:cardId', isAuthenticated, answer(async (req, res) => {
+  const ledger = await cardLedger(prisma, req.user.id, req.params.cardId, resolveToday(req.query.today));
+  if (!ledger) throw Object.assign(new Error('That card no longer exists.'), { status: 404 });
+  res.json(ledger);
+}));
 
 // GET /bills?month=YYYY-MM&today=YYYY-MM-DD
 // Every credit card's bills. Without month: the next one and any still open.

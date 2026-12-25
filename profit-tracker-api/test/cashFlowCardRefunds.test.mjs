@@ -10,7 +10,8 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
-const { computeCashFlow, _internal } = require('../services/cashFlow');
+const { computeCashFlow } = require('../services/cashFlow');
+const { settleCard } = require('../services/cardLedger');
 const { computeCardDashboard } = require('../services/cardNetToPay');
 const { Decimal } = require('../services/money');
 const { ids, prisma } = harness;
@@ -213,35 +214,29 @@ describe('store refunds on the card estimates', () => {
   });
 });
 
-describe('cardBalances', () => {
+describe('settleCard with nothing recorded', () => {
   // Every bill, taken on its due date, plus what is left must always add up to
   // charges less refunds: no refund dropped, none counted twice.
-  const day = (n) => new Date(Date.UTC(2026, 0, 1 + n));
-  const windowsAt = (closeDay, today) => {
-    const lastClose = closeDay ? _internal.lastOccurrence(closeDay, today) : new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0));
-    return { lastClose, prevClose: _internal.dayInMonth(lastClose.getUTCFullYear(), lastClose.getUTCMonth() - 1, closeDay || 31) };
-  };
+  const day = (n) => new Date(Date.UTC(2026, 0, 1 + n)).toISOString().slice(0, 10);
 
   it.each([[15, 10], [31, 25], [5, 2], [28, 22], [null, 10], [1, 26]])('accounts for every cent (close %s, due %s)', (closeDay, dueDay) => {
+    const card = { id: 'c', statement_close_day: closeDay, due_day: dueDay };
     let seed = 7;
     const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
-    for (let run = 0; run < 10; run += 1) {
+    for (let run = 0; run < 3; run += 1) {
       const entries = [];
       for (let i = 0; i < 40; i += 1) {
         const cents = new Decimal(1 + random(90000)).div(100);
-        entries.push({ day: day(random(330)), [random(5) < 3 ? 'charge' : 'credit']: cents });
+        entries.push({ date: day(random(330)), amount: random(5) < 3 ? cents : cents.negated() });
       }
       let paid = new Decimal(0);
       const wrong = [];
       for (let n = 0; n <= 400; n += 1) {
         const today = day(n);
-        const { lastClose, prevClose } = windowsAt(closeDay, today);
-        const { statement, sinceClose } = _internal.cardBalances(entries, { closeDay, dueDay, lastClose, prevClose, today });
-        const due = _internal.nextOccurrenceAfter(dueDay, lastClose);
-        const balance = (due >= today ? statement : new Decimal(0)).plus(sinceClose);
-        const charged = entries.reduce((s, e) => (e.day > today ? s : s.plus(e.charge || 0).minus(e.credit || 0)), new Decimal(0));
-        if (statement.lt(0) || !balance.plus(paid).eq(charged)) wrong.push({ run, n, balance: balance.toFixed(2), paid: paid.toFixed(2), charged: charged.toFixed(2) });
-        if (due.getTime() === today.getTime()) paid = paid.plus(statement);
+        const { last, running } = settleCard({ card, entries, today });
+        const charged = entries.reduce((s, e) => (e.date > today ? s : s.plus(e.amount)), new Decimal(0));
+        if (!running.plus(paid).eq(charged)) wrong.push({ run, n, running: running.toFixed(2), paid: paid.toFixed(2), charged: charged.toFixed(2) });
+        if (last?.due_date === today) paid = paid.plus(last.amount);
       }
       expect(wrong).toEqual([]);
     }

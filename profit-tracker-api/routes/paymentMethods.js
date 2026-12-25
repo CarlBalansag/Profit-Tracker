@@ -4,6 +4,7 @@ const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
 const { paymentMethod, reworkPrompt } = require('../validation/schemas');
 const { resolveRewardFields } = require('../services/cardRewards');
+const { LOW_LIMIT } = require('../services/cardLedger');
 const linkedCards = require('../services/linkedCards');
 const { queueCalendarFeed } = require('../services/calendarFeed');
 const activityLog = require('../services/activityLog');
@@ -37,7 +38,7 @@ const withCatalogFields = (rawBody) => linkedCards.withCatalogFields(prisma, raw
 // this page has no month selector (Card Tracker is where monthly detail lives).
 router.get('/', isAuthenticated, async (req, res, next) => {
   try {
-    const [storedMethods, inventories, labelSales] = await Promise.all([
+    const [storedMethods, inventories, labelSales, expenses] = await Promise.all([
       prisma.paymentMethod.findMany({ where: { user_id: req.user.id } }),
       prisma.inventory.findMany({
         where: { user_id: req.user.id, payment_method_id: { not: null }, ...COUNTING_PURCHASE_WHERE },
@@ -55,6 +56,10 @@ router.get('/', isAuthenticated, async (req, res, next) => {
         where: { inventory: { user_id: req.user.id }, sale_shipping_payment_method_id: { not: null } },
         select: { sale_shipping_payment_method_id: true, sale_shipping: true, status: true, workflow_status: true },
       }),
+      prisma.expense.findMany({
+        where: { user_id: req.user.id, payment_method_id: { not: null } },
+        select: { payment_method_id: true, amount: true },
+      }),
     ]);
     const methods = await autoUpdateFromCatalog(storedMethods, req.user.id);
     const spendByCard = {};
@@ -66,6 +71,10 @@ router.get('/', isAuthenticated, async (req, res, next) => {
       const prior = spendByCard[sale.sale_shipping_payment_method_id] || new Decimal(0);
       spendByCard[sale.sale_shipping_payment_method_id] = prior.plus(sale.sale_shipping || 0);
     }
+    for (const expense of expenses) {
+      const prior = spendByCard[expense.payment_method_id] || new Decimal(0);
+      spendByCard[expense.payment_method_id] = prior.plus(expense.amount || 0);
+    }
     const withSpend = methods.map(method => ({
       ...method,
       total_spend: (spendByCard[method.id] || new Decimal(0)).toDecimalPlaces(2).toNumber(),
@@ -76,12 +85,25 @@ router.get('/', isAuthenticated, async (req, res, next) => {
   }
 });
 
+// A limit can't be negative, and one under $100 is more likely a typo (5 for
+// 5000): it is saved only once the user confirms it, and only asked about when
+// it changes.
+function checkLimit(res, input, current = null) {
+  const limit = Number(input.credit_limit) || 0;
+  if (limit < 0) return res.status(400).json({ error: 'A credit limit can\'t be below $0.' });
+  if (limit > 0 && limit < LOW_LIMIT && limit !== Number(current) && input.confirm_low_limit !== true) {
+    return res.status(400).json({ error: `A $${limit} credit limit looks too low. Check it, or confirm it is right.`, code: 'LOW_CREDIT_LIMIT' });
+  }
+  return null;
+}
+
 // Label / catalog link fields, shared by POST and PUT. undefined = keep.
 const optionalText = (value, existingValue) => (value !== undefined ? (value || null) : existingValue);
 
 // POST new payment method
 router.post('/', isAuthenticated, validateBody(paymentMethod), async (req, res, next) => {
   try {
+    if (checkLimit(res, req.body)) return;
     const input = await withCatalogFields(req.body);
     const { name, type, preset_card_id, last4,
             statement_close_day, due_day, credit_limit, min_payment_pct, is_personal,
@@ -130,6 +152,7 @@ router.put('/:id', isAuthenticated, validateBody(paymentMethod), async (req, res
       return res.status(404).json({ error: 'Not found' });
     }
 
+    if (checkLimit(res, req.body, existing.credit_limit)) return;
     const input = await withCatalogFields(req.body);
     const { name, type, preset_card_id, last4, category_rates,
             statement_close_day, due_day, credit_limit, min_payment_pct, is_personal,
