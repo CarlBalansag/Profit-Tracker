@@ -216,6 +216,7 @@ describe('preview and commit (real Postgres)', () => {
 
     const rows = await db.inventory.findMany({ where: { import_batch_id: result.importId }, include: { sales: true }, orderBy: { created_at: 'asc' } });
     expect(rows.map((r) => r.product_name)).toEqual(added.map((g) => g.name));
+    expect(new Set(rows.map((r) => r.created_at.getTime())).size).toBe(1000);
     // After the purchase that was already there, even when it was just added.
     const before = await db.inventory.findFirst({ where: { import_batch_id: { not: result.importId } } });
     expect(rows[0].created_at.getTime()).toBeGreaterThan(before.created_at.getTime());

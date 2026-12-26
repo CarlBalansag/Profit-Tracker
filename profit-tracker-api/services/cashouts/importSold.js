@@ -612,7 +612,7 @@ async function commit(userId, { source, platformId, vendorId, paymentMethodId, g
       await tx.importBatch.delete({ where: { id: batch.id } });
       return { created, units, costNeeded, skipped, importId: null };
     }
-    // The purchases list sorts by when each was added, so these are a
+    // "Latest purchase" lookups go by when each was added, so these are a
     // millisecond apart, in the report's order, after everything already there.
     const newest = await tx.inventory.findFirst({ where: { user_id: userId }, orderBy: { created_at: 'desc' }, select: { created_at: true } });
     const firstAdded = Math.max(Date.now() - purchases.length, newest ? newest.created_at.getTime() + 1 : 0);
