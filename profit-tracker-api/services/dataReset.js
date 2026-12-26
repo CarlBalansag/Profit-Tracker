@@ -5,7 +5,7 @@
 // (LocalCredential, FirebaseIdentity and its sessions), ApiKey rows, and the
 // preferences stored on User. EbayPriceCache is shared by every user, so it is
 // not touched either.
-const cloudinary = require('cloudinary').v2;
+const getCloudinary = require('./cloudinary');
 const defaultPrisma = require('../prisma');
 const { dealsCache } = require('./cashouts/service');
 const { publishCalendarFeed } = require('./calendarFeed');
@@ -280,7 +280,7 @@ async function removeReceiptFiles(files) {
     while (queue.length) {
       const { publicId, resourceType, type } = queue.shift();
       try {
-        await cloudinary.uploader.destroy(publicId, { resource_type: resourceType, ...(type ? { type } : {}) });
+        await getCloudinary().uploader.destroy(publicId, { resource_type: resourceType, ...(type ? { type } : {}) });
       } catch (error) {
         failed += 1;
         console.error('[data-reset] receipt file not removed:', publicId, error.message);

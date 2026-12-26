@@ -6,14 +6,19 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
-const cloudinary = require('cloudinary').v2;
 const { privateRef, parsePrivateRef, belongsTo, receiptLink, withReceiptLink } = require('../services/privateReceipts');
 const { receiptFileFromUrl } = require('../services/dataReset');
 
 const FOLDER = 'profittracker/receipts/';
 const ref = (type, id, format = 'jpg', uuid = '9d2f') => privateRef({ resourceType: 'image', format, publicId: `${FOLDER}${type}_${id}_${uuid}` });
 
-beforeAll(() => cloudinary.config({ cloud_name: 'qa-cloud', api_key: '1234', api_secret: 'qa-secret' }));
+// The keys come from the environment on the first use, as on the server.
+const KEYS = { CLOUDINARY_CLOUD_NAME: 'qa-cloud', CLOUDINARY_API_KEY: '1234', CLOUDINARY_API_SECRET: 'qa-secret' };
+const keysBefore = Object.fromEntries(Object.keys(KEYS).map((name) => [name, process.env[name]]));
+beforeAll(() => { Object.assign(process.env, KEYS); });
+afterAll(() => {
+  for (const [name, value] of Object.entries(keysBefore)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+});
 
 describe('private receipt references', () => {
   it('round-trips, and only belongs to the item it was uploaded for', () => {
@@ -58,7 +63,6 @@ describe('private receipts over the API', () => {
   beforeAll(async () => {
     server = harness.app().listen(0, '127.0.0.1'); await new Promise((r) => server.once('listening', r)); base = `http://127.0.0.1:${server.address().port}`;
     // Loading the receipts route configures Cloudinary from (empty) env vars.
-    cloudinary.config({ cloud_name: 'qa-cloud', api_key: '1234', api_secret: 'qa-secret' });
   });
   afterAll(() => server.close());
   beforeEach(() => { harness.reset(); harness.db.user[0].schedule_c_enabled = true; });

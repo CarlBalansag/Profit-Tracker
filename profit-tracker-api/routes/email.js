@@ -674,7 +674,7 @@ router.post('/orders/:id/save-invoice', isAuthenticated, async (req, res, next) 
     if (!configured()) return notConfigured(res);
     const result = await saveInvoice(prisma, req.user.id, req.params.id, {
       openClient: (account) => openAccount(account, deps),
-      cloudinary: deps.cloudinary || require('cloudinary').v2,
+      cloudinary: deps.cloudinary || require('../services/cloudinary')(),
     });
     if (result.status !== 200) return res.status(result.status).json({ error: result.error });
     res.json(result);

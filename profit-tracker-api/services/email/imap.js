@@ -3,7 +3,6 @@
 // (envelopes). Nothing here can flag, move, delete, append or send mail, and
 // envelope fetches never set \Seen. The sync code only sees this interface,
 // so tests swap in a fake server without touching a real mailbox.
-const { ImapFlow } = require('imapflow');
 const { userError } = require('./hostCheck');
 
 const TIMEOUTS = { connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 60000 };
@@ -25,7 +24,8 @@ function friendlyError(err) {
 
 // target: { address, servername, port, user, pass }. `address` is the IP the
 // host check resolved; TLS still verifies the certificate against servername.
-async function openImap(target, { ImapClass = ImapFlow } = {}) {
+// imapflow loads on the first mailbox read, so the server starts sooner.
+async function openImap(target, { ImapClass = require('imapflow').ImapFlow } = {}) {
   const client = new ImapClass({
     host: target.address,
     servername: target.servername,

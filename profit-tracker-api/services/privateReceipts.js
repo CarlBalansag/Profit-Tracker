@@ -10,7 +10,7 @@
 // so a reference copied onto another record (expenses accept a client-sent
 // receipt_url) can't open someone else's file. Older receipts keep their
 // public https links and are returned unchanged.
-const cloudinary = require('cloudinary').v2;
+const getCloudinary = require('./cloudinary');
 
 const PREFIX = 'private:';
 const FOLDER = 'profittracker/receipts/';
@@ -45,7 +45,7 @@ function receiptLink(value, itemType, itemId, now = Date.now()) {
   const ref = parsePrivateRef(value);
   if (!belongsTo(ref, itemType, itemId)) return null;
   try {
-    return cloudinary.utils.private_download_url(ref.publicId, ref.format, {
+    return getCloudinary().utils.private_download_url(ref.publicId, ref.format, {
       resource_type: ref.resourceType, type: 'authenticated', expires_at: Math.floor(now / 1000) + LINK_SECONDS,
     });
   } catch {

@@ -7,8 +7,6 @@
 const express = require('express');
 const router = express.Router();
 const { z } = require('zod');
-const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
-const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const prisma = require('../prisma');
 const { decimal } = require('../services/money');
 const { listRefunds, recordRefund, removeRefund, fullRefund } = require('../services/refunds');
@@ -479,6 +477,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     + `Its AI guide (how the data works, the rules, and every tool) is at version ${aiGuide.AI_GUIDE_VERSION}. `
     + 'At the start of a session, before other tools, call get_ai_guide with no arguments: it returns the full guide the first time, '
     + 'and after that only what changed since this connection last read it (or that you are up to date).';
+  // The MCP packages load with the first AI request, so the server starts sooner.
+  const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
   const server = new McpServer({ name: 'profit-tracker', version: '1.0.0' }, { capabilities: {}, instructions });
   const notice = guideNotice(guideVersion);
   if (notice) {
@@ -3895,6 +3895,7 @@ router.post('/', async (req, res) => {
     // enableJsonResponse: none of these tools stream partial results or
     // server notifications mid-call, so a single JSON response per request
     // is simpler for clients than SSE.
+    const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
