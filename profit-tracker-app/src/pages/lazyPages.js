@@ -1,17 +1,21 @@
 import { createElement, lazy } from 'react';
+import { reloadForUpdate } from '../utils/reloadForUpdate';
 
 // Lazily loaded pages that can also be loaded ahead of time (hover prefetch,
 // idle prefetch). React.lazy alone shows its Suspense fallback the first time
 // a page renders even if its code was already fetched, so once preload() has
 // finished, the page renders directly with no fallback flash.
-function lazyWithPreload(factory) {
+export function lazyWithPreload(factory) {
   let loaded = null;
   let pending = null;
   const preload = () => {
-    pending ??= factory().then((module) => { loaded = module.default; return module; });
+    pending ??= factory().then(
+      (module) => { loaded = module.default; return module; },
+      (error) => { pending = null; throw error; }, // so opening the page tries again
+    );
     return pending;
   };
-  const LazyPage = lazy(preload);
+  const LazyPage = lazy(() => preload().catch(reloadForUpdate));
   const Page = (props) => createElement(loaded ?? LazyPage, props);
   Page.preload = preload;
   return Page;

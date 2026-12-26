@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import TransactionDetailModal from '../TransactionDetailModal';
+import { TransactionDetailDialog } from '../lazyDialogs';
 import { apiFetch, inventoryQuery, useBuyers, useInvalidate, usePaymentMethods, usePlatforms } from '../../hooks/useApi';
 import { TransactionDetailsContext } from '../../context/TransactionDetailsContext';
 import { findTransactionRow, transactionRow } from '../../utils/transactionRow';
@@ -39,7 +39,7 @@ function OpenDetails({ target, onClose }) {
 
   if (!row || failed) return null;
   return (
-    <TransactionDetailModal
+    <TransactionDetailDialog
       row={row}
       platforms={platforms}
       paymentMethods={paymentMethods}

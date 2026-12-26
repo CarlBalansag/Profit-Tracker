@@ -11,8 +11,8 @@ import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useAuth } from '../../context/AuthContext';
 import { SCHEDULE_C_ENABLED } from '../../config/features';
-import { CURRENT_VERSION } from '../../data/changelog';
-import VersionHistoryModal from '../VersionHistoryModal';
+import { CURRENT_VERSION } from '../../data/version';
+import { VersionHistoryDialog } from '../lazyDialogs';
 import ThemeSwitch from '../UI/ThemeSwitch';
 import AnimatedLogo from '../UI/AnimatedLogo';
 import PageSearch from './PageSearch';
@@ -411,7 +411,7 @@ const Sidebar = ({ isOpen, setIsOpen, isCollapsed: collapsedPref, setIsCollapsed
       </aside>
       {search}
 
-      <VersionHistoryModal open={showChangelog} onClose={() => setShowChangelog(false)} />
+      {showChangelog && <VersionHistoryDialog open onClose={() => setShowChangelog(false)} />}
     </>
   );
 };

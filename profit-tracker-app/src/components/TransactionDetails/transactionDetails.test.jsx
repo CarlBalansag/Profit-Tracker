@@ -78,18 +78,20 @@ describe('ItemNameButton', () => {
 });
 
 describe('TransactionDetailsProvider', () => {
-  it('opens the window with the row built from the loaded inventory list', () => {
+  it('opens the window with the row built from the loaded inventory list', async () => {
     mount(<ItemNameButton inventoryId="inv1" saleId="s1">Echo Dot</ItemNameButton>, { cached: [purchase] });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Echo Dot' }));
+    await screen.findByRole('dialog');
     expect(openedRow()).toEqual({ rawId: 'inv1', saleId: 's1', isSale: true, product: 'Echo Dot' });
     expect(screen.getByTestId('platforms')).toHaveTextContent('1');
     expect(mocks.apiFetch).not.toHaveBeenCalled();
   });
 
-  it('opens a purchase (no sale) as the purchase', () => {
+  it('opens a purchase (no sale) as the purchase', async () => {
     mount(<ItemNameButton inventoryId="inv1">Echo Dot</ItemNameButton>, { cached: [purchase] });
     fireEvent.click(screen.getByRole('button', { name: 'Echo Dot' }));
+    await screen.findByRole('dialog');
     expect(openedRow()).toMatchObject({ rawId: 'inv1', saleId: null, isSale: false });
   });
 
@@ -111,10 +113,10 @@ describe('TransactionDetailsProvider', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('refreshes the inventory after a save and closes', () => {
+  it('refreshes the inventory after a save and closes', async () => {
     mount(<ItemNameButton inventoryId="inv1">Echo Dot</ItemNameButton>, { cached: [purchase] });
     fireEvent.click(screen.getByRole('button', { name: 'Echo Dot' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
     expect(mocks.invalidateInventory).toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

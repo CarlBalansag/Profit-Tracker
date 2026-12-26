@@ -21,6 +21,8 @@ import {
 } from '../hooks/useApi';
 import { friendsMeQuery, friendsQuery } from '../hooks/useFriends';
 import * as Pages from '../pages/lazyPages';
+import { SHELL_DIALOGS } from '../components/lazyDialogs';
+import { CACHE_OWNER_KEY } from './persistedCache';
 
 // Hover prefetching: when the pointer rests on a nav link (or it gets focus
 // or a touch), load that page's code and the data it reads first, so the
@@ -35,42 +37,42 @@ const utcMonthKey = (date) => `${date.getUTCFullYear()}-${String(date.getUTCMont
 const localMonthKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`; // Calendar.jsx
 
 const PAGES = {
-  '/': { code: Pages.Dashboard.preload, data: () => [goalsQuery()] },
+  '/': { code: () => Pages.Dashboard.preload(), data: () => [goalsQuery()] },
   '/add-transaction': {
-    code: Pages.AddTransaction.preload,
+    code: () => Pages.AddTransaction.preload(),
     data: () => [buyersQuery(), paymentMethodsQuery(), platformsQuery(), productNamesQuery()],
   },
   '/add-sale': {
-    code: Pages.AddSale.preload,
+    code: () => Pages.AddSale.preload(),
     data: () => [inventoryQuery(), paymentMethodsQuery(), platformsQuery()],
   },
   '/transactions': {
-    code: Pages.Transactions.preload,
+    code: () => Pages.Transactions.preload(),
     data: () => [inventoryQuery(), buyersQuery(), paymentMethodsQuery(), platformsQuery()],
   },
-  '/inventory': { code: Pages.Inventory.preload, data: () => [inventoryQuery()] },
-  '/shipping': { code: Pages.Shipping.preload, data: () => [inventoryQuery(), salesQuery()] },
-  '/statuses': { code: Pages.Statuses.preload, data: () => [inventoryQuery(), salesQuery()] },
-  '/todos': { code: Pages.Todos.preload, data: () => [todosQuery()] },
-  '/friends': { code: Pages.Friends.preload, data: () => [friendsQuery(), friendsMeQuery()] },
-  '/expenses': { code: Pages.Expenses.preload, data: () => [expensesPageQuery(), paymentMethodsQuery()] },
-  '/schedule-c': { code: Pages.ScheduleC.preload, data: () => [] },
-  '/receipts': { code: Pages.Receipts.preload, data: () => [receiptsPageQuery()] },
-  '/invoices': { code: Pages.Invoices.preload, data: () => [] },
-  '/tax-exempt': { code: Pages.TaxExempt.preload, data: () => [inventoryQuery(), salesQuery()] },
-  '/analytics': { code: Pages.Analytics.preload, data: () => [dashboardQuery('All', 'All Time')] },
-  '/cashflow': { code: Pages.CashFlow.preload, data: () => [cashFlowQuery()] },
-  '/creditcard': { code: Pages.CreditCard.preload, data: () => [creditCardQuery(utcMonthKey(new Date()))] },
-  '/goals': { code: Pages.Goals.preload, data: () => [goalsQuery()] },
+  '/inventory': { code: () => Pages.Inventory.preload(), data: () => [inventoryQuery()] },
+  '/shipping': { code: () => Pages.Shipping.preload(), data: () => [inventoryQuery(), salesQuery()] },
+  '/statuses': { code: () => Pages.Statuses.preload(), data: () => [inventoryQuery(), salesQuery()] },
+  '/todos': { code: () => Pages.Todos.preload(), data: () => [todosQuery()] },
+  '/friends': { code: () => Pages.Friends.preload(), data: () => [friendsQuery(), friendsMeQuery()] },
+  '/expenses': { code: () => Pages.Expenses.preload(), data: () => [expensesPageQuery(), paymentMethodsQuery()] },
+  '/schedule-c': { code: () => Pages.ScheduleC.preload(), data: () => [] },
+  '/receipts': { code: () => Pages.Receipts.preload(), data: () => [receiptsPageQuery()] },
+  '/invoices': { code: () => Pages.Invoices.preload(), data: () => [] },
+  '/tax-exempt': { code: () => Pages.TaxExempt.preload(), data: () => [inventoryQuery(), salesQuery()] },
+  '/analytics': { code: () => Pages.Analytics.preload(), data: () => [dashboardQuery('All', 'All Time')] },
+  '/cashflow': { code: () => Pages.CashFlow.preload(), data: () => [cashFlowQuery()] },
+  '/creditcard': { code: () => Pages.CreditCard.preload(), data: () => [creditCardQuery(utcMonthKey(new Date()))] },
+  '/goals': { code: () => Pages.Goals.preload(), data: () => [goalsQuery()] },
   '/calendar': {
-    code: Pages.Calendar.preload,
+    code: () => Pages.Calendar.preload(),
     data: () => {
       const month = localMonthKey(new Date());
       return [calendarEventsQuery(month), calendarAutoEventsQuery(month)];
     },
   },
   '/cashout': {
-    code: Pages.Cashout.preload,
+    code: () => Pages.Cashout.preload(),
     data: () => [
       cashoutProvidersQuery(),
       cashoutConnectionsQuery(),
@@ -80,11 +82,11 @@ const PAGES = {
       platformsQuery(),
     ],
   },
-  '/settings': { code: Pages.Settings.preload, data: () => [] },
-  '/activity': { code: Pages.Activity.preload, data: () => [] },
-  '/automation': { code: Pages.Automation.preload, data: () => [] },
-  '/guide': { code: Pages.Guide.preload, data: () => [] },
-  '/report-issue': { code: Pages.ReportIssue.preload, data: () => [] },
+  '/settings': { code: () => Pages.Settings.preload(), data: () => [] },
+  '/activity': { code: () => Pages.Activity.preload(), data: () => [] },
+  '/automation': { code: () => Pages.Automation.preload(), data: () => [] },
+  '/guide': { code: () => Pages.Guide.preload(), data: () => [] },
+  '/report-issue': { code: () => Pages.ReportIssue.preload(), data: () => [] },
 };
 
 // Data fetched in the last 30 s isn't fetched again by a prefetch (pages
@@ -102,9 +104,23 @@ export function prefetchPage(queryClient, path) {
 }
 
 // Load every page's code (not data) once the browser is idle, so even a page
-// you click without hovering doesn't wait on its chunk.
+// you click without hovering doesn't wait on its chunk. The same goes for the
+// dialogs any page can open.
 export function prefetchAllPageCode() {
   Object.values(PAGES).forEach((page) => page.code().catch(() => {}));
+  SHELL_DIALOGS.forEach((dialog) => dialog.preload().catch(() => {}));
+}
+
+// Called as the app starts: downloads the page this address opens while the
+// sign-in check is still running, instead of after it. A signed-out visitor
+// (nobody's data saved here) gets the landing or sign-in page instead.
+export function preloadOpeningPage(path) {
+  let signedInBefore = false;
+  try { signedInBefore = Boolean(localStorage.getItem(CACHE_OWNER_KEY)); } catch { /* blocked storage: a visitor */ }
+  let load = signedInBefore ? PAGES[path]?.code : Pages.Login.preload;
+  if (path === '/welcome' || (path === '/' && !signedInBefore)) load = Pages.Landing.preload;
+  if (path === '/login') load = Pages.Login.preload;
+  load?.().catch(() => {}); // the page itself tries again when it opens
 }
 
 // The cheap data several pages share, preloaded once the app is idle so most

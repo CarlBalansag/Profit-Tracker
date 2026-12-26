@@ -3,10 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { ClipboardPen, Plus, Receipt, UserRound, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiFetch, useEmailOrderMutations, useEmailRuleMutations } from '../../hooks/useApi';
+import { reloadForUpdate } from '../../utils/reloadForUpdate';
 
 // The cash-out Log Purchase window lives with the Cash-out page; it is only
 // loaded when an order going to a cash-out is opened.
-const CashoutLogPurchase = lazy(() => import('../../pages/Cashout').then((m) => ({ default: m.LogPurchaseModal })));
+const CashoutLogPurchase = lazy(() => import('../../pages/Cashout').then((m) => ({ default: m.LogPurchaseModal }), reloadForUpdate));
 
 // "Log purchase" on a New Amazon Purchase To-Do: the order's details, filled in.
 // An order shipping to a cash-out (entry.email_order.cashout_connection_id)

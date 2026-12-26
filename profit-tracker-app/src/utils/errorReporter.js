@@ -6,7 +6,7 @@
 // This file never throws and never reports its own failures. A report the
 // server couldn't take (offline, server down) waits in localStorage and is
 // sent once the app reaches the server again.
-import { CURRENT_VERSION } from '../data/changelog';
+import { CURRENT_VERSION } from '../data/version';
 
 const API = import.meta.env.VITE_API_URL || '';
 const REPORT_PATH = '/api/error-reports';

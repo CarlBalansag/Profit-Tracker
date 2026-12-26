@@ -4,7 +4,7 @@ import { CheckCircle2, MessageSquareWarning, Send } from 'lucide-react';
 import { apiFetch } from '../hooks/useApi';
 import { inputCls } from '../utils/formHelpers';
 import { previousPage, recentErrors } from '../utils/errorReporter';
-import { CURRENT_VERSION } from '../data/changelog';
+import { CURRENT_VERSION } from '../data/version';
 import { pageList } from '../components/Layout/pageList';
 
 const MAX = 2000;

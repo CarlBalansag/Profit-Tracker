@@ -229,11 +229,16 @@ export const TutorialProvider = ({ children }) => {
   const next = useCallback(() => move(1), [move]);
   const back = useCallback(() => move(-1), [move]);
 
-  const finish = useCallback(async () => {
-    const wasApp = tourRef.current === 'app';
+  // Ends the tour without marking it as seen (its code couldn't be loaded).
+  const cancel = useCallback(() => {
     setActive(false);
     indexRef.current = 0;
     setStepIndex(0);
+  }, []);
+
+  const finish = useCallback(async () => {
+    const wasApp = tourRef.current === 'app';
+    cancel();
     // Only the first-run app tour is remembered on the account.
     if (!wasApp) return;
     try {
@@ -245,14 +250,14 @@ export const TutorialProvider = ({ children }) => {
     } catch {
       // non-critical — tutorial just won't be marked seen on server
     }
-  }, []);
+  }, [cancel]);
 
   const skip = finish;
 
   const currentStep = steps[stepIndex];
 
   return (
-    <TutorialContext.Provider value={{ active, start, next, back, finish, skip, stepIndex, currentStep, totalSteps: steps.length, tourId, onStep }}>
+    <TutorialContext.Provider value={{ active, start, next, back, finish, skip, cancel, stepIndex, currentStep, totalSteps: steps.length, tourId, onStep }}>
       {children}
     </TutorialContext.Provider>
   );
