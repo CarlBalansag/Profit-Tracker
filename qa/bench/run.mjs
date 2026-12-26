@@ -15,6 +15,7 @@ import os from 'node:os'
 import net from 'node:net'
 import zlib from 'node:zlib'
 import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { apiDir, appDir, requireApi, dataDir, cleanDir, copyExists, DB_NAME, DB_PASSWORD, SECRET_ENV_KEYS } from '../realcopy/common.mjs'
 
@@ -51,6 +52,18 @@ function apiEnv(url, port, extra = {}) {
 }
 const emptyDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pt-bench-'))
 const profileArgs = (name) => (flame ? ['--cpu-prof', `--cpu-prof-dir=${resultsDir}`, `--cpu-prof-name=${name}.cpuprofile`] : [])
+
+// The same records and numbers give the same mark, whatever order the database
+// returned equal rows in; a "just now" time in the answer doesn't count.
+function fingerprint(body) {
+  const plain = (value) => {
+    if (Array.isArray(value)) return value.map(plain).map((v) => JSON.stringify(v)).sort()
+    if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map((k) => [k, plain(value[k])]))
+    if (typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value) && Math.abs(Date.now() - Date.parse(value)) < 600000) return 'just now'
+    return value
+  }
+  return createHash('sha256').update(JSON.stringify(plain(JSON.parse(Buffer.from(body).toString('utf8'))))).digest('hex').slice(0, 16)
+}
 
 // ─── API startup ──────────────────────────────────────────────────────────────
 function startup(label) {
@@ -135,7 +148,7 @@ async function api(label) {
         const res = await fetch(base + route, { headers: { Cookie } })
         const body = await res.arrayBuffer()
         if (!res.ok) throw new Error(`${route.split('?')[0]} answered ${res.status}`)
-        return { ms: performance.now() - started, kb: body.byteLength / 1024 }
+        return { ms: performance.now() - started, kb: body.byteLength / 1024, mark: fingerprint(body) }
       }
       const usage = () => new Promise((resolve) => { child.once('message', resolve); child.send('usage') })
       return { get, usage }
@@ -155,6 +168,8 @@ async function api(label) {
         'slowest 5% (ms)': round(at(runs.map((r) => r.ms), 0.95)),
         'API CPU (ms)': round(((await server.usage()).cpuMs - cpu) / runs.length),
         'reply (KB)': round(runs[0].kb, 0),
+        // A fingerprint of the answer, so a speed-up that changes it shows.
+        reply: new Set(runs.map((r) => r.mark)).size === 1 ? runs[0].mark : 'changes every time',
       }
     }
     const hoverRuns = []
@@ -282,12 +297,15 @@ function compare(a, b) {
     }
   }
   walk(before.parts, after.parts, [])
+  const routes = Object.keys(before.parts?.api ?? {}).filter((name) => before.parts.api[name].reply && after.parts?.api?.[name]?.reply)
+  const different = routes.filter((name) => before.parts.api[name].reply !== after.parts.api[name].reply)
   console.log(`| Measured | ${a} | ${b} | change |\n|---|---|---|---|`)
   for (const [name, x, y] of rows) {
     const plain = /tests|^files|requests|queries|leaked/.test(name.split(' > ').at(-1))
     const change = x === y ? 'same' : plain || !x || !y ? `${x} → ${y}` : x > y ? `${round(x / y)}x less` : `${round(y / x)}x more`
     console.log(`| ${name} | ${x} | ${y} | ${change} |`)
   }
+  if (routes.length) console.log(different.length ? `\nDifferent answers: ${different.join(', ')}` : `\nAll ${routes.length} API answers are identical.`)
 }
 
 if (args.includes('--compare')) {
