@@ -32,7 +32,7 @@ const PARSEFILE_CSV = [
 
 beforeAll(async () => {
   const { url } = await createTestDatabase();
-  db = new PrismaClient({ datasources: { db: { url } } });
+  db = new PrismaClient({ datasources: { db: { url } }, log: [{ emit: 'event', level: 'query' }] });
   const prismaPath = require.resolve('../prisma.js');
   require.cache[prismaPath] = { id: prismaPath, filename: prismaPath, loaded: true, exports: db };
   importSold = require('../services/cashouts/importSold');
@@ -198,6 +198,49 @@ describe('preview and commit (real Postgres)', () => {
     await expect(importSold.commit(ME, { source: 'eb', platformId: ids.eb, groups: [] })).rejects.toThrow(/Nothing selected/);
     expect(await db.inventory.count()).toBe(0);
   });
+
+  // Purchases and sales are written in batches, so these cross a batch edge.
+  const many = (n) => Array.from({ length: n }, (_, i) => ({
+    name: `Item ${i}`, date: '2026-11-19', qty: 1 + (i % 3), unitPrice: (2000 + i) / 100, unitCost: i % 2 ? null : (1000 + i) / 100, refs: [`eb:many:${i}`], tracking: [`TBA33658171${1000 + i}`],
+  }));
+
+  it('saves a long report in batches, each sale on its own purchase, in the report\'s order', async () => {
+    const inserts = [];
+    db.$on('query', (e) => { if (/^INSERT INTO "public"."(Inventory|Sales)"/.test(e.query)) inserts.push(e.query); });
+    const groups = many(1001);
+    // One row was imported before: only that one is left out.
+    await importSold.commit(ME, { source: 'eb', platformId: ids.eb, groups: [groups[500]] });
+    const result = await importSold.commit(ME, { source: 'eb', platformId: ids.eb, vendorId: ids.store, groups });
+    const added = groups.filter((_, i) => i !== 500);
+    expect(result).toMatchObject({ created: 1000, skipped: 1, costNeeded: 500, units: added.reduce((n, g) => n + g.qty, 0) });
+
+    const rows = await db.inventory.findMany({ where: { import_batch_id: result.importId }, include: { sales: true }, orderBy: { created_at: 'asc' } });
+    expect(rows.map((r) => r.product_name)).toEqual(added.map((g) => g.name));
+    expect(new Set(rows.map((r) => r.created_at.getTime())).size).toBe(1000);
+    // After the purchase that was already there, even when it was just added.
+    const before = await db.inventory.findFirst({ where: { import_batch_id: { not: result.importId } } });
+    expect(rows[0].created_at.getTime()).toBeGreaterThan(before.created_at.getTime());
+    rows.forEach((r, i) => {
+      const g = added[i];
+      expect(r).toMatchObject({ qty_purchased: g.qty, qty_on_hand: 0, unit_purchase_cost: g.unitCost ?? 0, tracking_number: g.tracking[0], vendor_id: ids.store });
+      expect(Number(r.unit_purchase_cost_decimal)).toBe(g.unitCost ?? 0);
+      expect(r.sales).toHaveLength(1);
+      expect(r.sales[0]).toMatchObject({ quantity: g.qty, unit_price: g.unitPrice, import_refs: g.refs, tracking_number: g.tracking[0], platform_id: ids.eb });
+      expect(Number(r.sales[0].unit_price_decimal)).toBe(g.unitPrice);
+    });
+    const batch = await db.importBatch.findUnique({ where: { id: result.importId } });
+    expect(Number(batch.payout)).toBe(Math.round(added.reduce((n, g) => n + g.qty * g.unitPrice, 0) * 100) / 100);
+    // A few inserts, never one per purchase.
+    expect(inserts.length).toBeGreaterThan(0);
+    expect(inserts.length).toBeLessThan(20);
+  }, 60000);
+
+  it('saves nothing when a row in a later batch fails', async () => {
+    const groups = many(600);
+    groups[590].unitPrice = 1e18; // More than the database can hold.
+    await expect(importSold.commit(ME, { source: 'eb', platformId: ids.eb, groups })).rejects.toThrow();
+    expect([await db.inventory.count(), await db.sales.count(), await db.importBatch.count()]).toEqual([0, 0, 0]);
+  }, 60000);
 
   it('does not see another user\'s imports as already imported', async () => {
     const preview = await importSold.preview(ME, { source: 'eb', csv: EB_CSV });
