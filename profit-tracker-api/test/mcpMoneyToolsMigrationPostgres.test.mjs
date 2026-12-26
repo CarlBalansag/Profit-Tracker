@@ -3,42 +3,20 @@
 // nothing else about them changes.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const { PrismaClient } = createRequire(import.meta.url)('@prisma/client');
-let pg;
 let db;
 
-const freePort = () => new Promise((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject);
-  probe.listen(0, '127.0.0.1', () => {
-    const { port } = probe.address();
-    probe.close(() => resolve(port));
-  });
-});
-
 beforeAll(async () => {
-  const port = await freePort();
-  pg = new EmbeddedPostgres({ databaseDir: join(mkdtempSync(join(tmpdir(), 'profittracker-mcp-money-')), 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
-  await pg.createDatabase('mcp_money_qa');
-  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/mcp_money_qa`;
-  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-    cwd: join(import.meta.dirname, '..'), env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe',
-  });
+  const { url } = await createTestDatabase();
   db = new PrismaClient({ datasources: { db: { url } } });
 }, 120000);
 
 afterAll(async () => {
   await db?.$disconnect();
-  await pg?.stop();
 });
 
 // The migration's data steps, run over rows written the way they were before it.

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import EmbeddedPostgres from 'embedded-postgres';
+import { stopPostgres } from './setup/leaks.mjs';
 import { Client } from 'pg';
 
 // Runs the cancel_kind migration in a throwaway PostgreSQL engine against the
@@ -20,7 +21,7 @@ beforeAll(async () => {
   await client.connect();
   migration = await readFile(new URL('../prisma/migrations/20261201010000_inventory_cancel_kind/migration.sql', import.meta.url), 'utf8');
 }, 60000);
-afterAll(async () => { if (client) await client.end(); if (pg) await pg.stop(); });
+afterAll(async () => { if (client) await client.end(); await stopPostgres(pg); });
 
 beforeEach(async () => {
   await client.query(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;

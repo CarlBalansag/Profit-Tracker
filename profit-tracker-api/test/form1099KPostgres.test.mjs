@@ -3,25 +3,13 @@
 // SET NULL) without losing them, and Undo on that delete links them again.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma, server, base, user, market;
+let prisma, server, base, user, market;
 
-const freePort = async () => {
-  const socket = createServer();
-  await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
-  const { port } = socket.address();
-  await new Promise(resolve => socket.close(resolve));
-  return port;
-};
 const send = async (method, path, body) => {
   const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
@@ -29,19 +17,7 @@ const send = async (method, path, body) => {
 
 describe('1099-K forms on Postgres', () => {
   beforeAll(async () => {
-    const port = await freePort();
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-1099k-qa-'));
-    pg = new EmbeddedPostgres({
-      databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only',
-      persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {},
-    });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('form1099k_qa');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/form1099k_qa`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-      env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe',
-    });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
     user = await prisma.user.create({ data: { email: 'form1099k-qa@example.test', schedule_c_enabled: true } });
     market = await prisma.platform.create({ data: { user_id: user.id, name: 'QA Market', type: 'Marketplace' } });
@@ -64,7 +40,6 @@ describe('1099-K forms on Postgres', () => {
   afterAll(async () => {
     if (server) await new Promise(resolve => server.close(resolve));
     if (prisma) await prisma.$disconnect();
-    if (pg) await pg.stop();
   });
 
   it('saves a form, keeps it when its platform is deleted, and Undo relinks it', async () => {

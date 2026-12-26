@@ -3,16 +3,12 @@
 // line sent twice, and undo through real Decimals, dates and foreign keys.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
-let pg;
 let db;
 let writes;
 let bills;
@@ -20,25 +16,8 @@ let activityLog;
 let user;
 let card;
 
-const freePort = () => new Promise((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject);
-  probe.listen(0, '127.0.0.1', () => {
-    const { port } = probe.address();
-    probe.close(() => resolve(port));
-  });
-});
-
 beforeAll(async () => {
-  const port = await freePort();
-  pg = new EmbeddedPostgres({ databaseDir: join(mkdtempSync(join(tmpdir(), 'profittracker-card-bills-')), 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
-  await pg.createDatabase('card_bills_qa');
-  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/card_bills_qa`;
-  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-    cwd: join(import.meta.dirname, '..'), env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe',
-  });
+  const { url } = await createTestDatabase();
   db = new PrismaClient({ datasources: { db: { url } } });
   const path = require.resolve('../prisma.js');
   require.cache[path] = { id: path, filename: path, loaded: true, exports: db };
@@ -49,7 +28,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await db?.$disconnect();
-  await pg?.stop();
 });
 
 beforeEach(async () => {

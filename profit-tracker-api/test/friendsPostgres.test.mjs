@@ -4,12 +4,8 @@ process.env.FRIENDS_RATE_LIMIT = '100000';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { clearUserData, createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
@@ -17,36 +13,14 @@ const { PrismaClient } = require('@prisma/client');
 const OWNER = '00000000-0000-4000-8000-0000000000f1';
 const VIEWER = '00000000-0000-4000-8000-0000000000f2';
 const STRANGER = '00000000-0000-4000-8000-0000000000f3';
-let pg;
 let db;
 let server;
 let baseUrl;
 let currentUser = VIEWER;
 const sendToUser = vi.fn(async () => ({ sent: 1 }));
 
-const freePort = () => new Promise((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject);
-  probe.listen(0, '127.0.0.1', () => {
-    const { port } = probe.address();
-    probe.close(() => resolve(port));
-  });
-});
-
 beforeAll(async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'profittracker-friends-'));
-  const port = await freePort();
-  pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
-  await pg.createDatabase('friends_qa');
-  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/friends_qa`;
-  expect(new URL(url).hostname).toBe('127.0.0.1');
-  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-    cwd: join(import.meta.dirname, '..'),
-    env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url },
-    stdio: 'pipe',
-  });
+  const { url } = await createTestDatabase();
   db = new PrismaClient({ datasources: { db: { url } } });
   const prismaPath = require.resolve('../prisma.js');
   require.cache[prismaPath] = { id: prismaPath, filename: prismaPath, loaded: true, exports: db };
@@ -82,13 +56,12 @@ const request = async (method, path, body, as = currentUser) => {
 afterAll(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
   if (db) await db.$disconnect();
-  if (pg) await pg.stop();
 });
 
 beforeEach(async () => {
   currentUser = VIEWER;
   sendToUser.mockClear();
-  await db.$executeRaw`TRUNCATE "User" CASCADE`;
+  await clearUserData(db);
   await db.user.create({ data: { id: OWNER, username: 'owner-private', email: 'owner@example.invalid', handle: 'maya', display_name: 'Maya Chen' } });
   await db.user.create({ data: { id: VIEWER, username: 'viewer-private', email: 'viewer@example.invalid', handle: 'jordan', display_name: 'Jordan Reyes' } });
   await db.user.create({ data: { id: STRANGER, username: 'stranger-private', email: 'stranger@example.invalid', handle: 'dev', display_name: 'Dev Patel' } });

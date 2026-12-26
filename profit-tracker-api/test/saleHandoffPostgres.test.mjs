@@ -2,12 +2,7 @@
 // older sales with an empty list, and P4D's received items find a sale by it.
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
@@ -16,28 +11,13 @@ const { refreshSharedTracking } = require('../services/tracking');
 
 const FEDEX = '387200000148';
 const USPS = '9261290100000000000018';
-let pg; let prisma;
+let prisma;
 
 beforeAll(async () => {
-  const socket = createServer();
-  await new Promise((resolve) => socket.listen(0, '127.0.0.1', resolve));
-  const { port } = socket.address();
-  await new Promise((resolve) => socket.close(resolve));
-  const directory = await mkdtemp(join(tmpdir(), 'profittracker-handoff-qa-'));
-  pg = new EmbeddedPostgres({
-    databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only',
-    persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {},
-  });
-  await pg.initialise();
-  await pg.start();
-  await pg.createDatabase('handoff_qa');
-  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/handoff_qa`;
-  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-    env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe',
-  });
+  const { url } = await createTestDatabase();
   prisma = new PrismaClient({ datasources: { db: { url } } });
 }, 120000);
-afterAll(async () => { await prisma?.$disconnect(); await pg?.stop(); }, 60000);
+afterAll(async () => { await prisma?.$disconnect(); }, 60000);
 
 it('is stored, found by, and checked', async () => {
   const user = await prisma.user.create({ data: { username: 'handoff-qa', email: 'handoff@example.test' } });

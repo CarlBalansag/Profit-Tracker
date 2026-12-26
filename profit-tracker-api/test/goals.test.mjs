@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
-const { goalWindow, standing } = require('../services/goalProgress');
+const { goalsWithProgress, goalWindow, standing, withProgress } = require('../services/goalProgress');
 let server;
 let baseUrl;
 
@@ -152,6 +152,30 @@ describe('goal progress', () => {
     expect(goal.progress).toMatchObject({ current: 20, remaining: 30, pct: 40, from: '2026-11-01', to: '2026-11-30', days_left: 2, per_day: 15 });
     const moved = (await request('PUT', `/api/goals/${goal.id}?today=2026-11-29`, { manual_progress: 50 })).body;
     expect(moved.progress).toMatchObject({ current: 50, status: 'done' });
+  });
+});
+
+describe('goals over the same days', () => {
+  it('read the sales once and get the same numbers as on their own', async () => {
+    const inventory = { qty_purchased: 2, unit_purchase_cost: 40, cashback_rate: 5, cashback_earned: 4, purchase_date: new Date('2026-09-01') };
+    const sales = [
+      { sale_date: new Date('2026-12-03'), quantity: 1, unit_price: 70.1, commission_fee: 3.33, inventory },
+      { sale_date: new Date('2026-12-04'), quantity: 1, unit_price: 65, workflow_status: 'CANCELLED', inventory },
+    ];
+    let reads = 0;
+    const db = { sales: { findMany: async () => { reads += 1; return sales; } } };
+    const goals = ['netProfit', 'totalRevenue', 'unitsSold', 'roi', 'oldStock'].map((metric) => ({ id: metric, metric, target: 100, repeat: 'month' }));
+
+    const together = await goalsWithProgress(goals, 'me', '2026-12-10', db);
+    expect(reads).toBe(1);
+    expect(together.map((g) => g.progress.current)).toEqual([28.77, 66.77, 1, 71.93, 1]);
+
+    const alone = await Promise.all(goals.map((g) => withProgress(g, 'me', '2026-12-10', db)));
+    expect(together).toEqual(alone);
+
+    reads = 0;
+    await goalsWithProgress([goals[0], { ...goals[1], repeat: 'year' }, { ...goals[1], metric: 'cashoutPayouts' }], 'me', '2026-12-10', db);
+    expect(reads).toBe(3); // other days, or other sales: never shared
   });
 });
 

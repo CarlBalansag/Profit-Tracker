@@ -5,13 +5,8 @@
 // a tracking To-Do.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 import { passingAuth, readAllStores } from './fixtures/emails.mjs';
 
 const require = createRequire(import.meta.url);
@@ -22,17 +17,10 @@ const CSG_ORDER = '111-0000001-0000001';
 const TESTY_ORDER = '111-0000002-0000002';
 const SHIPPED_ORDER = '111-0000004-0000004';
 
-let pg, prisma, server, base, user, amazon, card, acct, conn, sync, listTodos, saveSettings, emailAccount;
+let prisma, server, base, user, amazon, card, acct, conn, sync, listTodos, saveSettings, emailAccount;
 let mailbox = [];
 let nextUid = 1;
 
-const freePort = async () => {
-  const socket = createServer();
-  await new Promise((r) => socket.listen(0, '127.0.0.1', r));
-  const { port } = socket.address();
-  await new Promise((r) => socket.close(r));
-  return port;
-};
 const send = async (method, path, body) => {
   const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
@@ -73,14 +61,7 @@ const purchase = (extra = {}) => ({
 describe('Amazon email flow with the scrubbed fixtures', () => {
   beforeAll(async () => {
     process.env.EMAIL_TOKEN_KEY = 'b'.repeat(64);
-    const port = await freePort();
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-amazonflow-qa-'));
-    pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('amazonflow_qa');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/amazonflow_qa`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe' });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
 
     user = await prisma.user.create({ data: { email: 'amazonflow-qa@example.test' } });
@@ -115,7 +96,6 @@ describe('Amazon email flow with the scrubbed fixtures', () => {
   afterAll(async () => {
     if (server) await new Promise((r) => server.close(r));
     await prisma?.$disconnect();
-    await pg?.stop();
   });
 
   // The steps build on each other, in order, like a user's day.

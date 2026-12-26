@@ -8,8 +8,12 @@ on:
 permissions:
   contents: read
 
+# Side by side, so a run takes as long as its slowest job instead of all of
+# them added up.
 jobs:
-  regression:
+  # Validate the migration chain applies cleanly to a fresh database --
+  # this is the exact class of failure that broke the Render deploy pipeline.
+  migrations:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -27,34 +31,71 @@ jobs:
     env:
       DATABASE_URL: postgresql://qa:local-test-only@127.0.0.1:5432/profittracker_qa
       DIRECT_URL: postgresql://qa:local-test-only@127.0.0.1:5432/profittracker_qa
+    defaults:
+      run:
+        working-directory: profit-tracker-api
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: |
-            profit-tracker-api/package-lock.json
-            profit-tracker-app/package-lock.json
-
-      # Validate the migration chain applies cleanly to a fresh database --
-      # this is the exact class of failure that broke the Render deploy pipeline.
+          cache-dependency-path: profit-tracker-api/package-lock.json
       - run: npm ci
-        working-directory: profit-tracker-api
       - run: npx prisma validate && npx prisma migrate deploy
-        working-directory: profit-tracker-api
-      # The test suite manages its own throwaway Postgres instances (via
-      # embedded-postgres) for tests that need a real database, so it does
-      # not depend on the service container above.
-      - run: npm test
-        working-directory: profit-tracker-api
 
+  # The database tests start one throwaway Postgres of their own
+  # (test/setup/postgresServer.mjs). A run that leaves a process behind fails.
+  api-tests:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://qa:not-used@127.0.0.1:1/not_used
+      DIRECT_URL: postgresql://qa:not-used@127.0.0.1:1/not_used
+    defaults:
+      run:
+        working-directory: profit-tracker-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: profit-tracker-api/package-lock.json
       - run: npm ci
+      - run: npm test
+
+  app-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1/2', '2/2']
+    defaults:
+      run:
         working-directory: profit-tracker-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: profit-tracker-app/package-lock.json
+      - run: npm ci
       # TODO: re-enable once the pre-existing lint errors (QA-25) are cleaned up.
       # - run: npm run lint
-      #   working-directory: profit-tracker-app
-      - run: npm test
+      - run: npm test -- --shard=${{ matrix.part }}
+
+  app-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
         working-directory: profit-tracker-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: profit-tracker-app/package-lock.json
+      - run: npm ci
       - run: npm run build
-        working-directory: profit-tracker-app

@@ -4,25 +4,13 @@
 // first answer back.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma, server, base, user, other, store, card, foreignStore;
+let prisma, server, base, user, other, store, card, foreignStore;
 
-const freePort = async () => {
-  const socket = createServer();
-  await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
-  const { port } = socket.address();
-  await new Promise(resolve => socket.close(resolve));
-  return port;
-};
 const send = async (method, path, body) => {
   const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
@@ -31,19 +19,7 @@ const count = () => prisma.inventory.count({ where: { user_id: user.id } });
 
 describe('one save per tap', () => {
   beforeAll(async () => {
-    const port = await freePort();
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-clientreq-qa-'));
-    pg = new EmbeddedPostgres({
-      databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only',
-      persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {},
-    });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('clientreq_qa');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/clientreq_qa`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-      env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe',
-    });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
     user = await prisma.user.create({ data: { email: 'clientreq-qa@example.test' } });
     other = await prisma.user.create({ data: { email: 'clientreq-other@example.test' } });
@@ -68,7 +44,6 @@ describe('one save per tap', () => {
   afterAll(async () => {
     if (server) await new Promise(resolve => server.close(resolve));
     if (prisma) await prisma.$disconnect();
-    if (pg) await pg.stop();
   });
 
   const R1 = '0b6f3f0e-1c2d-4e5f-8a9b-0c1d2e3f4a51';

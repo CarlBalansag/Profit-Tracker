@@ -68,15 +68,27 @@ async function salesIn(db, userId, from, toExclusive, { byPaidDate = false, cash
   return rows.map(exactSale).filter(isRealizedSale);
 }
 
+// salesIn for one request: goals over the same days (this month's profit and
+// this month's revenue) read those sales once. The rows are only read, never
+// changed, so sharing them is safe.
+function sharedSales(db, userId) {
+  const reads = new Map();
+  return (from, toExclusive, options = {}) => {
+    const key = JSON.stringify([from, toExclusive, Boolean(options.byPaidDate), Boolean(options.cashoutOnly)]);
+    if (!reads.has(key)) reads.set(key, salesIn(db, userId, from, toExclusive, options));
+    return reads.get(key);
+  };
+}
+
 // The current value of one goal over [from, toExclusive), as a Decimal.
-async function measure(db, userId, goal, from, toExclusive) {
+async function measure(db, userId, goal, from, toExclusive, loadSales = sharedSales(db, userId)) {
   const zero = new Decimal(0);
   switch (goal.metric) {
     case 'netProfit':
     case 'totalRevenue':
     case 'unitsSold':
     case 'roi': {
-      const sales = await salesIn(db, userId, from, toExclusive);
+      const sales = await loadSales(from, toExclusive);
       let revenue = zero; let cost = zero; let cashback = zero; let units = 0;
       for (const sale of sales) {
         const e = saleEconomics(sale.inventory, sale, effectiveCashbackRate(sale.inventory));
@@ -90,13 +102,13 @@ async function measure(db, userId, goal, from, toExclusive) {
       return cost.greaterThan(0) ? profit.div(cost).times(100) : zero;
     }
     case 'cashoutPayouts': {
-      const sales = await salesIn(db, userId, from, toExclusive, { byPaidDate: true, cashoutOnly: true });
+      const sales = await loadSales(from, toExclusive, { byPaidDate: true, cashoutOnly: true });
       return sales.reduce((sum, sale) => sum.plus(saleEconomics(sale.inventory, sale, 0).revenue), zero);
     }
     case 'oldStock': {
       // Units sold in the window that had been on hand at least stock_days.
       const days = goal.stock_days || DEFAULT_STOCK_DAYS;
-      const sales = await salesIn(db, userId, from, toExclusive);
+      const sales = await loadSales(from, toExclusive);
       return new Decimal(sales.reduce((n, sale) => {
         const bought = sale.inventory?.purchase_date ? new Date(sale.inventory.purchase_date) : null;
         const held = bought ? (new Date(sale.sale_date) - bought) / DAY : 0;
@@ -157,14 +169,14 @@ const round = (value, places) => Math.round(value * 10 ** places) / 10 ** places
 
 // One goal as the API sends it: its stored fields as plain numbers, plus
 // `progress` for the current window.
-async function withProgress(goal, userId, today, db = prisma) {
+async function withProgress(goal, userId, today, db = prisma, loadSales = undefined) {
   const { from, toExclusive } = goalWindow(goal, today);
   const t = utcDay(today);
   const daysTotal = Math.max(1, Math.round((toExclusive - from) / DAY));
   const started = t >= from;
   const daysLeft = !started ? daysTotal : Math.max(0, Math.round((toExclusive - t) / DAY));
   const places = UNIT(goal.metric) === 'count' && goal.metric !== 'custom' ? 0 : 2;
-  const current = started ? round((await measure(db, userId, goal, from, toExclusive)).toNumber(), places) : 0;
+  const current = started ? round((await measure(db, userId, goal, from, toExclusive, loadSales)).toNumber(), places) : 0;
   const target = num(goal.target);
   const remaining = target ? Math.max(0, round(target - current, 2)) : null;
   return {
@@ -201,7 +213,8 @@ async function withProgress(goal, userId, today, db = prisma) {
 }
 
 async function goalsWithProgress(goals, userId, today, db = prisma) {
-  return Promise.all(goals.map((goal) => withProgress(goal, userId, today, db)));
+  const loadSales = sharedSales(db, userId);
+  return Promise.all(goals.map((goal) => withProgress(goal, userId, today, db, loadSales)));
 }
 
 module.exports = { METRICS, REPEATS, COUNT_METRICS, UNIT, goalWindow, standing, withProgress, goalsWithProgress, measure, salesIn };

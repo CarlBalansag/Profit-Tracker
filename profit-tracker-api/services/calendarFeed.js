@@ -1,12 +1,6 @@
-const cloudinary = require('cloudinary').v2;
 const prisma = require('../prisma');
+const getCloudinary = require('./cloudinary');
 const { occurrences } = require('./reminders');
-
-cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET,
-});
 
 function toDateStr(value) {
   if (!value) return null;
@@ -123,7 +117,7 @@ async function publishCalendarFeed(userId, token) {
 
   try {
     const body = await buildCalendarFeed(userId);
-    await cloudinary.uploader.upload(`data:text/calendar;base64,${Buffer.from(body).toString('base64')}`, {
+    await getCloudinary().uploader.upload(`data:text/calendar;base64,${Buffer.from(body).toString('base64')}`, {
       resource_type: 'raw',
       public_id: `profittracker/calendar-feeds/${calendarToken}.ics`,
       overwrite: true,

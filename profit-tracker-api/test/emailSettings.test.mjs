@@ -1,34 +1,19 @@
 // Email settings: store switches, cash-out ship-to names, personal names.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma, user, other, mine, theirs, getSettings, saveSettings, syncAccount;
+let prisma, user, other, mine, theirs, getSettings, saveSettings, syncAccount;
 
 const connection = (userId) => prisma.cashoutConnection.create({ data: { user_id: userId, provider: 'ellie', encrypted_key: 'x', key_last4: '1234' } });
 
 describe('email settings', () => {
   beforeAll(async () => {
     process.env.EMAIL_TOKEN_KEY = 'c'.repeat(64);
-    const socket = createServer();
-    await new Promise((r) => socket.listen(0, '127.0.0.1', r));
-    const { port } = socket.address();
-    await new Promise((r) => socket.close(r));
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-email-settings-'));
-    pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('email_settings');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/email_settings`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe' });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
     user = await prisma.user.create({ data: { email: 'settings-qa@example.test' } });
     other = await prisma.user.create({ data: { email: 'settings-other@example.test' } });
@@ -39,7 +24,7 @@ describe('email settings', () => {
     ({ syncAccount } = require('../services/email/sync.js'));
   }, 120000);
 
-  afterAll(async () => { await prisma?.$disconnect(); await pg?.stop(); });
+  afterAll(async () => { await prisma?.$disconnect(); });
 
   it('starts with every store off (Amazon too), no names, and tracking To-Dos for cash-outs only', async () => {
     const s = await getSettings(prisma, user.id);

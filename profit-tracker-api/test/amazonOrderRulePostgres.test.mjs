@@ -3,26 +3,14 @@
 // add_purchase / log_cashout_purchase tools. Edits are never blocked.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma, server, base, user, amazon, walmart, card, cashoutPlatform, conn;
+let prisma, server, base, user, amazon, walmart, card, cashoutPlatform, conn;
 const MESSAGE = 'Amazon purchases need the order number (Your Orders > order details, e.g. 111-1234567-1234567) because email automation reads your Amazon emails.';
 
-const freePort = async () => {
-  const socket = createServer();
-  await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
-  const { port } = socket.address();
-  await new Promise(resolve => socket.close(resolve));
-  return port;
-};
 const send = async (method, path, body) => {
   const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
@@ -38,19 +26,7 @@ const callTool = async (name, args) => {
 
 describe('Amazon purchases need the order number', () => {
   beforeAll(async () => {
-    const port = await freePort();
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-amazonrule-qa-'));
-    pg = new EmbeddedPostgres({
-      databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only',
-      persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {},
-    });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('amazonrule_qa');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/amazonrule_qa`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-      env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe',
-    });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
     user = await prisma.user.create({ data: { email: 'amazonrule-qa@example.test' } });
     // Amazon starts off in the email settings; these tests have it turned on.
@@ -77,7 +53,6 @@ describe('Amazon purchases need the order number', () => {
   afterAll(async () => {
     if (server) await new Promise(resolve => server.close(resolve));
     if (prisma) await prisma.$disconnect();
-    if (pg) await pg.stop();
   });
 
   const connectEmail = () => prisma.emailAccount.create({ data: { user_id: user.id, provider: 'imap', preset: 'gmail', email_address: 'qa@example.test', sync_since: new Date('2026-01-01') } });

@@ -3,27 +3,15 @@
 // disconnect, disconnect-and-delete, the cron secret and concurrent syncs.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 import { mime, makePdf, mimeWithPdf, readAllStores } from './fixtures/emails.mjs';
 
 const require = createRequire(import.meta.url);
 readAllStores(require);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma, server, base, user, other, actingUser, router, sync;
+let prisma, server, base, user, other, actingUser, router, sync;
 
-const freePort = async () => {
-  const socket = createServer();
-  await new Promise((resolve) => socket.listen(0, '127.0.0.1', resolve));
-  const { port } = socket.address();
-  await new Promise((resolve) => socket.close(resolve));
-  return port;
-};
 const send = async (method, path, body) => {
   const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
@@ -91,19 +79,7 @@ describe('email connections on Postgres', () => {
   beforeAll(async () => {
     process.env.EMAIL_TOKEN_KEY = 'b'.repeat(64);
     process.env.EMAIL_SYNC_SECRET = 'cron-secret-qa';
-    const port = await freePort();
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-email-qa-'));
-    pg = new EmbeddedPostgres({
-      databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only',
-      persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {},
-    });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('email_qa');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/email_qa`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-      env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe',
-    });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
     user = await prisma.user.create({ data: { email: 'email-qa@example.test' } });
     other = await prisma.user.create({ data: { email: 'email-qa-other@example.test' } });
@@ -127,7 +103,6 @@ describe('email connections on Postgres', () => {
   afterAll(async () => {
     await new Promise((r) => server?.close(r));
     await prisma?.$disconnect();
-    await pg?.stop();
   });
 
   beforeEach(async () => {

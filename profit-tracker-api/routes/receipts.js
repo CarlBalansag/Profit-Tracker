@@ -2,17 +2,11 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../prisma');
 const { randomUUID } = require('node:crypto');
-const cloudinary = require('cloudinary').v2;
 const { validateBody } = require('../middleware/validate');
 const { attachReceipt, detachReceipt } = require('../validation/schemas');
 const { grossBatchCost } = require('../services/decimalFinance');
+const getCloudinary = require('../services/cloudinary');
 const { privateRef, isPrivateRef, receiptLink, withReceiptLink } = require('../services/privateReceipts');
-
-cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-  api_key:    process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET,
-});
 
 const isAuthenticated = (req, res, next) => {
   if (req.user) return next();
@@ -155,7 +149,7 @@ router.post('/attach', isAuthenticated, validateBody(attachReceipt), async (req,
     // receipt in place — a failed database write below must not leave the
     // item with no receipt at all. Stored privately ("authenticated"): only a
     // signed, short-lived link opens it, and the database keeps a reference.
-    const uploadResult = await cloudinary.uploader.upload(fileData, {
+    const uploadResult = await getCloudinary().uploader.upload(fileData, {
       folder: 'profittracker/receipts',
       resource_type: 'auto',  // handles images and PDFs
       type: 'authenticated',
@@ -183,7 +177,7 @@ router.post('/attach', isAuthenticated, validateBody(attachReceipt), async (req,
       // was never touched, so the item still has a working receipt_url.
       if (uploadResult.public_id) {
         try {
-          await cloudinary.uploader.destroy(uploadResult.public_id, {
+          await getCloudinary().uploader.destroy(uploadResult.public_id, {
             resource_type: uploadResult.resource_type || 'image',
             type: 'authenticated',
           });

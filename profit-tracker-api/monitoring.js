@@ -1,6 +1,7 @@
-const Sentry = require('@sentry/node');
-
 const enabled = Boolean(process.env.SENTRY_DSN);
+// A third of the server's start time, so it isn't loaded where error reporting
+// is off. Where it's on it must load first, before Express, to see every request.
+const Sentry = enabled ? require('@sentry/node') : null;
 
 // Tax, Schedule C and email requests carry a user's own financial details
 // (and, for email, a mail password). The SDK

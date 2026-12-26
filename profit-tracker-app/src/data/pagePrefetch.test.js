@@ -21,6 +21,12 @@ describe('prefetchPage', () => {
     expect(keys(inv)).toEqual(['["inventory"]']);
   });
 
+  it('asks for the goals alone on Goals, not the heavy Dashboard totals', () => {
+    const client = fakeClient();
+    prefetchPage(client, '/goals');
+    expect(keys(client)).toEqual(['["goals","progress"]']);
+  });
+
   it('never refetches data loaded in the last 30 seconds', () => {
     const client = fakeClient();
     prefetchPage(client, '/inventory');

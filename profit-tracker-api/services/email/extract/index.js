@@ -3,8 +3,9 @@
 //   2. the store's template (order-number format, subject lines)
 //   3. generic text reading (labelled amounts, tracking formats, card)
 // The raw email and its body are only held in memory while reading.
-const { simpleParser } = require('mailparser');
-const { convert } = require('html-to-text');
+// Loaded with the first email, so the server starts sooner.
+const simpleParser = (...args) => require('mailparser').simpleParser(...args);
+const convert = (...args) => require('html-to-text').convert(...args);
 const generic = require('./generic');
 const { fromSchemaOrg } = require('./schemaOrg');
 const { MERCHANTS } = require('./merchants');

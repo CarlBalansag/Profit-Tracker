@@ -4,27 +4,14 @@
 // On Hand are taken back by the repair pass. On Postgres.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma, automations, review, automation, tracking, user, p4d;
+let prisma, automations, review, automation, tracking, user, p4d;
 const SETTINGS = { updateShipping: true, returnReminders: false, homeState: 'CA' };
 const TRACKING = '1ZCASH0UT0000001';
-
-const freePort = async () => {
-  const socket = createServer();
-  await new Promise((r) => socket.listen(0, '127.0.0.1', r));
-  const { port } = socket.address();
-  await new Promise((r) => socket.close(r));
-  return port;
-};
 
 let n = 0;
 // A purchase on its way, its order email (delivered) linked to it, and
@@ -53,14 +40,7 @@ const reload = async ({ inv, sale }) => ({
 
 describe('cash-out deliveries from email', () => {
   beforeAll(async () => {
-    const port = await freePort();
-    const dir = await mkdtemp(join(tmpdir(), 'profittracker-cashout-delivery-qa-'));
-    pg = new EmbeddedPostgres({ databaseDir: join(dir, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('cashout_delivery_qa');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/cashout_delivery_qa`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe' });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
     require.cache[require.resolve('../prisma.js')] = { id: 'prisma', filename: require.resolve('../prisma.js'), loaded: true, exports: prisma };
     automations = require('../services/email/automations.js');
@@ -71,7 +51,6 @@ describe('cash-out deliveries from email', () => {
 
   afterAll(async () => {
     await prisma?.$disconnect();
-    await pg?.stop();
   });
 
   beforeEach(async () => {

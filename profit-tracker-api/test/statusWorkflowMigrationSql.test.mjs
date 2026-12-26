@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import EmbeddedPostgres from 'embedded-postgres';
+import { stopPostgres } from './setup/leaks.mjs';
 import { Client } from 'pg';
 
 // Runs the reviewed migration SQL in a throwaway PostgreSQL engine, the same
@@ -24,7 +25,7 @@ beforeAll(async () => {
   migration = await readFile(new URL('../prisma/migrations/20261001010000_add_status_workflow_columns/migration.sql', import.meta.url), 'utf8');
   changedAtMigration = await readFile(new URL('../prisma/migrations/20261003000000_add_status_changed_at/migration.sql', import.meta.url), 'utf8');
 }, 60000);
-afterAll(async () => { if (client) await client.end(); if (pg) await pg.stop(); });
+afterAll(async () => { if (client) await client.end(); await stopPostgres(pg); });
 
 beforeEach(async () => {
   // Pre-migration shapes, including the currency mirror columns and the

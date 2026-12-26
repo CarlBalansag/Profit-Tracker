@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import EmbeddedPostgres from 'embedded-postgres';
+import { stopPostgres } from './setup/leaks.mjs';
 import { Client } from 'pg';
 
 const harness = createRequire(import.meta.url)('../../qa/harness.cjs');
@@ -429,7 +430,7 @@ describe('add_transaction_notes migration SQL in an isolated PostgreSQL engine',
     client = new Client({ connectionString: `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/transaction_notes_qa` });
     await client.connect();
   }, 60000);
-  afterAll(async () => { if (client) await client.end(); if (pg) await pg.stop(); });
+  afterAll(async () => { if (client) await client.end(); await stopPostgres(pg); });
 
   it('creates the table and copies only non-blank legacy notes, owner taken from the purchase', async () => {
     await client.query(`

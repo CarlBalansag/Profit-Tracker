@@ -4,12 +4,13 @@
 //
 //   VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY  -- `npx web-push generate-vapid-keys`
 //   VAPID_SUBJECT                         -- "mailto:you@example.com" or an https URL
-const webpush = require('web-push');
+// Loaded when first used, so the server starts sooner.
+const webpush = () => require('web-push');
 const prisma = require('../prisma');
 
 let configured = null;
 // Tests swap the real sender for a fake (setSender).
-let sender = (subscription, body, options) => webpush.sendNotification(subscription, body, options);
+let sender = (subscription, body, options) => webpush().sendNotification(subscription, body, options);
 
 function pushConfig() {
   const publicKey = process.env.VAPID_PUBLIC_KEY?.trim();
@@ -17,14 +18,14 @@ function pushConfig() {
   const subject = process.env.VAPID_SUBJECT?.trim() || process.env.FRONTEND_URL?.trim();
   if (!publicKey || !privateKey || !subject) return { enabled: false, publicKey: null };
   if (configured !== `${publicKey}|${subject}`) {
-    webpush.setVapidDetails(subject, publicKey, privateKey);
+    webpush().setVapidDetails(subject, publicKey, privateKey);
     configured = `${publicKey}|${subject}`;
   }
   return { enabled: true, publicKey };
 }
 
 function setSender(fn) {
-  sender = fn || ((subscription, body, options) => webpush.sendNotification(subscription, body, options));
+  sender = fn || ((subscription, body, options) => webpush().sendNotification(subscription, body, options));
 }
 
 // The push service says this device is gone for good.
