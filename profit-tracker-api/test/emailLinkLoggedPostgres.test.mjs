@@ -1,27 +1,15 @@
 // A logged purchase links its email order right away and pulls it back from Personal.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 import { readAllStores } from './fixtures/emails.mjs';
 
 const require = createRequire(import.meta.url);
 readAllStores(require);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma, server, base, user, amazon, walmart, card, acctA, acctB, linkLogged, sync;
+let prisma, server, base, user, amazon, walmart, card, acctA, acctB, linkLogged, sync;
 
-const freePort = async () => {
-  const socket = createServer();
-  await new Promise((r) => socket.listen(0, '127.0.0.1', r));
-  const { port } = socket.address();
-  await new Promise((r) => socket.close(r));
-  return port;
-};
 const send = async (method, path, body) => {
   const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
@@ -35,14 +23,7 @@ const matches = (o) => prisma.emailMatch.findMany({ where: { order_id: o.id } })
 
 describe('a logged purchase links its email order', () => {
   beforeAll(async () => {
-    const port = await freePort();
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-linklogged-'));
-    pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('linklogged_qa');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/linklogged_qa`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe' });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
     user = await prisma.user.create({ data: { email: 'linklogged-qa@example.test' } });
     amazon = await prisma.platform.create({ data: { user_id: user.id, name: 'Amazon', type: 'VENDOR' } });
@@ -69,7 +50,6 @@ describe('a logged purchase links its email order', () => {
   afterAll(async () => {
     if (server) await new Promise((r) => server.close(r));
     await prisma?.$disconnect();
-    await pg?.stop();
   });
 
   beforeEach(async () => {

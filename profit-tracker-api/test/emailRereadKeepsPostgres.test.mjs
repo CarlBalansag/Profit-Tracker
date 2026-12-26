@@ -5,13 +5,8 @@
 // failed, as before.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 import { passingAuth, readAllStores } from './fixtures/emails.mjs';
 
 const require = createRequire(import.meta.url);
@@ -20,19 +15,12 @@ const { PrismaClient } = require('@prisma/client');
 
 const CSG_ORDER = '111-0000001-0000001';
 
-let pg, prisma, user, amazon, sync, emailAccount;
+let prisma, user, amazon, sync, emailAccount;
 let mailbox = [];
 let nextUid = 1;
 let calls = { open: [], find: [], fetch: [] };
 let brokenFolders = new Set();
 
-const freePort = async () => {
-  const socket = createServer();
-  await new Promise((r) => socket.listen(0, '127.0.0.1', r));
-  const { port } = socket.address();
-  await new Promise((r) => socket.close(r));
-  return port;
-};
 const fixtureText = (name) => readFileSync(new URL(`./fixtures/amazon/${name}.eml`, import.meta.url), 'utf8');
 const fromOf = (text) => (text.match(/^From:.*<([^>]+)>/m) || [])[1];
 const deliver = (name) => {
@@ -68,14 +56,7 @@ const orderOf = (number) => prisma.emailOrder.findFirst({ where: { user_id: user
 describe('an email read again that can no longer be fetched', () => {
   beforeAll(async () => {
     process.env.EMAIL_TOKEN_KEY = 'b'.repeat(64);
-    const port = await freePort();
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-emailreread-qa-'));
-    pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('emailreread_qa');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/emailreread_qa`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe' });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
 
     user = await prisma.user.create({ data: { email: 'emailreread-qa@example.test' } });
@@ -91,7 +72,6 @@ describe('an email read again that can no longer be fetched', () => {
 
   afterAll(async () => {
     await prisma?.$disconnect();
-    await pg?.stop();
   });
 
   let parent, order, match, purchase;

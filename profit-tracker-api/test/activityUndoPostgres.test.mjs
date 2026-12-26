@@ -3,46 +3,19 @@
 // row locks or foreign keys, which is exactly where a restore could break.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { clearUserData, createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 
 const ME = '00000000-0000-4000-8000-0000000000a1';
-let pg;
 let db;
 let activityLog;
 let statusTransitions;
 let refunds;
 
-const freePort = () => new Promise((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject);
-  probe.listen(0, '127.0.0.1', () => {
-    const { port } = probe.address();
-    probe.close(() => resolve(port));
-  });
-});
-
 beforeAll(async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'profittracker-activity-'));
-  const port = await freePort();
-  pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
-  await pg.createDatabase('activity_qa');
-  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/activity_qa`;
-  expect(new URL(url).hostname).toBe('127.0.0.1');
-  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-    cwd: join(import.meta.dirname, '..'),
-    env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url },
-    stdio: 'pipe',
-  });
+  const { url } = await createTestDatabase();
   db = new PrismaClient({ datasources: { db: { url } } });
   // The services share ../prisma.js; point it at this database before loading them.
   const prismaPath = require.resolve('../prisma.js');
@@ -54,13 +27,12 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (db) await db.$disconnect();
-  if (pg) await pg.stop();
 });
 
 let invId;
 let saleId;
 beforeEach(async () => {
-  await db.$executeRaw`TRUNCATE "User" CASCADE`;
+  await clearUserData(db);
   await db.user.create({ data: { id: ME, username: 'activity-qa', email: 'activity-qa@example.invalid' } });
   const inv = await db.inventory.create({
     data: {

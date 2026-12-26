@@ -5,12 +5,7 @@
 // the Schedule C switch, data reset) that undo refuses.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { clearUserData, createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
@@ -18,37 +13,15 @@ const { PrismaClient } = require('@prisma/client');
 const ME = '00000000-0000-4000-8000-0000000000c1';
 const OTHER = '00000000-0000-4000-8000-0000000000c2';
 const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-let pg;
 let db;
 let server;
 let baseUrl;
 let currentUser = ME;
 let encryptKey;
 
-const freePort = () => new Promise((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject);
-  probe.listen(0, '127.0.0.1', () => {
-    const { port } = probe.address();
-    probe.close(() => resolve(port));
-  });
-});
-
 beforeAll(async () => {
   process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
-  const directory = mkdtempSync(join(tmpdir(), 'profittracker-activity-setup2-'));
-  const port = await freePort();
-  pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
-  await pg.createDatabase('activity_setup2_qa');
-  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/activity_setup2_qa`;
-  expect(new URL(url).hostname).toBe('127.0.0.1');
-  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-    cwd: join(import.meta.dirname, '..'),
-    env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url },
-    stdio: 'pipe',
-  });
+  const { url } = await createTestDatabase();
   db = new PrismaClient({ datasources: { db: { url } } });
   const prismaPath = require.resolve('../prisma.js');
   require.cache[prismaPath] = { id: prismaPath, filename: prismaPath, loaded: true, exports: db };
@@ -76,7 +49,6 @@ beforeAll(async () => {
 afterAll(async () => {
   if (server) server.close();
   if (db) await db.$disconnect();
-  if (pg) await pg.stop();
 });
 
 const call = async (method, path, body) => {
@@ -94,7 +66,7 @@ const latest = () => db.activityLog.findFirst({ where: { user_id: ME }, orderBy:
 let ids;
 beforeEach(async () => {
   currentUser = ME;
-  await db.$executeRaw`TRUNCATE "User" CASCADE`;
+  await clearUserData(db);
   await db.user.create({ data: { id: ME, username: 'setup2-qa', email: 'setup2-qa@example.invalid' } });
   await db.user.create({ data: { id: OTHER, username: 'setup2-qa-2', email: 'setup2-qa-2@example.invalid' } });
   const platform = await db.platform.create({ data: { user_id: ME, name: 'Cashout co', type: 'Cashout', fee_pct: 0 } });

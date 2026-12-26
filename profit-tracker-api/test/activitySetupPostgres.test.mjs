@@ -5,47 +5,20 @@
 // sale label (ON DELETE SET NULL), and undo has to put all of that back.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { clearUserData, createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 
 const ME = '00000000-0000-4000-8000-0000000000b1';
 const OTHER = '00000000-0000-4000-8000-0000000000b2';
-let pg;
 let db;
 let server;
 let baseUrl;
 let currentUser = ME;
 
-const freePort = () => new Promise((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject);
-  probe.listen(0, '127.0.0.1', () => {
-    const { port } = probe.address();
-    probe.close(() => resolve(port));
-  });
-});
-
 beforeAll(async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'profittracker-activity-setup-'));
-  const port = await freePort();
-  pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
-  await pg.createDatabase('activity_setup_qa');
-  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/activity_setup_qa`;
-  expect(new URL(url).hostname).toBe('127.0.0.1');
-  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-    cwd: join(import.meta.dirname, '..'),
-    env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url },
-    stdio: 'pipe',
-  });
+  const { url } = await createTestDatabase();
   db = new PrismaClient({ datasources: { db: { url } } });
   // Routes and services share ../prisma.js; point it at this database first.
   const prismaPath = require.resolve('../prisma.js');
@@ -72,7 +45,6 @@ beforeAll(async () => {
 afterAll(async () => {
   if (server) server.close();
   if (db) await db.$disconnect();
-  if (pg) await pg.stop();
 });
 
 const call = async (method, path, body) => {
@@ -90,7 +62,7 @@ const latest = () => db.activityLog.findFirst({ where: { user_id: ME }, orderBy:
 let ids;
 beforeEach(async () => {
   currentUser = ME;
-  await db.$executeRaw`TRUNCATE "User" CASCADE`;
+  await clearUserData(db);
   await db.user.create({ data: { id: ME, username: 'setup-qa', email: 'setup-qa@example.invalid' } });
   await db.user.create({ data: { id: OTHER, username: 'setup-qa-2', email: 'setup-qa-2@example.invalid' } });
   const card = await db.paymentMethod.create({

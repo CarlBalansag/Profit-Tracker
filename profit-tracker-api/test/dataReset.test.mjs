@@ -1,11 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { clearUserData, createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const harness = require('../../qa/harness.cjs');
@@ -139,17 +134,7 @@ describe('POST /api/data-reset', () => {
 describe('resetUserData on a real database', () => {
   const ME = '00000000-0000-4000-8000-000000000001';
   const OTHER = '00000000-0000-4000-8000-000000000002';
-  let pg;
   let db;
-
-  const freePort = () => new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
 
   // One of every user-owned record, all linked the way the app links them.
   async function seedUser(id, label) {
@@ -276,30 +261,18 @@ describe('resetUserData on a real database', () => {
   }
 
   beforeAll(async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'profittracker-data-reset-'));
-    const port = await freePort();
-    pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: false, onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('data_reset_qa');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/data_reset_qa`;
-    expect(new URL(url).hostname).toBe('127.0.0.1');
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'db', 'push', '--skip-generate'], {
-      cwd: join(import.meta.dirname, '..'),
-      env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url },
-      stdio: 'pipe',
-    });
+    const { url } = await createTestDatabase();
     db = new PrismaClient({ datasources: { db: { url } } });
   }, 120000);
 
   afterAll(async () => {
     if (db) await db.$disconnect();
-    if (pg) await pg.stop();
   });
 
   beforeEach(async () => {
     process.env.CLOUDINARY_CLOUD_NAME = CLOUD;
-    await db.$executeRaw`TRUNCATE "User", ebay_price_cache CASCADE`;
+    await clearUserData(db);
+    await db.ebayPriceCache.deleteMany();
     await db.ebayPriceCache.create({ data: { product_name: 'shared', last_sold_price: 1 } });
     await seedUser(ME, 'me');
     await seedUser(OTHER, 'other');
@@ -413,7 +386,7 @@ describe('resetUserData on a real database', () => {
   it('holds back a purchase saved during a reset until the reset has finished', async () => {
     const reset = resetUserData(ME, 'transactions', db);
     await vi.waitFor(async () => {
-      const [{ n }] = await db.$queryRaw`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'transactionid' AND granted`;
+      const [{ n }] = await db.$queryRaw`SELECT count(*)::int AS n FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE datname = current_database() AND locktype = 'transactionid' AND granted`;
       expect(n).toBeGreaterThan(0);
     }, { interval: 1 });
     const save = db.inventory.create({ data: {

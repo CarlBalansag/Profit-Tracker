@@ -239,7 +239,8 @@ function vitest(files) {
         files: rows.length,
         'tests passed': sum(rows, 'passed'),
         'tests not passed': sum(rows, 'tests') - sum(rows, 'passed'),
-        failedFiles: rows.filter((r) => r.failed).map((r) => r.file),
+        slowestFiles: [...rows].sort((x, y) => y.totalMs - x.totalMs).slice(0, 8).map((r) => `${r.file}: ${round(r.totalMs / 1000)} s, ${round(r.setupMs / 1000)} s of it setup`),
+        failedFiles: rows.filter((r) => r.failed).map((r) => `${r.file}: ${r.error ?? 'a test failed'}`),
       })
     })
   })
@@ -283,7 +284,7 @@ function compare(a, b) {
   walk(before.parts, after.parts, [])
   console.log(`| Measured | ${a} | ${b} | change |\n|---|---|---|---|`)
   for (const [name, x, y] of rows) {
-    const plain = /tests|files$|requests|queries|leaked/.test(name)
+    const plain = /tests|^files|requests|queries|leaked/.test(name.split(' > ').at(-1))
     const change = x === y ? 'same' : plain || !x || !y ? `${x} → ${y}` : x > y ? `${round(x / y)}x less` : `${round(y / x)}x more`
     console.log(`| ${name} | ${x} | ${y} | ${change} |`)
   }

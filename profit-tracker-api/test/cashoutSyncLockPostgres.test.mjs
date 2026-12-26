@@ -6,42 +6,15 @@
 // turns away an overlapping run.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
-let pg;
 let db;
 let scheduler;
 
-const freePort = () => new Promise((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject);
-  probe.listen(0, '127.0.0.1', () => {
-    const { port } = probe.address();
-    probe.close(() => resolve(port));
-  });
-});
-
 beforeAll(async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'profittracker-synclock-'));
-  const port = await freePort();
-  pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
-  await pg.createDatabase('synclock_qa');
-  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/synclock_qa`;
-  expect(new URL(url).hostname).toBe('127.0.0.1');
-  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-    cwd: join(import.meta.dirname, '..'),
-    env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url },
-    stdio: 'pipe',
-  });
+  const { url } = await createTestDatabase();
   db = new PrismaClient({ datasources: { db: { url: `${url}?connection_limit=5` } } });
   const prismaPath = require.resolve('../prisma.js');
   require.cache[prismaPath] = { id: prismaPath, filename: prismaPath, loaded: true, exports: db };
@@ -50,7 +23,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (db) await db.$disconnect();
-  if (pg) await pg.stop();
 });
 
 const LOCK_ID = 948273615;
@@ -63,7 +35,7 @@ describe('scheduled cashout sync lock', () => {
       expect(result.status).not.toBe('locked');
       expect(result).toMatchObject({ total: 0, synced: 0 });
     }
-    const held = await db.$queryRaw`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND objid = ${LOCK_ID}`;
+    const held = await db.$queryRaw`SELECT count(*)::int AS n FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE datname = current_database() AND locktype = 'advisory' AND objid = ${LOCK_ID}`;
     expect(held[0].n).toBe(0);
   });
 

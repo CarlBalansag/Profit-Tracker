@@ -21,6 +21,7 @@ export default class SetupReporter {
         tests: file.tasks.reduce((sum, t) => sum + count(t), 0),
         passed: file.tasks.reduce((sum, t) => sum + count(t, 'pass'), 0),
         failed: file.result?.state === 'fail',
+        error: file.result?.errors?.[0]?.message?.split('\n')[0],
       }
     })
     fs.writeFileSync(process.env.BENCH_TESTS_OUT, JSON.stringify(rows))

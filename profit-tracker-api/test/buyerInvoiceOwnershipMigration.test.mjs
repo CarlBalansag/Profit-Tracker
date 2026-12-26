@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import EmbeddedPostgres from 'embedded-postgres';
+import { stopPostgres } from './setup/leaks.mjs';
 import { Client } from 'pg';
 
 let pg, client, migration;
@@ -18,7 +19,7 @@ beforeAll(async () => {
   client = new Client({ connectionString: url }); await client.connect();
   migration = await readFile(new URL('../prisma/migrations/20260929010000_buyer_invoice_ownership/migration.sql', import.meta.url), 'utf8');
 }, 60000);
-afterAll(async () => { if (client) await client.end(); if (pg) await pg.stop(); });
+afterAll(async () => { if (client) await client.end(); await stopPostgres(pg); });
 beforeEach(async () => {
   // Recreate the pre-migration table shapes from scratch each test, then apply
   // the actual reviewed migration SQL — mirrors main's own migration test

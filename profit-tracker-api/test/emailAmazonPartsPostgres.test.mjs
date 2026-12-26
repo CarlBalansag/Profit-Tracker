@@ -1,20 +1,15 @@
 // Several Amazon orders in one email: sibling rows, no duplicates, cleanup.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 import { passingAuth, readAllStores } from './fixtures/emails.mjs';
 
 const require = createRequire(import.meta.url);
 readAllStores(require);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma, user, sync, account;
+let prisma, user, sync, account;
 let mailbox = [];
 
 const fixture = (name) => {
@@ -38,24 +33,14 @@ const run = () => sync.syncAccount(account.id, { open: fakeOpen, resolve });
 describe('several Amazon orders in one email', () => {
   beforeAll(async () => {
     process.env.EMAIL_TOKEN_KEY = 'b'.repeat(64);
-    const socket = createServer();
-    await new Promise((r) => socket.listen(0, '127.0.0.1', r));
-    const { port } = socket.address();
-    await new Promise((r) => socket.close(r));
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-email-parts-'));
-    pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('email_parts');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/email_parts`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe' });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
     user = await prisma.user.create({ data: { email: 'parts-qa@example.test' } });
     require.cache[require.resolve('../prisma.js')] = { id: 'prisma', filename: require.resolve('../prisma.js'), loaded: true, exports: prisma };
     sync = require('../services/email/sync.js');
   }, 120000);
 
-  afterAll(async () => { await prisma?.$disconnect(); await pg?.stop(); });
+  afterAll(async () => { await prisma?.$disconnect(); });
 
   beforeEach(async () => {
     await prisma.emailMessage.deleteMany({});

@@ -1,11 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp, readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { readFile } from 'node:fs/promises';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 const express = require('express');
@@ -15,7 +11,7 @@ const { firebaseConfig } = require('../services/firebase');
 const { hashPassword } = require('../services/passwords');
 const { approve } = require('../scripts/approveFirebaseMigration');
 const { disable } = require('../scripts/disableFirebaseAccount');
-let pg, prisma, server, base, config, provider, auth, users, privateHash;
+let prisma, server, base, config, provider, auth, users, privateHash;
 let providerFailure, claimsOverrides, cookieSequence = 0, sessionWriteFailure, cookieFailure, revokeFailure;
 const claimsByCookie = new Map();
 // The checkRevoked flag of every verifySessionCookie call, and cookies Firebase
@@ -26,13 +22,7 @@ const privatePassword = 'private existing test password';
 const project = 'demo-profittracker';
 const userClaims = uid => ({ uid, aud: project, iss: `https://securetoken.google.com/${project}`, email: `${uid}@example.test`, email_verified: true, auth_time: Date.now() / 1000 });
 beforeAll(async () => {
-  const socket = createServer(); await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
-  const port = socket.address().port; await new Promise(resolve => socket.close(resolve));
-  const directory = await mkdtemp(join(tmpdir(), 'profittracker-firebase-qa-'));
-  pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: true, onLog: () => {}, onError: () => {} });
-  await pg.initialise(); await pg.start(); await pg.createDatabase('firebase_qa');
-  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/firebase_qa`;
-  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'db', 'push', '--skip-generate'], { env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe' });
+  const { url } = await createTestDatabase();
   prisma = new PrismaClient({ datasources: { db: { url } } });
   const preserved = await prisma.user.create({ data: { email: 'migration-preserved@example.test', payment_methods: { create: { name: 'Migration preserved', type: 'CREDIT_CARD' } } } });
   const before = await prisma.paymentMethod.findMany();
@@ -48,7 +38,7 @@ beforeAll(async () => {
   expect(await prisma.paymentMethod.findMany()).toEqual(before);
   privateHash = await hashPassword(privatePassword);
 }, 60000);
-afterAll(async () => { if (server) await new Promise(resolve => server.close(resolve)); if (prisma) await prisma.$disconnect(); if (pg) await pg.stop(); });
+afterAll(async () => { if (server) await new Promise(resolve => server.close(resolve)); if (prisma) await prisma.$disconnect(); });
 beforeEach(async () => {
   if (server) await new Promise(resolve => server.close(resolve));
   await prisma.$transaction([prisma.firebaseSession.deleteMany(), prisma.firebaseIdentity.deleteMany(), prisma.authIntent.deleteMany(), prisma.migrationApproval.deleteMany(), prisma.authAttemptBucket.deleteMany(), prisma.localCredential.deleteMany(), prisma.paymentMethod.deleteMany(), prisma.user.deleteMany()]);

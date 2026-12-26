@@ -4,12 +4,7 @@
 // an item already committed shares one provider commitment across purchases.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 // EB committing from the app is paused for users until the EB rework
@@ -19,7 +14,6 @@ const { PrismaClient } = require('@prisma/client');
 
 const ME = '00000000-0000-4000-8000-0000000000b1';
 const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-let pg;
 let db;
 let ebAdapter;
 let commits;
@@ -27,30 +21,9 @@ let logPurchase;
 let encryptKey;
 let ids;
 
-const freePort = () => new Promise((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject);
-  probe.listen(0, '127.0.0.1', () => {
-    const { port } = probe.address();
-    probe.close(() => resolve(port));
-  });
-});
-
 beforeAll(async () => {
   process.env.CASHOUT_KEY_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
-  const directory = mkdtempSync(join(tmpdir(), 'profittracker-recommit-'));
-  const port = await freePort();
-  pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
-  await pg.createDatabase('recommit_qa');
-  const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/recommit_qa`;
-  expect(new URL(url).hostname).toBe('127.0.0.1');
-  execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
-    cwd: join(import.meta.dirname, '..'),
-    env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url },
-    stdio: 'pipe',
-  });
+  const { url } = await createTestDatabase();
   db = new PrismaClient({ datasources: { db: { url } } });
   // The services share ../prisma.js; point it at this database before loading them.
   const prismaPath = require.resolve('../prisma.js');
@@ -63,7 +36,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (db) await db.$disconnect();
-  if (pg) await pg.stop();
 });
 
 beforeEach(async () => {

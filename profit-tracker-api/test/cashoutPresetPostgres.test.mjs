@@ -4,25 +4,13 @@
 // authentication-path sales, and sales on other platforms, are left alone.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp, readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { readFile } from 'node:fs/promises';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
 
-let pg, prisma;
-
-const freePort = async () => {
-  const socket = createServer();
-  await new Promise((r) => socket.listen(0, '127.0.0.1', r));
-  const { port } = socket.address();
-  await new Promise((r) => socket.close(r));
-  return port;
-};
+let prisma;
 
 // Runs the migration again over the data below (migrate deploy already ran it
 // on the empty database). Prisma sends one statement at a time.
@@ -35,20 +23,12 @@ async function runMigration() {
 
 describe('cashout_workflow_preset migration', () => {
   beforeAll(async () => {
-    const port = await freePort();
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-cashoutpreset-qa-'));
-    pg = new EmbeddedPostgres({ databaseDir: join(directory, 'db'), port, user: 'postgres', password: 'isolated-qa-only', persistent: false, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('cashoutpreset_qa');
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/cashoutpreset_qa`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url }, stdio: 'pipe' });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
   }, 120000);
 
   afterAll(async () => {
     await prisma?.$disconnect();
-    await pg?.stop();
   });
 
   it('moves new and unpaid cashout sales and leaves the rest', async () => {

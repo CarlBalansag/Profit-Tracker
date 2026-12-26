@@ -1,11 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import EmbeddedPostgres from 'embedded-postgres';
+import { createTestDatabase } from './setup/testDatabase.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaClient } = require('@prisma/client');
@@ -14,44 +9,20 @@ const session = require('express-session');
 const { createFirebaseAuth, hash } = require('../routes/firebaseAuth');
 const { createInvitesRouter, isAdmin } = require('../routes/invites');
 
-let pg, prisma, server, base, config, provider, auth, adminUser, regularUser;
+let prisma, server, base, config, provider, auth, adminUser, regularUser;
 const adminEmail = 'admin@example.test';
 const userClaims = uid => ({ uid, aud: 'demo-profittracker', iss: 'https://securetoken.google.com/demo-profittracker', email: `${uid}@example.test`, email_verified: true, auth_time: Date.now() / 1000 });
 
 describe('Admin Invites System', () => {
   beforeAll(async () => {
     process.env.ADMIN_EMAILS = `carl.c.balansag@gmail.com, ${adminEmail}`;
-    const socket = createServer();
-    await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
-    const port = socket.address().port;
-    await new Promise(resolve => socket.close(resolve));
-
-    const directory = await mkdtemp(join(tmpdir(), 'profittracker-invites-qa-'));
-    pg = new EmbeddedPostgres({
-      databaseDir: join(directory, 'db'),
-      port,
-      user: 'postgres',
-      password: 'isolated-qa-only',
-      persistent: true,
-      onLog: () => {},
-      onError: () => {},
-    });
-    await pg.initialise();
-    await pg.start();
-    await pg.createDatabase('invites_qa');
-
-    const url = `postgresql://postgres:isolated-qa-only@127.0.0.1:${port}/invites_qa`;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'db', 'push', '--skip-generate'], {
-      env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url },
-      stdio: 'pipe',
-    });
+    const { url } = await createTestDatabase();
     prisma = new PrismaClient({ datasources: { db: { url } } });
   }, 60000);
 
   afterAll(async () => {
     if (server) await new Promise(resolve => server.close(resolve));
     if (prisma) await prisma.$disconnect();
-    if (pg) await pg.stop();
   });
 
   beforeEach(async () => {
