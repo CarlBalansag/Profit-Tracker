@@ -26,11 +26,12 @@ export function leftoverPostgres(folder, since) {
   if (process.platform === 'win32') {
     // A helper's command line doesn't name its database, so look for this
     // checkout's Postgres, started during the run, whose parent is gone; and
-    // for a main process whose database is in the run's folder.
+    // for a main process whose database is in the run's folder. A stuck helper
+    // can have no program path any more, so its command line counts too.
     const script = `$all = Get-CimInstance Win32_Process; $ids = @($all.ProcessId)
-      $all | Where-Object { $_.Name -eq 'postgres.exe' -and $_.ExecutablePath -and $_.CreationDate -ge [DateTimeOffset]::FromUnixTimeMilliseconds(${Math.floor(since)}).LocalDateTime -and
-        $_.ExecutablePath.Replace('/', '\\').StartsWith($env:LEAK_BIN, 'OrdinalIgnoreCase') -and
-        ($_.ParentProcessId -notin $ids -or $_.CommandLine.Replace('/', '\\').Contains($env:LEAK_FOLDER)) } | ForEach-Object { $_.ProcessId }`;
+      $all | Where-Object { $_.Name -eq 'postgres.exe' -and $_.CreationDate -ge [DateTimeOffset]::FromUnixTimeMilliseconds(${Math.floor(since)}).LocalDateTime -and
+        "$($_.ExecutablePath) $($_.CommandLine)".Replace('/', '\\').IndexOf($env:LEAK_BIN, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        ($_.ParentProcessId -notin $ids -or "$($_.CommandLine)".Replace('/', '\\').Contains($env:LEAK_FOLDER)) } | ForEach-Object { $_.ProcessId }`;
     return execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8', env: { ...process.env, LEAK_BIN: BIN, LEAK_FOLDER: folder } })
       .split(/\s+/).filter(Boolean).map(Number);
   }
