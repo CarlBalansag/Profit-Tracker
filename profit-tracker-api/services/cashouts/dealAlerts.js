@@ -94,6 +94,15 @@ function dealFields(deal, now) {
   };
 }
 
+// Whether a saved deal already says all of this (when it was last seen aside).
+function sameDeal(row, fields) {
+  return row.name === fields.name && row.image_url === fields.image_url && row.deal_url === fields.deal_url
+    && num(row.retail) === fields.retail && num(row.payout) === fields.payout
+    && row.vendor_limit === fields.vendor_limit
+    && (row.expires_at ? new Date(row.expires_at).getTime() : null) === (fields.expires_at ? fields.expires_at.getTime() : null)
+    && JSON.stringify(row.stores) === JSON.stringify(fields.stores);
+}
+
 const isUniqueError = (err) => err?.code === 'P2002' || /Unique constraint/i.test(err?.message || '');
 
 // Records one provider's current deals and creates alerts for what's new.
@@ -111,6 +120,7 @@ async function recordDealsSeen(provider, deals, { now = new Date(), keepKnown = 
   const byId = new Map(existing.map((row) => [row.external_deal_id, row]));
   let created = 0;
   const done = new Set();
+  const unchanged = [];
 
   for (const deal of live) {
     const externalId = String(deal.id);
@@ -169,10 +179,14 @@ async function recordDealsSeen(provider, deals, { now = new Date(), keepKnown = 
         });
         created += 1;
       }
+    } else if (sameDeal(row, fields)) {
+      unchanged.push(row.id);
     } else {
       await prisma.cashoutDeal.update({ where: { id: row.id }, data: fields });
     }
   }
+  // Most deals are the same as at the last check: one write for all of them.
+  if (unchanged.length) await prisma.cashoutDeal.updateMany({ where: { id: { in: unchanged } }, data: { last_seen_at: now } });
   return { created, seeding };
 }
 

@@ -78,4 +78,24 @@ describe('card due dates on the calendar', () => {
     const dues = async (month) => (await request('GET', `/api/calendar-events/auto?month=${month}`)).body.filter((e) => e.type === 'credit_due').map((e) => e.date);
     expect(await dues('2027-02')).toEqual(['2027-02-28']);
   });
+
+  // The request only reads purchases near the window, so none may fall out of it.
+  it.each([[1], [31], [null]])('finds every purchase due in the window, whatever its day (due day %s)', async (dueDay) => {
+    const [template] = harness.db.inventory;
+    const DAY = 86400000;
+    const purchases = Array.from({ length: 200 }, (_, i) => new Date(Date.parse('2026-12-01T12:00:00Z') + i * DAY));
+    harness.db.inventory = purchases.map((date, i) => ({ ...template, id: `card-${i}`, purchase_date: date, payment_method: { due_day: dueDay } }));
+    harness.db.paymentMethod[0].due_day = dueDay;
+    const dueOf = (date) => {
+      if (!dueDay) return new Date(date.getTime() + 30 * DAY).toISOString().slice(0, 10);
+      const [y, m] = [date.getUTCFullYear(), date.getUTCMonth() + 1];
+      const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+      return new Date(Date.UTC(y, m, Math.min(dueDay, last))).toISOString().slice(0, 10);
+    };
+    const { body } = await request('GET', '/api/calendar-events/auto?month=2027-03');
+    const found = body.filter((e) => e.type === 'credit_due').map((e) => e.date).sort();
+    const expected = purchases.map(dueOf).filter((due) => due >= '2027-02-01' && due <= '2027-04-30').sort();
+    expect(expected.length).toBeGreaterThan(80);
+    expect(found).toEqual(expected);
+  });
 });

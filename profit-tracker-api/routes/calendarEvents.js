@@ -49,7 +49,12 @@ router.get('/auto', isAuthenticated, async (req, res, next) => {
     const { month } = req.query;
     const { start, end } = monthRange(month);
 
-    const [inventories, sales, creditPurchases] = await Promise.all([
+    const { userTaxDeadlines } = require('../services/taxDeadlines');
+    // A card purchase is due next month or 30 days on, so 62 days at most. Two
+    // days are added on each side for time zones; the exact check is below.
+    const daysFrom = (day, days) => new Date(Date.parse(day) + days * 86400000);
+
+    const [inventories, sales, creditPurchases, reminders, taxDates] = await Promise.all([
       // Purchase events
       prisma.inventory.findMany({
         where: {
@@ -87,11 +92,12 @@ router.get('/auto', isAuthenticated, async (req, res, next) => {
           inventory: { select: { product_name: true } },
         },
       }),
-      // All credit card purchases — due date is computed in JS, so we fetch all and filter after
+      // Credit card purchases that can be due in this window — the due date is computed in JS
       prisma.inventory.findMany({
         where: {
           user_id: req.user.id,
           payment_method: { type: 'Credit' },
+          purchase_date: { gte: daysFrom(start, -64), lte: daysFrom(end, 2) },
         },
         select: {
           id: true,
@@ -106,6 +112,8 @@ router.get('/auto', isAuthenticated, async (req, res, next) => {
           },
         },
       }),
+      prisma.reminder.findMany({ where: { user_id: req.user.id, done_at: null, due_date: { lte: end } } }),
+      userTaxDeadlines(req.user.id),
     ]);
 
     const events = [];
@@ -183,7 +191,6 @@ router.get('/auto', isAuthenticated, async (req, res, next) => {
     }
 
     // Open reminders, each occurrence of a repeating one in this month.
-    const reminders = await prisma.reminder.findMany({ where: { user_id: req.user.id, done_at: null, due_date: { lte: end } } });
     for (const rem of reminders) {
       for (const date of occurrences(rem, start, end)) {
         events.push({
@@ -198,8 +205,7 @@ router.get('/auto', isAuthenticated, async (req, res, next) => {
     }
 
     // Tax deadlines in this month (Schedule C users).
-    const { userTaxDeadlines } = require('../services/taxDeadlines');
-    for (const d of await userTaxDeadlines(req.user.id)) {
+    for (const d of taxDates) {
       if (d.date >= start && d.date <= end) events.push({ id: d.id, title: d.title, date: d.date, type: 'tax', color: null, notes: d.notes });
     }
 

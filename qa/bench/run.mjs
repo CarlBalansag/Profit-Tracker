@@ -157,7 +157,8 @@ async function api(label) {
         return { ms: performance.now() - started, kb: body.byteLength / 1024, mark: fingerprint(body) }
       }
       const usage = () => new Promise((resolve) => { child.once('message', resolve); child.send('usage') })
-      return { get, usage }
+      const dealsDue = () => new Promise((resolve) => { child.once('message', resolve); child.send('deals-due') })
+      return { get, usage, dealsDue }
     }
     const end = () => new Promise((resolve) => { child.once('exit', () => { child = null; resolve() }); child.send('stop') })
 
@@ -202,6 +203,29 @@ async function api(label) {
       await server.get(route)
       out[name].queries = (await server.usage()).queries - before
     }
+    await end()
+
+    // The deal lists are due for a check: the slow case of the Cashout page.
+    const due = 'Cash-out deals, lists due'
+    const askDue = async () => { await server.dealsDue(); return server.get(ROUTES['Cash-out deals']) }
+    server = await begin({ BENCH_DEALS_DUE: '1' })
+    for (let i = 0; i < 4; i += 1) await askDue()
+    const dueCpu = (await server.usage()).cpuMs
+    const dueRuns = []
+    for (let i = 0; i < 15; i += 1) dueRuns.push(await askDue())
+    out[due] = {
+      'median (ms)': round(median(dueRuns.map((r) => r.ms))),
+      'slowest 5% (ms)': round(at(dueRuns.map((r) => r.ms), 0.95)),
+      'API CPU (ms)': round(((await server.usage()).cpuMs - dueCpu) / dueRuns.length),
+      'reply (KB)': round(dueRuns[0].kb, 0),
+      reply: new Set(dueRuns.map((r) => r.mark)).size === 1 ? dueRuns[0].mark : 'changes every time',
+    }
+    await end()
+    server = await begin({ BENCH_DEALS_DUE: '1', BENCH_COUNT_QUERIES: '1' })
+    for (let i = 0; i < 2; i += 1) await askDue()
+    const dueQueries = (await server.usage()).queries
+    await askDue()
+    out[due].queries = (await server.usage()).queries - dueQueries
     await end()
 
     if (flame) {

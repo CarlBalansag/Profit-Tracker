@@ -72,6 +72,21 @@ beforeEach(async () => {
 });
 
 describe('recordDealsSeen', () => {
+  it('marks every listed deal as seen, and rewrites only the ones that changed', async () => {
+    const t0 = new Date('2026-11-20T12:00:00Z'); const t1 = new Date('2026-11-20T12:30:00Z');
+    const ends = (at) => ({ ...deal('4'), expiresAt: at });
+    await alerts.recordDealsSeen('eb', [deal('1'), deal('2'), deal('3'), ends('2026-11-25T00:00:00Z'), deal('5')], { now: t0 });
+    const next = [deal('1'), deal('2', { name: 'New name' }), deal('3', { stores: ['Best Buy', 'Target'] }), ends('2026-11-26T00:00:00Z')];
+    expect((await alerts.recordDealsSeen('eb', next, { now: t1 })).created).toBe(0);
+    const rows = await db.cashoutDeal.findMany({ orderBy: { external_deal_id: 'asc' } });
+    // Deal 5 was no longer listed, so it wasn't seen.
+    expect(rows.map((row) => row.last_seen_at.toISOString())).toEqual([t1, t1, t1, t1, t0].map((at) => at.toISOString()));
+    expect(rows.map((row) => row.name)).toEqual(['Deal 1', 'New name', 'Deal 3', 'Deal 4', 'Deal 5']);
+    expect(rows[2].stores).toEqual(['Best Buy', 'Target']);
+    expect(rows[3].expires_at.toISOString()).toBe('2026-11-26T00:00:00.000Z');
+    expect(rows.every((row) => row.first_seen_at.getTime() === t0.getTime())).toBe(true);
+  });
+
   it('fills the list silently the first time a cashout is seen, then alerts on new deals only', async () => {
     const first = await alerts.recordDealsSeen('eb', [deal('1'), deal('2')]);
     expect(first).toEqual({ created: 0, seeding: true });

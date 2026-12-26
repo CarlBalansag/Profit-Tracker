@@ -32,7 +32,33 @@ if (process.env.BENCH_COUNT_QUERIES) {
   }
 }
 
+// BENCH_DEALS_DUE: what opening the Cashout page costs when the deal lists are
+// due for a check. The site's answer is the list already saved in the database
+// and no site is ever contacted, so this times our own work only.
+let dealsDue = () => {}
+if (process.env.BENCH_DEALS_DUE) {
+  const path = require('node:path')
+  const services = path.join(__dirname, '..', '..', 'profit-tracker-api', 'services')
+  require(path.join(services, 'cashouts', 'crypto')).decryptKey = () => 'benchmark'
+  const { ADAPTERS } = require(path.join(services, 'cashouts', 'registry'))
+  let saved = null
+  for (const adapter of Object.values(ADAPTERS)) {
+    delete adapter.fetchReceivedItems
+    adapter.fetchDeals = async () => {
+      saved ??= require(path.join(services, '..', 'prisma')).cashoutConnection.findMany({ select: { provider: true, cached_deals: true } })
+      const lists = (await saved).filter((row) => row.provider === adapter.id && Array.isArray(row.cached_deals)).map((row) => row.cached_deals)
+      return structuredClone(lists.sort((a, b) => b.length - a.length)[0] || [])
+    }
+  }
+  dealsDue = () => {
+    const service = require(path.join(services, 'cashouts', 'service'))
+    for (const entry of service.dealsCache.values()) entry.fetchedAt = 0
+    service.syncBlockedUntil.clear()
+  }
+}
+
 process.on('message', (message) => {
+  if (message === 'deals-due') { dealsDue(); process.send('ok') }
   if (message === 'usage') {
     const cpu = process.cpuUsage()
     process.send({ cpuMs: (cpu.user + cpu.system) / 1000, queries, rssMb: process.memoryUsage().rss / 1048576 })
