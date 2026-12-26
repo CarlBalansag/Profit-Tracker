@@ -61,16 +61,7 @@ const PAGES = {
   '/analytics': { code: Pages.Analytics.preload, data: () => [dashboardQuery('All', 'All Time')] },
   '/cashflow': { code: Pages.CashFlow.preload, data: () => [cashFlowQuery()] },
   '/creditcard': { code: Pages.CreditCard.preload, data: () => [creditCardQuery(utcMonthKey(new Date()))] },
-  '/goals': {
-    code: Pages.Goals.preload,
-    data: () => [
-      goalsQuery(),
-      dashboardQuery('All', '7 Days'),
-      dashboardQuery('All', '30 Days'),
-      dashboardQuery('All', 'YTD'),
-      dashboardQuery('All', 'All Time'),
-    ],
-  },
+  '/goals': { code: Pages.Goals.preload, data: () => [goalsQuery()] },
   '/calendar': {
     code: Pages.Calendar.preload,
     data: () => {
