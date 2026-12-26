@@ -177,6 +177,18 @@ describe('goals over the same days', () => {
     await goalsWithProgress([goals[0], { ...goals[1], repeat: 'year' }, { ...goals[1], metric: 'cashoutPayouts' }], 'me', '2026-12-10', db);
     expect(reads).toBe(3); // other days, or other sales: never shared
   });
+
+  it('keeps no sales between users or between requests', async () => {
+    const inventory = { qty_purchased: 9, unit_purchase_cost: 1, purchase_date: new Date('2026-12-01') };
+    const price = { me: 10, them: 20 };
+    const db = { sales: { findMany: async ({ where }) => [{ sale_date: new Date('2026-12-03'), quantity: 1, unit_price: price[where.inventory.user_id], commission_fee: 0, inventory }] } };
+    const goals = [{ id: 'g', metric: 'totalRevenue', target: 100, repeat: 'month' }];
+    const current = async (user) => (await goalsWithProgress(goals, user, '2026-12-10', db))[0].progress.current;
+
+    expect([await current('me'), await current('them')]).toEqual([10, 20]);
+    price.me = 15;
+    expect(await current('me')).toBe(15);
+  });
 });
 
 describe('goal windows and status', () => {

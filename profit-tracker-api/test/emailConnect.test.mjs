@@ -1,6 +1,6 @@
 // Email connections (E1): sender allow-list, password encryption, the public
 // host check, and the IMAP reader staying read-only.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -119,6 +119,16 @@ class FakeImapFlow {
 }
 
 describe('IMAP reader', () => {
+  it('loads the real mail library when no other is given', async () => {
+    const { ImapFlow } = require('imapflow');
+    const connect = vi.spyOn(ImapFlow.prototype, 'connect').mockResolvedValue();
+    const reader = await openImap({ address: '93.184.216.34', servername: 'imap.gmail.com', port: 993, user: 'me@example.invalid', pass: 'app-pass' });
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(connect.mock.instances[0]).toBeInstanceOf(ImapFlow);
+    expect(typeof reader.fetchHeaders).toBe('function');
+    connect.mockRestore();
+  });
+
   it('connects by checked address with TLS to the real name, and only reads', async () => {
     const reader = await openImap({ address: '93.184.216.34', servername: 'imap.gmail.com', port: 993, user: 'me@gmail.com', pass: 'app-pass' }, { ImapClass: FakeImapFlow });
     const fake = FakeImapFlow.last;

@@ -201,7 +201,7 @@ describe('preview and commit (real Postgres)', () => {
 
   // Purchases and sales are written in batches, so these cross a batch edge.
   const many = (n) => Array.from({ length: n }, (_, i) => ({
-    name: `Item ${i}`, date: '2026-11-19', qty: 1 + (i % 3), unitPrice: (2000 + i) / 100, unitCost: i % 2 ? null : (1000 + i) / 100, refs: [`eb:many:${i}`], tracking: [`TBA33658171${1000 + i}`],
+    name: `Item ${i}`, date: '2026-11-19', qty: 1 + (i % 3), unitPrice: (2000 + i) / 100, unitCost: i % 2 ? null : (1000 + i) / 100, refs: [`eb:many:${i}`], tracking: [`TBA33658171${1000 + i}`], paid: i % 4 === 0, fee: (i % 5) / 100,
   }));
 
   it('saves a long report in batches, each sale on its own purchase, in the report\'s order', async () => {
@@ -227,9 +227,14 @@ describe('preview and commit (real Postgres)', () => {
       expect(r.sales).toHaveLength(1);
       expect(r.sales[0]).toMatchObject({ quantity: g.qty, unit_price: g.unitPrice, import_refs: g.refs, tracking_number: g.tracking[0], platform_id: ids.eb });
       expect(Number(r.sales[0].unit_price_decimal)).toBe(g.unitPrice);
+      expect(r.sales[0].commission_fee).toBe(g.fee);
+      expect(r.sales[0].status).toBe(g.paid ? 'PAID' : 'SHIPPED_OUT');
+      expect(r.sales[0].paid_amount === null ? null : Number(r.sales[0].paid_amount)).toBe(g.paid ? Math.round((g.unitPrice * g.qty - g.fee) * 100) / 100 : null);
+      expect(r.sales[0].paid_at?.toISOString() ?? null).toBe(g.paid ? '2026-11-19T12:00:00.000Z' : null);
     });
     const batch = await db.importBatch.findUnique({ where: { id: result.importId } });
     expect(Number(batch.payout)).toBe(Math.round(added.reduce((n, g) => n + g.qty * g.unitPrice, 0) * 100) / 100);
+    expect(batch).toMatchObject({ purchases: 1000, units: result.units, cost_needed: 500 });
     // A few inserts, never one per purchase.
     expect(inserts.length).toBeGreaterThan(0);
     expect(inserts.length).toBeLessThan(20);

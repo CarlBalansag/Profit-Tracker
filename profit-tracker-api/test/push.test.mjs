@@ -76,6 +76,17 @@ beforeEach(() => {
   Object.assign(harness.db.paymentMethod[0], { due_day: Number(dayStr(15).slice(8, 10)), statement_close_day: Number(dayStr(-15).slice(8, 10)) });
 });
 
+describe('the real sender', () => {
+  it('loads web-push on first use and sends through it', async () => {
+    push.setSender(null);
+    const send = vi.spyOn(webpush, 'sendNotification').mockResolvedValue({ statusCode: 201 });
+    harness.db.pushSubscription.push({ id: 'device-1', user_id: ids.user, endpoint: subscription().endpoint, p256dh: P256DH, auth: AUTH });
+    expect(await push.sendToUser(ids.user, { title: 'QA' })).toMatchObject({ sent: 1, failed: 0 });
+    expect(send).toHaveBeenCalledWith(subscription(), JSON.stringify({ title: 'QA' }), expect.objectContaining({ urgency: 'normal' }));
+    send.mockRestore();
+  });
+});
+
 describe('push config', () => {
   it('is off until the VAPID keys are set', async () => {
     delete process.env.VAPID_PRIVATE_KEY;

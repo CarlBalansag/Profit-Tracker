@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-const { createErrorHandler, publicErrorMessage } = createRequire(import.meta.url)('../middleware/errorHandler.js');
+const require = createRequire(import.meta.url);
+const { createErrorHandler, publicErrorMessage } = require('../middleware/errorHandler.js');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -38,5 +39,34 @@ describe('central error handler', () => {
     }
     expect(sent).toEqual({ status: 400, body: { error: 'Nope' } });
     expect(captured).toHaveLength(1);
+  });
+});
+
+describe('error reporting', () => {
+  // A stand-in for the Sentry package, so nothing is ever sent anywhere.
+  it('loads and starts Sentry only when a DSN is set', () => {
+    const sentryPath = require.resolve('@sentry/node');
+    const monitoringPath = require.resolve('../monitoring.js');
+    const before = { dsn: process.env.SENTRY_DSN, sentry: require.cache[sentryPath] };
+    const calls = [];
+    const fake = {
+      init: (options) => calls.push(['init', options.dsn]),
+      withScope: (fn) => fn({ setContext: () => {} }),
+      captureException: (error) => calls.push(['capture', error.message]),
+    };
+    const load = () => { delete require.cache[monitoringPath]; return require('../monitoring.js'); };
+    require.cache[sentryPath] = { id: sentryPath, filename: sentryPath, loaded: true, exports: fake };
+    try {
+      delete process.env.SENTRY_DSN;
+      load().captureException(new Error('off'));
+      expect(calls).toEqual([]);
+      process.env.SENTRY_DSN = 'https://qa@example.invalid/1';
+      load().captureException(new Error('on'), { request: { path: '/x' } });
+      expect(calls).toEqual([['init', 'https://qa@example.invalid/1'], ['capture', 'on']]);
+    } finally {
+      if (before.dsn === undefined) delete process.env.SENTRY_DSN; else process.env.SENTRY_DSN = before.dsn;
+      if (before.sentry) require.cache[sentryPath] = before.sentry; else delete require.cache[sentryPath];
+      delete require.cache[monitoringPath];
+    }
   });
 });

@@ -339,10 +339,14 @@ describe('email connections on Postgres', () => {
     expect(expense.vendor).toBe('Pirate Ship');
 
     const uploads = [];
-    router._deps.cloudinary = { uploader: {
+    // In place of the package itself, so the app's own first load of it runs too.
+    const cloudinaryPath = require.resolve('cloudinary');
+    const realCloudinary = require.cache[cloudinaryPath];
+    const fakeCloudinary = { config: () => {}, uploader: {
       upload: async (data, opts) => { uploads.push({ data, opts }); return { resource_type: 'image', format: 'pdf', public_id: `${opts.folder}/${opts.public_id}` }; },
       destroy: async () => {},
     } };
+    require.cache[cloudinaryPath] = { id: cloudinaryPath, filename: cloudinaryPath, loaded: true, exports: { v2: fakeCloudinary } };
     const order = await prisma.emailOrder.findFirst();
     const list = await send('GET', '/api/email/orders?state=linked');
     expect(list.body.orders[0].has_invoice).toBe(true);
@@ -353,7 +357,7 @@ describe('email connections on Postgres', () => {
     expect(uploads[0].data.startsWith('data:application/pdf;base64,')).toBe(true);
     expect((await prisma.expense.findUnique({ where: { id: expense.id } })).receipt_url).toMatch(/^private:image:pdf:profittracker\/receipts\/expense_/);
     expect((await send('POST', `/api/email/orders/${order.id}/save-invoice`)).status).toBe(409);
-    delete router._deps.cloudinary;
+    if (realCloudinary) require.cache[cloudinaryPath] = realCloudinary; else delete require.cache[cloudinaryPath];
     await prisma.emailMerchantRule.deleteMany({});
     await prisma.expense.deleteMany({});
     await prisma.user.update({ where: { id: user.id }, data: { accounting_preferences: null } });

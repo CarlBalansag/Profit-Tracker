@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.73',
+    date: '2026-12-25',
+    notes: "Faster in a few places: the app wakes up sooner after a quiet spell, Goals, Calendar and Cashout deals load with less work, and large cash-out imports save much quicker.",
+  },
+  {
     version: '1.72',
     date: '2026-12-25',
     notes: "Credit card balances are now worked out by statement cycle, the same way on the Credit Card page, Cash Flow, To-Do and Settings, so payments come off once and unpaid charges don't drop off. Each card shows its statement due, what you've spent on reselling since it last closed, and every charge behind those numbers.",
