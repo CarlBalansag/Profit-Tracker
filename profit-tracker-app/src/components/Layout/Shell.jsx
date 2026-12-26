@@ -6,9 +6,9 @@ import { useMatchMedia } from '../../hooks/useMatchMedia';
 import { useUiPreferences } from '../../hooks/useUiPreferences';
 import { useAuth } from '../../context/AuthContext';
 import { useTutorial } from '../../context/TutorialContext';
-import { SpotlightOverlay } from '../Tutorial/SpotlightOverlay';
 import AnimatedLogo from '../UI/AnimatedLogo';
 import PendingCashoutCommit from '../PendingCashoutCommit';
+import { TourOverlay } from '../lazyDialogs';
 
 const Header = ({ isGlass }) => {
   return (
@@ -36,7 +36,7 @@ const Shell = ({ children }) => {
   };
   const { preferences } = useUiPreferences();
   const { user } = useAuth();
-  const { start, active: tutorialActive, currentStep: tutorialStep } = useTutorial();
+  const { start, cancel: cancelTutorial, active: tutorialActive, currentStep: tutorialStep } = useTutorial();
   const isGlass = preferences.style === 'glassmorphism-brown';
   // While the phone drawer is open, the page behind it is out of reach for
   // the keyboard and screen readers (the drawer is a modal dialog).
@@ -114,7 +114,7 @@ const Shell = ({ children }) => {
 
         <BottomNav onMoreClick={() => setIsSidebarOpen(true)} isGlass={isGlass} />
       </main>
-      <SpotlightOverlay />
+      {tutorialActive && <TourOverlay onClose={cancelTutorial} />}
       <PendingCashoutCommit />
     </div>
   );

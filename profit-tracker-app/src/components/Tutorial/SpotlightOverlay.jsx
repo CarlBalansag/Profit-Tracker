@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useTutorial, TUTORIAL_STEPS } from '../../context/TutorialContext';
+import { useTutorial } from '../../context/TutorialContext';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 
 const PADDING = 10; // px around the spotlight target
@@ -286,3 +286,5 @@ export const SpotlightOverlay = () => {
     </div>
   );
 };
+
+export default SpotlightOverlay;

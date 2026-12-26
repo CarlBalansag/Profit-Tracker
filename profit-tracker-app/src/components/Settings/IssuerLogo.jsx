@@ -1,38 +1,39 @@
 import React, { useState } from 'react';
 
-// Map each issuer name to its local SVG file in /assets/payment_methods/
+// Map each issuer name to its local file in /assets/payment_methods/. The photos
+// are 144px on the long side: they are drawn at 36px or less, so that is sharp on any phone.
 // NOTE (DB migration): When moving to a real database, replace these local imports
 // with: <img src={card.image_url} /> where image_url is stored in the DB as an S3/CDN URL.
 const ISSUER_IMAGE_MAP = {
   'Chase':              new URL('../../assets/payment_methods/chase.svg', import.meta.url).href,
-  'American Express':   new URL('../../assets/payment_methods/amex.png', import.meta.url).href,
+  'American Express':   new URL('../../assets/payment_methods/amex.webp', import.meta.url).href,
   'Citi':               new URL('../../assets/payment_methods/citi.svg', import.meta.url).href,
-  'Capital One':        new URL('../../assets/payment_methods/capitalone.png', import.meta.url).href,
-  'Discover':           new URL('../../assets/payment_methods/discover.png', import.meta.url).href,
+  'Capital One':        new URL('../../assets/payment_methods/capitalone.webp', import.meta.url).href,
+  'Discover':           new URL('../../assets/payment_methods/discover.webp', import.meta.url).href,
   'Wells Fargo':        new URL('../../assets/payment_methods/wellsfargo.svg', import.meta.url).href,
-  'Bank of America':    new URL('../../assets/payment_methods/bankofamerica.png', import.meta.url).href,
-  'US Bank':            new URL('../../assets/payment_methods/usbank.png', import.meta.url).href,
-  'Barclays':           new URL('../../assets/payment_methods/barclays.png', import.meta.url).href,
+  'Bank of America':    new URL('../../assets/payment_methods/bankofamerica.webp', import.meta.url).href,
+  'US Bank':            new URL('../../assets/payment_methods/usbank.webp', import.meta.url).href,
+  'Barclays':           new URL('../../assets/payment_methods/barclays.webp', import.meta.url).href,
   'Target':             new URL('../../assets/payment_methods/target.svg', import.meta.url).href,
   'Amazon':             new URL('../../assets/payment_methods/amazon.svg', import.meta.url).href,
   'Best Buy':           new URL('../../assets/payment_methods/bestbuy.svg', import.meta.url).href,
   'Apple':              new URL('../../assets/payment_methods/apple.svg', import.meta.url).href,
   'PayPal':             new URL('../../assets/payment_methods/paypal.svg', import.meta.url).href,
-  'Walmart':            new URL('../../assets/payment_methods/walmart.png', import.meta.url).href,
+  'Walmart':            new URL('../../assets/payment_methods/walmart.webp', import.meta.url).href,
   'Costco':             new URL('../../assets/payment_methods/costco.svg', import.meta.url).href,
-  'Home Depot':         new URL('../../assets/payment_methods/homedepot.png', import.meta.url).href,
-  "Lowe's":             new URL('../../assets/payment_methods/lowes.png', import.meta.url).href,
+  'Home Depot':         new URL('../../assets/payment_methods/homedepot.webp', import.meta.url).href,
+  "Lowe's":             new URL('../../assets/payment_methods/lowes.webp', import.meta.url).href,
   'Synchrony':          new URL('../../assets/payment_methods/synchrony.svg', import.meta.url).href,
   'Goldman Sachs':      new URL('../../assets/payment_methods/goldmansachs.svg', import.meta.url).href,
-  "Sam's Club":         new URL('../../assets/payment_methods/samsclub.png', import.meta.url).href,
-  'IKEA':               new URL('../../assets/payment_methods/ikea.png', import.meta.url).href,
-  'Venmo':              new URL('../../assets/payment_methods/venmo.png', import.meta.url).href,
+  "Sam's Club":         new URL('../../assets/payment_methods/samsclub.webp', import.meta.url).href,
+  'IKEA':               new URL('../../assets/payment_methods/ikea.webp', import.meta.url).href,
+  'Venmo':              new URL('../../assets/payment_methods/venmo.webp', import.meta.url).href,
   'SoFi':               new URL('../../assets/payment_methods/sofi.svg', import.meta.url).href,
   'TD Bank':            new URL('../../assets/payment_methods/tdbank.svg', import.meta.url).href,
   'Nordstrom':          new URL('../../assets/payment_methods/nordstrom.svg', import.meta.url).href,
-  "Macy's":             new URL('../../assets/payment_methods/macys.png', import.meta.url).href,
-  'Wayfair':            new URL('../../assets/payment_methods/wayfair.png', import.meta.url).href,
-  'Gap':                new URL('../../assets/payment_methods/gap.png', import.meta.url).href,
+  "Macy's":             new URL('../../assets/payment_methods/macys.webp', import.meta.url).href,
+  'Wayfair':            new URL('../../assets/payment_methods/wayfair.webp', import.meta.url).href,
+  'Gap':                new URL('../../assets/payment_methods/gap.webp', import.meta.url).href,
 };
 
 // Fallback colored boxes if no image exists for this issuer

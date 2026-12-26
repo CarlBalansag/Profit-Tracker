@@ -6,6 +6,7 @@ import './monitoring.js'
 import App from './App.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import { CACHE_MAX_AGE, startPersistedCache } from './data/persistedCache.js'
+import { preloadOpeningPage } from './data/pagePrefetch.js'
 
 const isDev = import.meta.env.DEV;
 const queryClient = new QueryClient({
@@ -29,13 +30,7 @@ const queryClient = new QueryClient({
   },
 })
 
-// After a release, a tab left open can ask for page files that no longer exist.
-// Reload once to pick up the new version; the guard stops a reload loop.
-window.addEventListener('vite:preloadError', () => {
-  if (sessionStorage.getItem('reloaded-for-update')) return;
-  sessionStorage.setItem('reloaded-for-update', '1');
-  window.location.reload();
-});
+preloadOpeningPage(window.location.pathname);
 
 // The saved cache is restored before the app mounts, so sign-in can decide
 // whether it belongs to this user before any page reads it.

@@ -32,6 +32,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function liveVersion() {
   const html = await (await fetch(`${SITE}/`, { cache: 'no-store' })).text()
+  // The version tag the build adds (profit-tracker-app/vite.config.js).
+  const tagged = html.match(/<meta name="app-version" content="([^"]+)"/)?.[1]
+  if (tagged) return tagged
+  // Releases up to 1.72 had no tag: read it from the main code file.
   const entry = html.match(/src="(\/assets\/index-[^"]+\.js)"/)?.[1]
   if (!entry) return null
   const js = await (await fetch(`${SITE}${entry}`)).text()

@@ -1,7 +1,7 @@
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
 import { persistQueryClientRestore, persistQueryClientSubscribe } from '@tanstack/react-query-persist-client';
 import { del, get, set } from 'idb-keyval';
-import { CURRENT_VERSION } from './changelog';
+import { CURRENT_VERSION } from './version';
 
 // Keeps the data cache in IndexedDB, so reloading or reopening the app shows
 // the last data at once while each page refreshes it.

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PREFETCH_PATHS, prefetchPage, prefetchSharedData, resetSharedDataPrefetch } from './pagePrefetch';
+import * as Pages from '../pages/lazyPages';
+import { PREFETCH_PATHS, preloadOpeningPage, prefetchPage, prefetchSharedData, resetSharedDataPrefetch } from './pagePrefetch';
+import { CACHE_OWNER_KEY } from './persistedCache';
 
 // Page modules are big; the prefetch only needs to call import().
 vi.mock('../pages/Dashboard', () => ({ default: () => null }));
@@ -73,6 +75,41 @@ describe('prefetchPage', () => {
         await prefetchSharedData(client);
         expect(client.prefetchQuery).not.toHaveBeenCalled();
       }
+    });
+  });
+
+  describe('preloadOpeningPage', () => {
+    const watch = () => {
+      const pages = { dashboard: Pages.Dashboard, inventory: Pages.Inventory, landing: Pages.Landing, login: Pages.Login };
+      const asked = [];
+      for (const [name, page] of Object.entries(pages)) vi.spyOn(page, 'preload').mockImplementation(async () => { asked.push(name); });
+      return asked;
+    };
+    afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); });
+
+    it('gets a signed-out visitor the landing or sign-in page', () => {
+      const asked = watch();
+      preloadOpeningPage('/');
+      preloadOpeningPage('/inventory');
+      preloadOpeningPage('/login');
+      expect(asked).toEqual(['landing', 'login', 'login']);
+    });
+
+    it('gets someone who was signed in the page they are opening', () => {
+      localStorage.setItem(CACHE_OWNER_KEY, 'me');
+      const asked = watch();
+      preloadOpeningPage('/');
+      preloadOpeningPage('/inventory');
+      preloadOpeningPage('/login');
+      expect(asked).toEqual(['dashboard', 'inventory', 'login']);
+    });
+
+    it('works for an address with no page', () => {
+      localStorage.setItem(CACHE_OWNER_KEY, 'me');
+      const asked = watch();
+      expect(() => preloadOpeningPage('/nope')).not.toThrow();
+      preloadOpeningPage('/welcome');
+      expect(asked).toEqual(['landing']);
     });
   });
 
