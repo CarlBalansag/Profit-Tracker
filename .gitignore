@@ -28,3 +28,6 @@ profit-tracker-app/test-results/
 profit-tracker-app/playwright-report/
 profit-tracker-app/blob-report/
 profit-tracker-app/playwright-report-real/
+
+# Speed benchmark results and profiles (node qa/bench/run.mjs)
+qa/bench/results/

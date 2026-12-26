@@ -4,3 +4,4 @@ Shared ledger for agents/developers working on different branches at the same ti
 
 | Branch | Task | Files / folders owned | Status | Started |
 |---|---|---|---|---|
+| feat-speed-bench | Before/after speed benchmark | qa/bench/, .gitignore | In progress | 2026-12-25 |
