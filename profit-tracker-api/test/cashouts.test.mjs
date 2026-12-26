@@ -485,6 +485,19 @@ describe('Cache, Snapshots & History', () => {
     expect(history.body.snapshots.every((entry) => entry.dealId === '200' && entry.capturedAt)).toBe(true);
   });
 
+  it('saves a price change of one deal without touching the others checked with it', async () => {
+    const list = (payout) => ['301', '302', '303'].map((id) => ({ id, name: `Deal ${id}`, payout: id === '302' ? payout : 50, retail: 60, status: 'active', items: [] }));
+    const saved = () => harness.db.cashoutDealSnapshot.filter((s) => s.external_deal_id.startsWith('30')).map((s) => [s.external_deal_id, Number(s.payout)]);
+    for (const payout of [70, 75, 75]) {
+      dealsCache.clear();
+      for (const c of harness.db.cashoutConnection) c.cached_deals = null;
+      vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue(list(payout));
+      await request('GET', '/api/cashouts/deals');
+      await new Promise((resolve) => setTimeout(resolve, 5)); // the next check is later
+    }
+    expect(saved()).toEqual([['301', 50], ['302', 70], ['303', 50], ['302', 75]]);
+  });
+
   it('Sync now enforces 60-second cooldown per connection', async () => {
     vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([]);
 

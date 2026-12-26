@@ -276,39 +276,37 @@ async function recordSnapshots(userId, connectionId, provider, deals) {
 
   const now = new Date();
 
+  // Every listed deal's snapshots in one read, newest first, so the first one
+  // seen of a deal is its latest.
+  const snapshots = await prisma.cashoutDealSnapshot.findMany({
+    where: { user_id: userId, provider, external_deal_id: { in: [...new Set(deals.map((deal) => deal.id))] } },
+    select: { external_deal_id: true, payout: true, status: true },
+    orderBy: { captured_at: 'desc' },
+  });
+  const latest = new Map();
+  for (const row of snapshots) if (!latest.has(row.external_deal_id)) latest.set(row.external_deal_id, { payout: Number(row.payout), status: row.status });
+
+  const changed = [];
   for (const deal of deals) {
-    const lastSnapshot = await prisma.cashoutDealSnapshot.findFirst({
-      where: {
-        user_id: userId,
-        provider,
-        external_deal_id: deal.id,
-      },
-      orderBy: { captured_at: 'desc' },
-    });
-
-    const currentPayout = Number(deal.payout) || 0;
-    const currentStatus = deal.status || 'active';
-    const lastPayout = lastSnapshot ? Number(lastSnapshot.payout) : null;
-    const lastStatus = lastSnapshot ? lastSnapshot.status : null;
-
+    const current = { payout: Number(deal.payout) || 0, status: deal.status || 'active' };
+    const last = latest.get(deal.id);
     // Save only on change
-    if (lastPayout === null || lastPayout !== currentPayout || lastStatus !== currentStatus) {
-      await prisma.cashoutDealSnapshot.create({
-        data: {
-          user_id: userId,
-          connection_id: connectionId,
-          provider,
-          external_deal_id: deal.id,
-          external_item_id: deal.items?.[0]?.id || null,
-          item_name: deal.name,
-          payout: currentPayout,
-          retail: deal.retail !== null ? Number(deal.retail) : null,
-          status: currentStatus,
-          captured_at: now,
-        },
-      });
-    }
+    if (last && last.payout === current.payout && last.status === current.status) continue;
+    latest.set(deal.id, current);
+    changed.push({
+      user_id: userId,
+      connection_id: connectionId,
+      provider,
+      external_deal_id: deal.id,
+      external_item_id: deal.items?.[0]?.id || null,
+      item_name: deal.name,
+      payout: current.payout,
+      retail: deal.retail !== null ? Number(deal.retail) : null,
+      status: current.status,
+      captured_at: now,
+    });
   }
+  if (changed.length) await prisma.cashoutDealSnapshot.createMany({ data: changed });
 
   // Retention cleanup: purge snapshots older than RETENTION_DAYS
   const retentionCutoff = new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000);
