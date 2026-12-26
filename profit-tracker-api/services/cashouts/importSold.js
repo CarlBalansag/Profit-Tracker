@@ -7,8 +7,9 @@
 //     each group as new, already imported, or already in Profit Tracker
 //     (matched by tracking number). Nothing is written.
 //   commit(): write the groups the user kept, each as one purchase + one sale
-//     in a single transaction. Groups whose rows were imported meanwhile are
-//     skipped, so a double click or a second tab can't import twice.
+//     in a single transaction, so an import is saved whole or not at all.
+//     Groups whose rows were imported meanwhile are skipped, so a double
+//     click or a second tab can't import twice.
 //
 // Every report row has a stable `ref` (EB: invoice + serial, LA/P4D: the line
 // ID). Each sale keeps the refs of the rows it came from in import_refs, so a
@@ -17,6 +18,7 @@
 // The reports have no purchase cost, store or card. Cost is whatever the user
 // types in the preview; left blank it is saved as $0 and the purchase is
 // noted "Cost needed" so it's easy to find and fix.
+const { randomUUID } = require('node:crypto');
 const prisma = require('../../prisma');
 const { paidToName } = require('../payoutDefaults');
 const { saleTaxFields } = require('../saleTax');
@@ -30,6 +32,8 @@ const SOURCES = {
 };
 const MAX_ROWS = 10000;
 const MAX_GROUPS = 3000;
+// Purchases and sales are saved this many at a time, never one query per row.
+const SAVE_BATCH = 500;
 const COST_NEEDED_NOTE = 'Cost needed: imported from a cashout report, which has no purchase price.';
 
 const badRequest = (message) => Object.assign(new Error(message), { status: 400 });
@@ -541,6 +545,8 @@ async function commit(userId, { source, platformId, vendorId, paymentMethodId, g
     let units = 0;
     let costNeeded = 0;
     let skipped = 0;
+    const purchases = [];
+    const sales = [];
     for (const g of clean) {
       if (g.refs.some((r) => taken.has(r))) { skipped += 1; g.skipped = true; continue; }
       const notes = [
@@ -554,48 +560,46 @@ async function commit(userId, { source, platformId, vendorId, paymentMethodId, g
       const costNote = g.unitCost === null
         ? COST_NEEDED_NOTE
         : (g.orderStore ? `Cost from ${g.orderStore}${g.orderNumber ? ` order ${g.orderNumber}` : ''}.` : null);
-      const inventory = await tx.inventory.create({
-        data: {
-          user_id: userId,
-          product_name: g.name,
-          vendor_id: (g.accountId && accounts.get(g.accountId).platform_id) || g.vendorId || vendorId || null,
-          account_id: g.accountId || null,
-          import_batch_id: batch.id,
-          payment_method_id: g.paymentMethodId || paymentMethodId || null,
-          purchase_date: dateAtNoon(bought),
-          sales_tax: g.salesTax,
-          shipping_cost_inbound: g.shipping,
-          order_number: g.orderNumber,
-          unit_purchase_cost: g.unitCost ?? 0,
-          qty_purchased: g.qty,
-          qty_on_hand: 0,
-          tracking_number: g.tracking[0] || null,
-          status: 'PURCHASED',
-          ...statusTransitions.legacyReceivingPatch('PURCHASED'),
-          notes: costNote,
-        },
+      const inventoryId = randomUUID();
+      purchases.push({
+        id: inventoryId,
+        user_id: userId,
+        product_name: g.name,
+        vendor_id: (g.accountId && accounts.get(g.accountId).platform_id) || g.vendorId || vendorId || null,
+        account_id: g.accountId || null,
+        import_batch_id: batch.id,
+        payment_method_id: g.paymentMethodId || paymentMethodId || null,
+        purchase_date: dateAtNoon(bought),
+        sales_tax: g.salesTax,
+        shipping_cost_inbound: g.shipping,
+        order_number: g.orderNumber,
+        unit_purchase_cost: g.unitCost ?? 0,
+        qty_purchased: g.qty,
+        qty_on_hand: 0,
+        tracking_number: g.tracking[0] || null,
+        status: 'PURCHASED',
+        ...statusTransitions.legacyReceivingPatch('PURCHASED'),
+        notes: costNote,
       });
-      await tx.sales.create({
-        data: {
-          inventory_id: inventory.id,
-          platform_id: platform.id,
-          quantity: g.qty,
-          unit_price: g.unitPrice,
-          commission_fee: g.fee,
-          sale_date: dateAtNoon(g.date),
-          status: g.paid ? 'PAID' : 'SHIPPED_OUT',
-          workflow_type: workflow,
-          workflow_status: g.paid ? 'PAID' : waitingStatus,
-          workflow_status_changed_at: now,
-          delivered_at: dateAtNoon(g.date),
-          paid_at: g.paid ? dateAtNoon(g.date) : null,
-          paid_amount: g.paid ? Math.round((g.unitPrice * g.qty - g.fee) * 100) / 100 : null,
-          payout_account: g.paid ? paidTo : null,
-          ...saleTaxFields(platform),
-          tracking_number: g.tracking[0] || null,
-          notes,
-          import_refs: g.refs,
-        },
+      sales.push({
+        inventory_id: inventoryId,
+        platform_id: platform.id,
+        quantity: g.qty,
+        unit_price: g.unitPrice,
+        commission_fee: g.fee,
+        sale_date: dateAtNoon(g.date),
+        status: g.paid ? 'PAID' : 'SHIPPED_OUT',
+        workflow_type: workflow,
+        workflow_status: g.paid ? 'PAID' : waitingStatus,
+        workflow_status_changed_at: now,
+        delivered_at: dateAtNoon(g.date),
+        paid_at: g.paid ? dateAtNoon(g.date) : null,
+        paid_amount: g.paid ? Math.round((g.unitPrice * g.qty - g.fee) * 100) / 100 : null,
+        payout_account: g.paid ? paidTo : null,
+        ...saleTaxFields(platform),
+        tracking_number: g.tracking[0] || null,
+        notes,
+        import_refs: g.refs,
       });
       g.refs.forEach((r) => taken.add(r));
       created += 1;
@@ -608,6 +612,14 @@ async function commit(userId, { source, platformId, vendorId, paymentMethodId, g
       await tx.importBatch.delete({ where: { id: batch.id } });
       return { created, units, costNeeded, skipped, importId: null };
     }
+    // The purchases list sorts by when each was added, so these are a
+    // millisecond apart, in the report's order, after everything already there.
+    const newest = await tx.inventory.findFirst({ where: { user_id: userId }, orderBy: { created_at: 'desc' }, select: { created_at: true } });
+    const firstAdded = Math.max(Date.now() - purchases.length, newest ? newest.created_at.getTime() + 1 : 0);
+    purchases.forEach((p, i) => { p.created_at = new Date(firstAdded + i); });
+    // Purchases first: a sale points at its purchase.
+    for (let i = 0; i < purchases.length; i += SAVE_BATCH) await tx.inventory.createMany({ data: purchases.slice(i, i + SAVE_BATCH) });
+    for (let i = 0; i < sales.length; i += SAVE_BATCH) await tx.sales.createMany({ data: sales.slice(i, i + SAVE_BATCH) });
     await tx.importBatch.update({
       where: { id: batch.id },
       data: { purchases: created, units, cost_needed: costNeeded, payout: Math.round(payout * 100) / 100 },
