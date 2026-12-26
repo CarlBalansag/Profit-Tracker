@@ -87,6 +87,29 @@ describe('recordDealsSeen', () => {
     expect(rows.every((row) => row.first_seen_at.getTime() === t0.getTime())).toBe(true);
   });
 
+  const shown = {
+    ...deal('9', { limit: 2 }), imageUrl: 'https://img.example.invalid/a.png', dealUrl: 'https://deals.example.invalid/a', expiresAt: '2026-11-25T00:00:00.000Z',
+  };
+  const iso = (value) => value && value.toISOString();
+  it.each([
+    ['payout', { payout: 781.25 }, (row) => Number(row.payout), 781.25],
+    ['retail price', { retail: 649.99 }, (row) => Number(row.retail), 649.99],
+    ['retail price going away', { retail: null }, (row) => row.retail, null],
+    ['limit', { items: deal('9', { limit: 5 }).items }, (row) => row.vendor_limit, 5],
+    ['expiry going away', { expiresAt: null }, (row) => row.expires_at, null],
+    ['image', { imageUrl: 'https://img.example.invalid/b.png' }, (row) => row.image_url, 'https://img.example.invalid/b.png'],
+    ['deal link', { dealUrl: 'https://deals.example.invalid/b' }, (row) => row.deal_url, 'https://deals.example.invalid/b'],
+    ['stores', { items: deal('9', { limit: 2, stores: ['Target'] }).items }, (row) => row.stores, ['Target']],
+    ['name', { name: 'Another name' }, (row) => row.name, 'Another name'],
+  ])('saves a change of only the %s', async (_, change, read, expected) => {
+    await alerts.recordDealsSeen('eb', [shown], { now: new Date('2026-11-20T12:00:00Z') });
+    const later = new Date('2026-11-20T12:30:00Z');
+    await alerts.recordDealsSeen('eb', [{ ...shown, ...change }], { now: later });
+    const row = await db.cashoutDeal.findFirst({ where: { external_deal_id: '9' } });
+    expect(read(row)).toEqual(expected);
+    expect(iso(row.last_seen_at)).toBe(later.toISOString());
+  });
+
   it('fills the list silently the first time a cashout is seen, then alerts on new deals only', async () => {
     const first = await alerts.recordDealsSeen('eb', [deal('1'), deal('2')]);
     expect(first).toEqual({ created: 0, seeding: true });

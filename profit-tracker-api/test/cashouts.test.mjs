@@ -498,6 +498,34 @@ describe('Cache, Snapshots & History', () => {
     expect(saved()).toEqual([['301', 50], ['302', 70], ['303', 50], ['302', 75]]);
   });
 
+  const check = async (deals) => {
+    dealsCache.clear();
+    for (const c of harness.db.cashoutConnection) c.cached_deals = null;
+    vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue(deals);
+    await request('GET', '/api/cashouts/deals');
+    await new Promise((resolve) => setTimeout(resolve, 5)); // the next check is later
+  };
+  const listed = (id, payout, status = 'active') => ({ id, name: `Deal ${id}`, payout, retail: 60, status, items: [] });
+  const savedFor = (id) => harness.db.cashoutDealSnapshot
+    .filter((s) => s.external_deal_id === id && s.user_id === harness.ids.user)
+    .map((s) => [Number(s.payout), s.status]);
+
+  it('saves a status change at the same price, and a deal listed twice only once', async () => {
+    await check([listed('401', 50), listed('401', 50)]);
+    expect(savedFor('401')).toEqual([[50, 'active']]);
+    await check([listed('401', 50, 'full')]);
+    expect(savedFor('401')).toEqual([[50, 'active'], [50, 'full']]);
+    // Listed twice with two prices: each change is kept, as when read one by one.
+    await check([listed('402', 10), listed('402', 12), listed('402', 12)]);
+    expect(savedFor('402')).toEqual([[10, 'active'], [12, 'active']]);
+  });
+
+  it('does not let another user\'s snapshot of the same deal hide this user\'s first one', async () => {
+    harness.db.cashoutDealSnapshot.push({ id: 'theirs', user_id: harness.ids.other, provider: 'eb', external_deal_id: '403', payout: 50, status: 'active', captured_at: new Date() });
+    await check([listed('403', 50)]);
+    expect(savedFor('403')).toEqual([[50, 'active']]);
+  });
+
   it('Sync now enforces 60-second cooldown per connection', async () => {
     vi.spyOn(ebAdapter, 'fetchDeals').mockResolvedValue([]);
 
