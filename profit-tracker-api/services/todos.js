@@ -69,7 +69,11 @@ const toUtc = (str) => {
 
 // Made once: building a formatter takes far longer than using it.
 const SHORT_DATE = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
-const shortDate = (str) => SHORT_DATE.format(toUtc(str));
+// A date that can't be read (a mistyped year) must not take the whole list down.
+const shortDate = (str) => {
+  const time = toUtc(str);
+  return Number.isNaN(time) ? 'Invalid Date' : SHORT_DATE.format(time);
+};
 
 const inDays = (n) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
 const daysAgo = (n) => (n === 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`);

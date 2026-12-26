@@ -112,7 +112,13 @@ function goalsHoverRoutes() {
 
 async function api(label) {
   if (!copyExists()) throw new Error('No QA copy. Make one first: node qa/realcopy/make-copy.mjs')
-  // Real data stays in the private QA folder, and this copy is removed at the end.
+  // Real data stays in the private QA folder, and this copy is removed at the
+  // end. A run stopped with Ctrl+C can't do that, so the next one does.
+  for (const name of fs.readdirSync(dataDir)) {
+    const pid = Number(/^bench-(\d+)$/.exec(name)?.[1])
+    if (!pid) continue
+    try { process.kill(pid, 0) } catch { fs.rmSync(path.join(dataDir, name), { recursive: true, force: true }) }
+  }
   const dir = path.join(dataDir, `bench-${process.pid}`)
   fs.cpSync(cleanDir, dir, { recursive: true })
   const EmbeddedPostgres = requireApi('embedded-postgres').default ?? requireApi('embedded-postgres')

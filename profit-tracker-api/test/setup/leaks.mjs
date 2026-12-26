@@ -13,6 +13,8 @@ const BIN = join(import.meta.dirname, '..', '..', 'node_modules', '@embedded-pos
 // about to be deleted, so nothing is written out first.
 export async function stopPostgres(pg) {
   if (!pg?.process) return;
+  // It already ended by itself: there's nothing to wait for.
+  if (pg.process.exitCode !== null || pg.process.signalCode !== null) { pg.process = undefined; return; }
   if (process.platform !== 'win32') { await pg.stop(); return; }
   await promisify(execFile)(join(BIN, 'pg_ctl.exe'), ['stop', '-D', pg.options.databaseDir, '-m', 'immediate', '-w', '-t', '60']);
   pg.process = undefined; // so embedded-postgres doesn't stop it again on exit

@@ -5,6 +5,13 @@ import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sweepFinishedRuns } from './setup/tempFolder.mjs';
 
+describe('the result of a test run', () => {
+  it.each([0, 1])('stays %i after the shared Postgres was used', (code) => {
+    const script = `import('./test/setup/postgresServer.mjs').then(({ loadEmbeddedPostgres }) => loadEmbeddedPostgres()).then(() => { process.exitCode = ${code}; })`;
+    expect(spawnSync(process.execPath, ['-e', script], { cwd: join(import.meta.dirname, '..') }).status).toBe(code);
+  });
+});
+
 describe('temp folder of a test run', () => {
   let base;
   beforeEach(() => { base = mkdtempSync(join(tmpdir(), 'sweep-')); });

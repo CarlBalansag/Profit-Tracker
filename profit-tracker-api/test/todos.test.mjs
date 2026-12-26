@@ -215,6 +215,14 @@ describe('sale items', () => {
     expect(late.find((entry) => entry.key === `payout:${byDate.id}`)).toMatchObject({ urgency: 'overdue', amount: 200, due_date: dayStr(-1) });
   });
 
+  it('still loads when a payout date has a mistyped year', async () => {
+    addSale({ workflow_status: 'WAITING_FOR_PAYMENT', payout_date: new Date('+020225-01-01T00:00:00Z') });
+    addSale({ workflow_status: 'DISPUTED' });
+    const { status, body } = await list();
+    expect(status).toBe(200);
+    expect(types(body.items)).toContain('open_dispute');
+  });
+
   it('flags short-paid sales, open returns and disputes, and skips voided ones', async () => {
     addSale({ workflow_status: 'PAID', paid_at: day(-1), paid_amount: 100, payout_short_amount: 40 });
     addSale({ workflow_status: 'RETURN_IN_PROGRESS' });

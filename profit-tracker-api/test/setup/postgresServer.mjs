@@ -23,10 +23,24 @@ const freePort = () => new Promise((resolve, reject) => {
   probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
 });
 
-async function startPostgres() {
+// embedded-postgres ends the process with "success" once it has nothing left to
+// do. In Vitest's main process that would turn a failed run into a passing one,
+// so its two exit listeners go (the second throws without the first). Its
+// Ctrl+C handling stays.
+export async function loadEmbeddedPostgres() {
+  const events = ['beforeExit', 'exit'];
+  const before = events.map((event) => new Set(process.listeners(event)));
   const { default: EmbeddedPostgres } = await import('embedded-postgres');
+  events.forEach((event, i) => {
+    for (const listener of process.listeners(event)) if (!before[i].has(listener)) process.removeListener(event, listener);
+  });
+  return EmbeddedPostgres;
+}
+
+async function startPostgres() {
+  const EmbeddedPostgres = await loadEmbeddedPostgres();
   const databaseDir = join(mkdtempSync(join(tmpdir(), 'profittracker-shared-')), 'db');
-  const port = await freePort();
+  let port = await freePort();
   const server = new EmbeddedPostgres({
     databaseDir, port, user: 'postgres', password: PASSWORD, persistent: true,
     initdbFlags: ['--encoding=UTF8', '--locale=C'],
@@ -36,8 +50,16 @@ async function startPostgres() {
       '-c', 'checkpoint_timeout=1d', '-c', 'max_wal_size=16GB', '-c', 'max_connections=500'],
     onLog: () => {}, onError: () => {},
   });
+  // Only for a run that ends without its teardown; stop() clears `process`.
+  process.once('exit', () => server.process?.kill());
   await server.initialise();
-  await server.start();
+  // Making the database takes seconds, and another program can take the port
+  // meanwhile, so one more try on a new one.
+  await server.start().catch(async () => {
+    port = await freePort();
+    server.options.port = port;
+    await server.start();
+  });
   const url = (name) => `postgresql://postgres:${PASSWORD}@127.0.0.1:${port}/${name}`;
   try {
     await server.createDatabase('template_qa');
@@ -75,7 +97,7 @@ export default async function setup() {
   };
   const door = net.createServer((socket) => {
     socket.on('error', () => {}); // a test worker that was stopped
-    create().catch((error) => ({ error: error.message })).then((result) => socket.end(JSON.stringify(result)));
+    create().catch((error) => ({ error: error?.message || 'Postgres stopped before it was ready' })).then((result) => socket.end(JSON.stringify(result)));
   });
   await new Promise((resolve, reject) => { door.once('error', reject); door.listen(0, '127.0.0.1', resolve); });
   const before = process.env.TEST_POSTGRES_PORT;
