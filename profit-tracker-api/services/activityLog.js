@@ -26,7 +26,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // seconds, more so on a remote database.
 const UNDO_TRANSACTION = { timeout: 120000, maxWait: 10000 };
 
-const { CHARGE_FIELDS, settleShipped } = require('./cardCharge');
+const { CHARGE_FIELDS, hasShipped, lockWaiting, settleShipped } = require('./cardCharge');
 
 const requestError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -172,13 +172,15 @@ async function chargeSnapshot(tx, before) {
   const after = await tx.inventory.findUnique({ where: { id: before.id } });
   return { inventory_id: before.id, fields: fieldSnapshot(before, after, CHARGE_FIELDS) };
 }
-// Puts it back, unless someone has edited it since. Returns what it changed,
+// Puts it back, unless someone has edited it since or the order is still
+// shipped another way (another sale of it went out). Returns what it changed,
 // for the undo's own entry, or null.
 async function restoreCharge(tx, userId, charge) {
   if (!charge) return null;
   const current = await tx.inventory.findUnique({ where: { id: charge.inventory_id } });
   if (!current || current.user_id !== userId || current.cancelled_at) return null;
   if (Object.entries(charge.fields).some(([key, f]) => !sameValue(current[key], f.after))) return null;
+  if (charge.fields.not_charged_yet?.before === true && await hasShipped(tx, current)) return null;
   await tx.inventory.update({
     where: { id: current.id },
     data: Object.fromEntries(Object.entries(charge.fields).map(([key, f]) => [key, restoreValue(f, f.before)])),
@@ -406,6 +408,7 @@ const changedBalances = (rows) => rows.filter((c) => c.model === 'cardBill' && c
 
 async function trackChange(tx, userId, meta, work) {
   const refs = await meta.refs(tx);
+  await lockWaiting(tx, userId, refs.sales);
   const links = meta.linkRefs ? await meta.linkRefs(tx) : {};
   const own = new Set(Object.entries(refs).flatMap(([m, ids]) => (ids || []).map((id) => `${m}:${id}`)));
   const linkKeys = new Set(Object.entries(links).flatMap(([m, ids]) => ids.map((id) => `${m}:${id}`)).filter((k) => !own.has(k)));
@@ -684,6 +687,8 @@ async function undoChange(tx, userId, entry, source) {
     if (cardId) await tx.$queryRaw`SELECT id FROM "PaymentMethod" WHERE id = ${cardId} AND user_id = ${userId} FOR NO KEY UPDATE`;
   }
 
+  await lockWaiting(tx, userId, rows.filter((c) => c.model === 'sales').map((c) => c.id));
+
   // Lock every row involved first, parents before children. TABLE is a fixed
   // whitelist, so the table name is never user input.
   const current = new Map();
@@ -807,13 +812,44 @@ async function undoChange(tx, userId, entry, source) {
     throw err;
   }
 
+  // An order that has shipped stays charged, whatever this put back: what it
+  // had before the undo stands, and an order it shipped again is charged.
+  const kept = new Set();
+  for (const change of applied.filter((c) => c.model === 'inventory' && c.op === 'update' && c.fields.not_charged_yet?.before === true)) {
+    if (!await hasShipped(tx, await tx.inventory.findUnique({ where: { id: change.id } }))) continue;
+    const had = current.get(`inventory:${change.id}`);
+    await tx.inventory.update({ where: { id: change.id }, data: Object.fromEntries(CHARGE_FIELDS.map((key) => [key, had[key] ?? null])) });
+    kept.add(change.id);
+  }
+  const touched = (model) => applied.filter((c) => c.model === model && c.op !== 'create').map((c) => c.id);
+  const settled = new Map();
+  for (const before of await settleShipped(tx, userId, { inventory: touched('inventory'), sales: touched('sales') })) {
+    settled.set(before.id, (await chargeSnapshot(tx, before)).fields);
+  }
+  // The undo entry's fields for a purchase, given what happened to its charge.
+  const undone = (change) => {
+    const fields = swapFields(change.fields);
+    if (change.model === 'inventory' && kept.has(change.id)) for (const key of CHARGE_FIELDS) delete fields[key];
+    if (change.model === 'inventory' && settled.has(change.id)) {
+      Object.assign(fields, settled.get(change.id));
+      settled.delete(change.id);
+    }
+    return fields;
+  };
+
   // Marks changed here are part of the undo entry, so undoing that puts them back.
   const marks = await settleCardBills(tx, userId, cardBillsBefore, applied);
 
   // Skipped links were not written, so the undo entry leaves them out.
-  const inverse = [...applied.filter((c) => !marks.dropped.has(c)).map((c) => (c.op === 'update'
-    ? { ...c, fields: swapFields(c.fields) }
-    : { ...c, op: c.op === 'create' ? 'delete' : 'create' })), ...marks.rows]
+  const reversed = applied.filter((c) => !marks.dropped.has(c)).map((c) => (c.op === 'update'
+    ? { ...c, fields: undone(c) }
+    : { ...c, op: c.op === 'create' ? 'delete' : 'create' })).filter((c) => c.op !== 'update' || Object.keys(c.fields).length);
+  // A purchase put back whole is logged as it now is, charged.
+  for (const c of reversed.filter((r) => r.model === 'inventory' && r.op === 'create' && settled.has(r.id))) {
+    c.row = rowSnapshot(await tx.inventory.findUnique({ where: { id: c.id } }));
+    settled.delete(c.id);
+  }
+  const inverse = [...reversed, ...[...settled].map(([id, fields]) => ({ model: 'inventory', id, op: 'update', fields })), ...marks.rows]
     .sort((x, y) => PARENT_FIRST[x.model] - PARENT_FIRST[y.model]);
   const keyNeeded = applied.some((c) => c.op === 'delete' && c.model === 'cashoutConnection');
   return write(tx, userId, {
@@ -911,6 +947,7 @@ async function undoStatus(tx, userId, entry, source) {
   if (purchaseId) {
     await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id = ${purchaseId} FOR UPDATE`;
   }
+  if (kind === 'sale') await lockWaiting(tx, userId, [entry.record_id]);
   if (kind === 'sale') await tx.$queryRaw`SELECT id FROM "Sales" WHERE id = ${entry.record_id} FOR UPDATE`;
   else await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id = ${entry.record_id} FOR UPDATE`;
   const current = kind === 'sale'
@@ -919,7 +956,7 @@ async function undoStatus(tx, userId, entry, source) {
   const owner = kind === 'sale' ? current?.inventory?.user_id : current?.user_id;
   if (!current || owner !== userId) throw requestError(404, `This ${entry.record_type} no longer exists.`);
 
-  const fields = detail.fields || {};
+  const fields = { ...detail.fields };
   for (const [key, f] of Object.entries(fields)) {
     if (!sameValue(current[key], f.after)) throw requestError(409, CHANGED_MESSAGE[entry.record_type]);
   }
@@ -927,6 +964,13 @@ async function undoStatus(tx, userId, entry, source) {
     for (const [key, value] of Object.entries(detail.guard)) {
       if (!sameValue(current[key] ?? 0, value)) throw requestError(409, CHANGED_MESSAGE[entry.record_type]);
     }
+  }
+
+  // An order that is still shipped after this undo (its sale went out) stays
+  // charged, on the day it has.
+  if (kind === 'inventory' && fields.not_charged_yet?.before === true) {
+    const after = Object.fromEntries(Object.entries(fields).map(([key, f]) => [key, restoreValue(f, f.before)]));
+    if (await hasShipped(tx, { ...current, ...after })) for (const key of CHARGE_FIELDS) delete fields[key];
   }
 
   // Stock first (inventory before sale: the lock order routes/sales.js uses).
@@ -957,7 +1001,10 @@ async function undoStatus(tx, userId, entry, source) {
     : await tx.inventory.updateMany({ where: { ...where, user_id: userId }, data });
   if (claim.count !== 1) throw requestError(409, CHANGED_MESSAGE[entry.record_type]);
 
-  const charge = await restoreCharge(tx, userId, detail.charge);
+  let charge = await restoreCharge(tx, userId, detail.charge);
+  // Undoing can also ship it again (a step corrected back, then undone).
+  const [waiting] = await settleShipped(tx, userId, kind === 'sale' ? { sales: [current.id] } : { inventory: [current.id] });
+  if (waiting) charge = await chargeSnapshot(tx, waiting);
 
   const updated = kind === 'sale'
     ? await tx.sales.findUnique({ where: { id: current.id } })

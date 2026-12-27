@@ -56,6 +56,26 @@ describe('not charged yet on Postgres', () => {
     expect(await again(made.id)).toMatchObject({ not_charged_yet: false, card_charged_date: charged.card_charged_date });
   });
 
+  it('shipping a sale while its purchase is being edited waits, instead of a deadlock', async () => {
+    const made = await buy({ not_charged_yet: true, qty_on_hand: 0 });
+    const market = await db.platform.create({ data: { user_id: user.id, name: 'QA Market 2', type: 'Marketplace' } });
+    const sale = await db.sales.create({ data: { inventory_id: made.id, platform_id: market.id, quantity: 1, unit_price: 20, sale_date: new Date('2026-12-11T12:00:00Z'), workflow_type: 'STANDARD_MARKETPLACE', workflow_status: 'AWAITING_SHIPMENT' } });
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 600));
+    const edit = db.$transaction(async (tx) => {
+      await tx.inventory.update({ where: { id: made.id }, data: { order_number: 'A-1' } });
+      await pause();
+      await tx.sales.update({ where: { id: sale.id }, data: { unit_price: 21 } });
+    }, { timeout: 15000 });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const ship = db.$transaction(async (tx) => {
+      const result = await transitions.applyTransition(tx, 'sale', sale, 'add_outbound_tracking', { tracking_number: 'T2', user_id: user.id });
+      await pause();
+      return activityLog.logStatus(tx, user.id, 'sale', sale, result);
+    }, { timeout: 15000 });
+    expect((await Promise.allSettled([edit, ship])).map((r) => r.reason?.message ?? r.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect(await again(made.id)).toMatchObject({ order_number: 'A-1', not_charged_yet: false });
+  });
+
   it('the day it is charged is the user\'s own day', async () => {
     await db.notificationSettings.create({ data: { user_id: user.id, timezone: 'America/Los_Angeles' } });
     const made = await buy({ not_charged_yet: true });

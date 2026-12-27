@@ -1,11 +1,11 @@
 // Edit Transaction: marking an order charged, and leaving it alone.
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TransactionDetailModal from './TransactionDetailModal';
 import { localToday } from '../utils/returnWindow';
 
-const mocks = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), refundChanged: null }));
 vi.mock('../hooks/useApi', () => ({
   useRefunds: () => ({ data: [], isLoading: false }),
   useRefundMutations: () => ({ add: { mutateAsync: vi.fn(), isPending: false }, remove: { mutateAsync: vi.fn(), isPending: false } }),
@@ -15,18 +15,19 @@ vi.mock('../hooks/useApi', () => ({
   useProductNoteMutations: () => ({ upsert: { mutate: vi.fn() }, remove: { mutate: vi.fn() } }),
 }));
 vi.mock('./ProductNoteButton', () => ({ default: () => null }));
+vi.mock('./RefundsPanel', () => ({ default: ({ kind, onChanged }) => { if (kind === 'purchase') mocks.refundChanged = onChanged; return null; } }));
 vi.mock('./RecordNoteButton', () => ({ default: () => null }));
 vi.mock('./TransactionNotesPanel', () => ({ default: () => null }));
 
 const CARDS = [{ id: 'cc', name: 'Visa', type: 'Credit' }, { id: 'dc', name: 'Checking', type: 'Debit' }];
 const json = (body) => new Response(JSON.stringify(body), { status: 200 });
-const open = async (extra = {}) => {
+const open = async (extra = {}, cards = CARDS) => {
   mocks.apiFetch.mockResolvedValueOnce(json({
     id: 'p', product_name: 'Console', qty_purchased: 1, qty_on_hand: 1, unit_purchase_cost: 100, sales_tax: 0, shipping_cost_inbound: 0, fees: 0,
     gift_card_amount: 0, purchase_date: '2026-12-01T12:00:00.000Z', payment_method_id: 'cc', receiving_status: 'PURCHASED', status: 'PURCHASED',
     not_charged_yet: true, card_charged_date: null, sales: [], ...extra,
   }));
-  render(<TransactionDetailModal row={{ rawId: 'p', status: 'PURCHASED' }} paymentMethods={CARDS} onClose={vi.fn()} onSaved={vi.fn()} />);
+  render(<TransactionDetailModal row={{ rawId: 'p', status: 'PURCHASED' }} paymentMethods={cards} onClose={vi.fn()} onSaved={vi.fn()} />);
   await waitFor(() => expect(screen.getByLabelText('Tracking Number')).toBeInTheDocument());
 };
 const box = () => screen.queryByRole('checkbox', { name: 'Not charged yet' });
@@ -61,7 +62,36 @@ describe('Edit Transaction: Not charged yet', () => {
     await open();
     fireEvent.change(screen.getByLabelText('Tracking Number'), { target: { value: '1Z999AA10123456784' } });
     expect(box()).toBeNull();
-    expect(await sent()).toMatchObject({ not_charged_yet: false, card_charged_date: null });
+    // No date: the server uses today, or the day it was charged meanwhile.
+    const body = await sent();
+    expect(body.not_charged_yet).toBe(false);
+    expect(body).not.toHaveProperty('card_charged_date');
+  });
+
+  it.each([
+    ['waiting', {}],
+    ['charged later', { not_charged_yet: false, card_charged_date: '2026-12-05T12:00:00.000Z' }],
+  ])('an order %s is left alone while the cards have not loaded', async (_, extra) => {
+    await open(extra, []);
+    const body = await sent();
+    expect(body).not.toHaveProperty('not_charged_yet');
+    expect(body).not.toHaveProperty('card_charged_date');
+  });
+
+  it('knows a credit card from the purchase itself', async () => {
+    await open({ payment_method: CARDS[0] }, []);
+    expect(box()).toBeChecked();
+  });
+
+  it('a refund recorded in the open window keeps the charge it made', async () => {
+    await open();
+    mocks.apiFetch.mockResolvedValueOnce(json({ refunded_amount: 5, refunded_qty: 0, qty_on_hand: 1, not_charged_yet: false, card_charged_date: '2026-12-08T12:00:00.000Z', sales: [] }));
+    await act(() => mocks.refundChanged());
+    expect(box()).toBeNull();
+    expect(screen.getByLabelText('Card charged on (optional)')).toHaveValue('2026-12-08');
+    const body = await sent();
+    expect(body).not.toHaveProperty('not_charged_yet');
+    expect(body).not.toHaveProperty('card_charged_date');
   });
 
   it.each([

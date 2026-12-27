@@ -20,7 +20,8 @@ const statusTransitions = require('./statusTransitions');
 const requestError = (message) => Object.assign(new Error(message), { status: 400, toolError: true });
 const NOT_SET = Object.freeze({ not_charged_yet: false, card_charged_date: null });
 const PRE_SHIPMENT = ['PRE_ORDER', 'PURCHASED'];
-// Steps of a sale whose item has left the store's hands. Paid isn't one: a
+// Steps of a sale whose item has left the store's hands. Paid is one only where
+// the money follows the item (a cash-out, a local handover): a marketplace
 // buyer can pay for a pre-order.
 const SALE_ON_ITS_WAY = ['OUTBOUND', 'DELIVERED_TO_AUTHENTICATOR', 'AUTHENTICATING', 'DELIVERED_TO_PROVIDER', 'SCANNED_IN', 'HANDED_OVER', 'WAITING_FOR_PAYMENT'];
 
@@ -32,7 +33,13 @@ function isPreShipment(inv = {}) {
   const step = inv.receiving_status || statusTransitions.legacyReceivingPatch(inv.status || 'PURCHASED').receiving_status;
   return PRE_SHIPMENT.includes(step);
 }
-const saleShipped = (sale) => Boolean(sale.tracking_number) || SALE_ON_ITS_WAY.includes(sale.workflow_status);
+const PAID_AFTER_HANDOVER = ['CASHOUT', 'DIRECT_LOCAL'];
+const saleShipped = (sale) => Boolean(sale.tracking_number) || SALE_ON_ITS_WAY.includes(sale.workflow_status)
+  || (sale.workflow_status === 'PAID' && (PAID_AFTER_HANDOVER.includes(sale.workflow_type) || Boolean(sale.delivered_at)));
+const SALE_COLUMNS = Object.freeze({ id: true, inventory_id: true, tracking_number: true, workflow_type: true, workflow_status: true, delivered_at: true });
+// Whether a saved purchase, or any sale of it, has shipped.
+const hasShipped = async (client, inv) => !isPreShipment(inv)
+  || (await client.sales.findMany({ where: { inventory_id: inv.id }, select: SALE_COLUMNS })).some(saleShipped);
 
 // Checked against the status too, so an order that shipped without its flag
 // being cleared still counts: a charge is never hidden.
@@ -58,10 +65,19 @@ async function userToday(client, userId, now = new Date()) {
   const { userDays } = require('./cardLedger'); // cardLedger reads this file
   return (await userDays(client, userId))(now);
 }
+// Never before the purchase date: one saved without a time zone can already be
+// tomorrow on a US evening.
+const notBefore = (day, inv) => (inv.purchase_date ? [day, isoDay(inv.purchase_date)].sort()[1] : day);
 const charged = async (client, userId, inv, now) => ({
   not_charged_yet: false,
-  card_charged_date: inv.card_charged_date ?? noon(await userToday(client, userId, now)),
+  card_charged_date: inv.card_charged_date ?? noon(notBefore(await userToday(client, userId, now), inv)),
 });
+// The latest day a user can say it was charged: today, or where they never
+// saved a time zone, today anywhere (UTC+14).
+async function latestDay(client, userId) {
+  const saved = await client.notificationSettings.findUnique({ where: { user_id: userId }, select: { timezone: true } });
+  return saved?.timezone ? userToday(client, userId) : isoDay(Date.now() + 14 * 60 * 60 * 1000);
+}
 
 // For a status action on a purchase: what to add to its write. A cancel the
 // store never charged for clears both, so it is never left waiting.
@@ -77,7 +93,7 @@ async function refundPatch(client, userId, record, refundDate) {
   if (record.not_charged_yet !== true) return {};
   const today = await userToday(client, userId);
   const day = [today, isoDay(refundDate)].sort()[0];
-  return { not_charged_yet: false, card_charged_date: noon([day, isoDay(record.purchase_date)].sort()[1]) };
+  return { not_charged_yet: false, card_charged_date: noon(notBefore(day, record)) };
 }
 
 // The two fields as an add or edit should save them, checked. `existing` is the
@@ -106,9 +122,7 @@ async function chargeChange(client, userId, existing, changes, input) {
   }
   if (flag && date) throw requestError('Mark it not charged yet or give the day it was charged, not both.');
 
-  const shipped = !isPreShipment(after) || (flag && existing && (await client.sales.findMany({
-    where: { inventory_id: existing.id }, select: { tracking_number: true, workflow_status: true },
-  })).some(saleShipped));
+  const shipped = flag && existing ? await hasShipped(client, after) : !isPreShipment(after);
   if (flag && !waiting) {
     if (shipped) throw requestError('This order already shipped, so it can\'t be marked not charged yet.');
     if (after.cancelled_at || Number(after.refunded_amount) > 0) throw requestError('This order was cancelled or refunded, so it can\'t be marked not charged yet.');
@@ -120,16 +134,30 @@ async function chargeChange(client, userId, existing, changes, input) {
     const day = typeof date === 'string' ? date.slice(0, 10) : isoDay(date);
     const real = /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) && isoDay(day) === day;
     if (!real) throw requestError('card_charged_date must be a real date (YYYY-MM-DD).');
-    if (day > await userToday(client, userId)) throw requestError('The card charge date can\'t be in the future. Leave it marked not charged yet until it posts.');
-    if (ordered && day < ordered) throw requestError('The card charge date can\'t be before the purchase date.');
-    return { not_charged_yet: false, card_charged_date: noon(day) };
+    const latest = await latestDay(client, userId);
+    if (day > latest) throw requestError('The card charge date can\'t be in the future. Leave it marked not charged yet until it posts.');
+    if (ordered && day < ordered && ordered <= latest && day !== await userToday(client, userId)) throw requestError('The card charge date can\'t be before the purchase date.');
+    return { not_charged_yet: false, card_charged_date: noon(notBefore(day, after)) };
   }
-  if (waiting) return flag === false || shipped ? charged(client, userId, before) : {};
+  if (waiting) return flag === false || shipped ? charged(client, userId, after) : {};
   if (date === null) return { ...NOT_SET };
-  if (ordered && before.card_charged_date && isoDay(before.card_charged_date) < ordered) {
+  const moved = ordered && before.purchase_date && ordered !== isoDay(before.purchase_date);
+  if (moved && before.card_charged_date && isoDay(before.card_charged_date) < ordered) {
     throw requestError('The purchase date can\'t be after the day the card was charged. Change the card charge date too.');
   }
   return unchanged;
+}
+
+// Locks the purchases behind these sales that settleShipped may charge. Call it
+// before writing the sales: everything locks a purchase before its sales, and
+// the other way round two saves could block each other.
+async function lockWaiting(tx, userId, saleIds) {
+  if (!saleIds?.length) return;
+  const waiting = await tx.inventory.findMany({ where: { user_id: userId, not_charged_yet: true }, select: { id: true } });
+  if (!waiting.length) return;
+  const theirs = await tx.sales.findMany({ where: { inventory_id: { in: waiting.map((inv) => inv.id) } }, select: { id: true, inventory_id: true } });
+  const ids = [...new Set(theirs.filter((s) => saleIds.includes(s.id)).map((s) => s.inventory_id))].sort();
+  for (const id of ids) await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id = ${id} FOR UPDATE`;
 }
 
 // Charges every purchase among these records that has shipped but is still
@@ -140,7 +168,7 @@ async function settleShipped(tx, userId, { inventory = [], sales = [] }, { now }
   const waiting = await tx.inventory.findMany({ where: { user_id: userId, not_charged_yet: true } });
   if (!waiting.length) return [];
   const theirs = await tx.sales.findMany({
-    where: { inventory_id: { in: waiting.map((inv) => inv.id) } }, select: { id: true, inventory_id: true, tracking_number: true, workflow_status: true },
+    where: { inventory_id: { in: waiting.map((inv) => inv.id) } }, select: SALE_COLUMNS,
   });
   const settled = [];
   for (const inv of waiting) {
@@ -159,4 +187,4 @@ const CHARGE_COLUMNS = Object.freeze({
   not_charged_yet: true, card_charged_date: true, purchase_date: true, status: true, receiving_status: true, receiving_status_changed_at: true, tracking_number: true,
 });
 
-module.exports = { CHARGE_FIELDS, CHARGE_COLUMNS, isPreShipment, isUncharged, chargeDate, chargedWhere, chargedIn, chargeChange, transitionPatch, refundPatch, settleShipped };
+module.exports = { CHARGE_FIELDS, CHARGE_COLUMNS, isPreShipment, isUncharged, chargeDate, chargedWhere, chargedIn, chargeChange, transitionPatch, refundPatch, hasShipped, lockWaiting, settleShipped };

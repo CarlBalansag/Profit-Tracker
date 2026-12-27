@@ -186,6 +186,13 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
         qty_on_hand: d.qty_on_hand,
         refunded_amount: Number(d.refunded_amount) || 0,
         refunded_qty: Number(d.refunded_qty) || 0,
+        // A refund also means the store has charged the card (and removing one
+        // can take that back). A date typed here is kept.
+        ...(prev._savedCharge.waiting !== (d.not_charged_yet === true) ? {
+          not_charged_yet: d.not_charged_yet === true,
+          card_charged_date: d.not_charged_yet === true ? '' : prev.card_charged_date || toDateInput(d.card_charged_date),
+          _savedCharge: { waiting: d.not_charged_yet === true, date: toDateInput(d.card_charged_date) },
+        } : {}),
         _sales: prev._sales.map(s => {
           const fresh = salesById.get(s.id);
           return fresh ? { ...s, refunded_amount: Number(fresh.refunded_amount) || 0, refunded_qty: Number(fresh.refunded_qty) || 0 } : s;
@@ -385,9 +392,11 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
   const feesAmt     = Number(form?.fees ?? 0);
   const giftCardAmt = Number(form?.gift_card_amount ?? 0);
   const totalCost = batchCost(form ?? {});
-  const chargeCard = paymentMethods.find(method => String(method.id) === String(form?.payment_method_id));
+  // The purchase brings its own card, for when the list of cards isn't loaded.
+  const chargeCard = [...paymentMethods, detail?.payment_method].find(method => method && String(method.id) === String(form?.payment_method_id));
   const charge = form && {
     card: chargeCard,
+    known: Boolean(chargeCard) || !form.payment_method_id,
     // Its sale going out, a refund or a cancel each mean the store has charged.
     canWait: canWaitForCharge({ card: chargeCard, status: form.status, tracking: form.tracking_number })
       && !form._cancelled && !(form.refunded_amount > 0) && !form._sales.some(s => String(s.tracking_number || '').trim()),

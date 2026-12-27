@@ -1994,7 +1994,7 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
   const [chargeEntry, setChargeEntry] = useState({ waiting: false, date: '' });
   const [purchaseDate, setPurchaseDate] = useState(() => {
     if (emailOrder?.first_seen) return localToday(new Date(emailOrder.first_seen));
-    return emailOrder?.purchase_date || new Date().toISOString().slice(0, 10);
+    return emailOrder?.purchase_date || localToday();
   });
   const [error, setError] = useState(null);
 

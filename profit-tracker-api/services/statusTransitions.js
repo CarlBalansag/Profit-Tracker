@@ -680,6 +680,9 @@ async function applyTransition(tx, kind, record, action, payload = {}) {
       data: { qty_on_hand: { increment: 0 } },
     });
     if (inventoryClaim.count !== 1) throw transitionError(404, 'Inventory not found or access denied');
+  } else {
+    // Shipping it may charge the purchase too (activityLog.logStatus).
+    await require('./cardCharge').lockWaiting(tx, user_id, [record.id]);
   }
 
   // Guard on the status this decision was made from, and on the quantity the

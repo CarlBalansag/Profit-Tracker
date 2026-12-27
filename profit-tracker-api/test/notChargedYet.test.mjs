@@ -223,7 +223,110 @@ describe('it becomes charged by itself', () => {
   });
 });
 
+describe('undo never hides a charge while the order is still shipped', () => {
+  const T = '9400111899223856928499';
+  const SECOND = '66666666-6666-4666-8666-6666666666a2';
+  const ship = (id) => send('POST', `/api/sales/${id}/actions/add_outbound_tracking`, { tracking_number: T });
+  const newest = () => harness.db.activityLog.filter((e) => !e.undone_at).at(-1).id;
+  const undo = (id) => send('POST', `/api/activity/${id}/undo`, {});
+
+  it('one of two sales undone', async () => {
+    uncharged({ qty_on_hand: 0 });
+    seedSale({ quantity: 1 });
+    seedSale({ id: SECOND, quantity: 1 });
+    await ship(ids.sale);
+    const first = newest();
+    expect((await ship(SECOND)).status).toBe(200);
+    expect((await undo(first)).status).toBe(200);
+    expect(flipped()).toEqual({ flag: false, date: realToday });
+  });
+
+  it('the purchase\'s own tracking undone after its sale shipped', async () => {
+    uncharged({ qty_on_hand: 0 });
+    seedSale();
+    await send('PUT', `/api/inventory/${ids.inventory}`, { tracking_number: T });
+    const first = newest();
+    await ship(ids.sale);
+    expect((await undo(first)).status).toBe(200);
+    expect(only().tracking_number).toBeNull();
+    expect(flipped()).toEqual({ flag: false, date: realToday });
+  });
+
+  it('a status action undone after its sale shipped', async () => {
+    uncharged({ qty_on_hand: 0 });
+    seedSale();
+    await send('POST', `/api/inventory/${ids.inventory}/actions/mark_on_hand`, {});
+    const first = newest();
+    await ship(ids.sale);
+    expect((await undo(first)).status).toBe(200);
+    expect(only().receiving_status).toBe('PURCHASED');
+    expect(flipped()).toEqual({ flag: false, date: realToday });
+  });
+
+  it('a hand-made untick undone after its sale shipped', async () => {
+    uncharged({ qty_on_hand: 0 });
+    seedSale();
+    await send('PUT', `/api/inventory/${ids.inventory}`, { not_charged_yet: false, card_charged_date: '2026-12-12' });
+    const first = newest();
+    await ship(ids.sale);
+    expect((await undo(first)).status).toBe(200);
+    expect(flipped()).toEqual({ flag: false, date: '2026-12-12' });
+  });
+
+  it('a sale step corrected back, the order marked waiting, then the correction undone', async () => {
+    seed({ qty_on_hand: 0 });
+    seedSale({ workflow_status: 'OUTBOUND' });
+    expect((await send('POST', `/api/sales/${ids.sale}/actions/correct_status`, { workflow_status: 'AWAITING_SHIPMENT' })).status).toBe(200);
+    const correction = newest();
+    expect((await send('PUT', `/api/inventory/${ids.inventory}`, { not_charged_yet: true })).status).toBe(200);
+    expect((await undo(correction)).status).toBe(200);
+    expect(harness.db.sales[0].workflow_status).toBe('OUTBOUND');
+    expect(flipped()).toEqual({ flag: false, date: realToday });
+  });
+});
+
+describe('a sale moved straight to Paid', () => {
+  it.each([
+    ['CASHOUT', 'AWAITING_SHIPMENT', false],
+    ['STANDARD_MARKETPLACE', 'AWAITING_SHIPMENT', true],
+  ])('%s: still waiting is %s -> %s', async (workflow_type, workflow_status, flag) => {
+    uncharged({ qty_on_hand: 0 });
+    seedSale({ workflow_type, workflow_status });
+    expect((await send('POST', `/api/sales/${ids.sale}/actions/correct_status`, { workflow_status: 'PAID' })).status).toBe(200);
+    expect(flipped()).toEqual({ flag, date: flag ? null : realToday });
+  });
+
+  it('a prepaid local sale handed over', async () => {
+    uncharged({ qty_on_hand: 0 });
+    seedSale({ workflow_type: 'DIRECT_LOCAL', workflow_status: 'AWAITING_HANDOFF', paid_at: noon('2026-12-12') });
+    expect((await send('POST', `/api/sales/${ids.sale}/actions/mark_handed_over`, {})).status).toBe(200);
+    expect(harness.db.sales[0].workflow_status).toBe('PAID');
+    expect(flipped()).toEqual({ flag: false, date: realToday });
+  });
+});
+
+describe('an order dated tomorrow (saved on a US evening)', () => {
+  const tomorrow = () => isoDay(noon(realToday).getTime() + 86400000);
+  it('is charged on its purchase date, and can still be edited', async () => {
+    uncharged({ purchase_date: noon(tomorrow()) });
+    await send('POST', `/api/inventory/${ids.inventory}/actions/mark_on_hand`, {});
+    expect(flipped()).toEqual({ flag: false, date: tomorrow() });
+    expect((await send('PUT', `/api/inventory/${ids.inventory}`, { order_number: 'A-2' })).status).toBe(200);
+  });
+  it('takes today as its charge date', async () => {
+    uncharged({ purchase_date: noon(tomorrow()) });
+    expect((await send('PUT', `/api/inventory/${ids.inventory}`, { card_charged_date: realToday })).status).toBe(200);
+    expect(flipped()).toEqual({ flag: false, date: tomorrow() });
+  });
+});
+
 describe('by hand', () => {
+  it('unticking one that was charged meanwhile keeps its date', async () => {
+    seed({ receiving_status: 'INBOUND', card_charged_date: noon('2026-12-12') });
+    expect((await send('PUT', `/api/inventory/${ids.inventory}`, { not_charged_yet: false })).status).toBe(200);
+    expect(flipped()).toEqual({ flag: false, date: '2026-12-12' });
+  });
+
   it('unticking it charges it today, or on the day given', async () => {
     uncharged();
     expect((await send('PUT', `/api/inventory/${ids.inventory}`, { not_charged_yet: false, card_charged_date: '' })).status).toBe(200);

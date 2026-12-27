@@ -9,6 +9,7 @@ const harness = require('../../qa/harness.cjs');
 const { encryptKey } = require('../services/cashouts/crypto');
 const ebAdapter = require('../services/cashouts/eb');
 const { dealsCache } = require('../services/cashouts/service');
+const { userDays } = require('../services/cardLedger');
 
 const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const CASHOUT_PLATFORM_ID = 'cashout-platform-1';
@@ -232,7 +233,7 @@ describe('MCP log_cashout_purchase without tracking, then commit_cashout_purchas
   });
 
   it.each([
-    ['today, with no charge date', {}, () => new Date().toISOString().slice(0, 10)],
+    ['today, with no charge date', {}, async () => (await userDays(harness.prisma, harness.ids.user))(new Date())],
     ['on the day given', { card_charged_date: '2026-11-20' }, () => '2026-11-20'],
   ])('an order not charged yet is charged when it is committed: %s', async (_, extra, day) => {
     const logged = await callTool('log_cashout_purchase', purchase({ purchase_date: '2026-11-08', not_charged_yet: true }));
@@ -243,7 +244,7 @@ describe('MCP log_cashout_purchase without tracking, then commit_cashout_purchas
     const done = await callTool('commit_cashout_purchase', { commitment_id: logged.data.commitment.id, tracking_codes: ['1Z999AA10123456784'], ...extra });
     expect(done.isError).toBe(false);
     expect(row().not_charged_yet).toBe(false);
-    expect(row().card_charged_date.toISOString().slice(0, 10)).toBe(day());
+    expect(row().card_charged_date.toISOString().slice(0, 10)).toBe(await day());
   });
 
   it('refuses not charged yet for an order that has tracking, before anything is sent', async () => {
