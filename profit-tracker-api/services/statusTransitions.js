@@ -654,6 +654,9 @@ async function applyTransition(tx, kind, record, action, payload = {}) {
   const to = (kind === 'inventory' ? data.receiving_status : data.workflow_status) ?? from;
 
   if (kind === 'inventory') {
+    // An order that ships (or is cancelled) stops being "not charged yet". In
+    // `data`, so the Activity entry has it and undo puts it back.
+    Object.assign(data, await require('./cardCharge').transitionPatch(tx, user_id, record, data, now));
     const claim = await tx.inventory.updateMany({
       where: {
         id: record.id,

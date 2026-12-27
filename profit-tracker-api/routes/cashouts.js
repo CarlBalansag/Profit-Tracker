@@ -596,6 +596,8 @@ router.post('/connections/:id/log-purchase', isAuthenticated, async (req, res, n
         saleDate: b.sale_date,
         platformId: b.platform_id,
         orderNumber: b.order_number,
+        notChargedYet: b.not_charged_yet,
+        cardChargedDate: b.card_charged_date,
       });
       await logCashout(req.user.id, 'log_purchase', logged.commitment, {
         name: logged.inventory?.product_name || b.item_name || b.deal_name, quantity: b.quantity,

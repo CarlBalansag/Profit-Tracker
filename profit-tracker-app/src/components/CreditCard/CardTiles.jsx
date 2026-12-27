@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { fallbackTheme } from '../../utils/cardThemes';
 import CardFace from './CardFace';
 import { CARD_WIDTH, GAP, useLimited } from './context';
-import { NONE, balanceText, cardLabel, money, rangeText, statementText, subtitle } from './format';
+import { NONE, balanceText, cardLabel, money, rangeText, statementText, subtitle, unchargedText } from './format';
 import { CardChip, FlipButton, ShowMore, UtilRing } from './parts';
 import { useArtwork } from './useArtwork';
 
@@ -32,6 +32,7 @@ function Tile({ card, active, onSelect }) {
           <div><dt>Statement due{statement.hint && <small>{statement.hint}</small>}</dt><dd className={card.statement ? '' : 'cc-unset'}>{statement.value}</dd></div>
           {card.cycle && <div><dt>Current cycle reselling<small>{rangeText(card.cycle)}</small></dt><dd>{balanceText(card.cycle.reselling_spend)}</dd></div>}
           <div><dt>Est. reselling balance<small>not paid yet</small></dt><dd>{balanceText(card.balance) ?? NONE}</dd></div>
+          {card.uncharged > 0 && <div><dt>Not charged yet<small>{unchargedText(card)}</small></dt><dd>{money(card.uncharged)}</dd></div>}
           <div><dt>Rewards</dt><dd>{card.reward.short}</dd></div>
         </dl>
         <div className="cc-tile-actions">

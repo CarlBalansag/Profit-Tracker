@@ -109,6 +109,7 @@ function trackingGateAndAdvance(kind, existing, trackingNumber, explicitStatusPr
 // Rejects a syntactically-plausible but non-existent date (e.g. 2026-02-30),
 // not just the YYYY-MM-DD shape -- same check validation/schemas.js's
 // calendarDate uses, reimplemented here since that one isn't exported.
+const { chargeChange } = require('../services/cardCharge');
 const strictDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be YYYY-MM-DD').refine((value) => {
   const [year, month, day] = value.split('-').map(Number);
   const parsed = new Date(Date.UTC(year, month - 1, day));
@@ -641,6 +642,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       unit_cost: toNum(decimal(inv.unit_purchase_cost)),
       total_cost: toNum(batchCost(inv).toDecimalPlaces(2)),
       purchase_date: toDateOnly(inv.purchase_date),
+      not_charged_yet: inv.not_charged_yet === true,
+      card_charged_date: toDateOnly(inv.card_charged_date),
       store: inv.vendor?.name || null,
       account: inv.account?.name || null,
       status: inv.receiving_status || inv.status,
@@ -1028,6 +1031,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       + 'amount_paid adds up the payments made after the statement closed; remaining_due = statement_balance - amount_paid, below 0 when the card has a credit. A payment made on or before the closing date is already inside statement_balance, so it is in paid_before_close instead (in_statement_balance: true in payments) and never subtracted again. '
       + 'reselling_paid counts only payments marked reselling; reselling_remaining is what is left of reselling_net_to_pay after them, never more than remaining_due (0 once the bill is paid); unallocated_paid is payments marked mixed or not marked, which may be part reselling. '
       + 'totals adds up the bills listed: total_remaining_due leaves out paid bills and credits (total_credits), and count_without_balance says how many have no balance saved, so are not in it. total_reselling_net_to_pay counts a card whose store refunds outweigh its purchases as 0: that credit pays no other card. '
+      + 'totals.uncharged_reselling_total and uncharged_count = orders the stores have not charged yet, on no bill and in no other total; uncharged_by_card lists them per card. '
       + 'status: "paid" when payments cover the statement balance or the bill was marked paid by hand (marked_paid_in_todo); "partial" when something was paid but not all, or the balance isn\'t known; "unpaid" when nothing is recorded -- the user may still have paid it and not said so. Read-only.',
     inputSchema: z.object({
       month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM').optional().describe('Bills due in this month.'),
@@ -1150,8 +1154,22 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     }
   });
 
+  // The two card-charge fields, shared by every tool that saves a purchase
+  // (services/cardCharge.js holds the rules).
+  const NOT_CHARGED_YET = z.boolean().optional().describe('true when the store has not charged the credit card yet (it charges when the order ships). Default false. Credit cards only, and not once it has shipped or has tracking.');
+  const CARD_CHARGED_DATE = z.preprocess((v) => (v === '' ? null : v), strictDate.nullable()).optional().describe('YYYY-MM-DD: the day the card was charged, when that is not the purchase date. Decides which statement it is on. Not in the future.');
+  const chargeJson = (inv) => ({ not_charged_yet: inv.not_charged_yet === true, card_charged_date: toDateOnly(inv.card_charged_date) });
+  // Checked before anything is made, so a refusal never leaves a new store behind.
+  const newCharge = async (cardName, { purchase_date, tracking_number }, input) => {
+    if (!input.not_charged_yet && !input.card_charged_date) return {};
+    const card = await findPaymentMethod(userId, cardName);
+    return chargeChange(prisma, userId, null, {
+      payment_method_id: card.id, purchase_date: purchase_date ? localNoon(purchase_date) : new Date(), status: 'PURCHASED', tracking_number: tracking_number || null,
+    }, input);
+  };
+
   server.registerTool('add_purchase', {
-    description: 'Log a reselling inventory purchase. The store is created automatically if it is new; the card must already exist. Optionally name which of your saved accounts at that store you used (see list_store_accounts).',
+    description: 'Log a reselling inventory purchase. The store is created automatically if it is new; the card must already exist. Optionally name which of your saved accounts at that store you used (see list_store_accounts). For an order the store has not charged yet pass not_charged_yet: true: it stays off the card\'s statement and balances until it ships.',
     inputSchema: {
       item: z.string().min(1),
       qty: z.number().int().min(1),
@@ -1164,12 +1182,15 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       order_number: z.string().optional().describe('Required for an Amazon purchase when the user has email automation reading Amazon (3-7-7 digits, e.g. 111-1234567-1234567, from Your Orders > order details); the call is refused without it. Optional for other stores.'),
       tracking_number: z.string().optional(),
       carrier: z.string().optional().describe('Set explicitly if known; otherwise auto-detected from the tracking number.'),
+      not_charged_yet: NOT_CHARGED_YET,
+      card_charged_date: CARD_CHARGED_DATE,
       request_id: z.string().uuid('request_id must be a UUID').optional().describe('A new UUID for each thing you mean to save. If you retry (say after a timeout) send the same request_id: nothing is saved twice, and the first answer comes back with repeated: true.'),
     },
-  }, async ({ item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier, request_id }) => {
+  }, async ({ item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier, not_charged_yet, card_charged_date, request_id }) => {
     try {
       // Checked first, by store name, so a refusal never leaves a new store behind.
       order_number = await checkAmazonOrderNumber(prisma, userId, { vendorName: String(store || '').trim(), orderNumber: order_number });
+      const charge = await newCharge(card_used, { purchase_date, tracking_number }, { not_charged_yet, card_charged_date });
       const wantsAccount = Boolean(account && account.trim());
       // A named account needs a store that already exists, so nothing is
       // created when the account can't be found.
@@ -1196,6 +1217,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           order_number: order_number || null,
           tracking_number: tracking_number || null,
           carrier: carrier || null,
+          ...charge,
         },
       }));
       return {
@@ -1208,6 +1230,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         account: storeAccount ? storeAccount.name : null,
         card_used: paymentMethod.name,
         purchase_date: toDateOnly(created.purchase_date),
+        ...chargeJson(created),
         tax_exempt: created.tax_exempt,
         order_number: created.order_number,
         tracking_number: created.tracking_number,
@@ -1217,7 +1240,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       if (!repeated) {
         await require('../services/email/linkLogged').linkLoggedPurchases(prisma, userId, [out.id])
           .catch((err) => console.error('[email] linking a logged purchase failed:', err?.code || err?.name));
-        await logWrite(userId, apiKeyId, 'add_purchase', { item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier, request_id });
+        await logWrite(userId, apiKeyId, 'add_purchase', { item, qty, unit_cost, store, account, card_used, purchase_date, tax_exempt, order_number, tracking_number, carrier, not_charged_yet, card_charged_date, request_id });
       }
       return jsonResult({ ...out, repeated });
     } catch (err) {
@@ -1504,7 +1527,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   });
 
   server.registerTool('update_purchase', {
-    description: 'Edit an existing purchase\'s quantity, unit cost, purchase date, store, store account, notes, tracking, order number, or tax-exempt flag. Total cost is derived (unit_cost x qty plus any tax/shipping/fees already on the purchase), not a separate field -- adjust unit_cost or qty to change it. Adding a tracking number for the first time behaves the same as on the website: it is rejected once the purchase has already been received, and otherwise auto-advances receiving status unless a status change happens through update_shipment in the same beat.',
+    description: 'Edit an existing purchase\'s quantity, unit cost, purchase date, store, store account, notes, tracking, order number, tax-exempt flag, or when its card was charged. Total cost is derived (unit_cost x qty plus any tax/shipping/fees already on the purchase), not a separate field -- adjust unit_cost or qty to change it. Adding a tracking number for the first time behaves the same as on the website: it is rejected once the purchase has already been received, and otherwise auto-advances receiving status unless a status change happens through update_shipment in the same beat. A purchase marked not_charged_yet is charged by itself, dated today, once it gets tracking or is received (or its sale ships); pass card_charged_date for another day. not_charged_yet: false charges it by hand.',
     inputSchema: z.object({
       purchase_id: z.string().uuid(),
       qty: z.number().int().min(1).optional().describe('Quantity purchased. Cannot be set below the amount already sold from this purchase.'),
@@ -1516,9 +1539,11 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       tracking_number: z.string().optional().describe('Empty string clears it.'),
       carrier: z.string().optional().describe('Empty string clears it. Auto-detected from the tracking number when not set.'),
       tax_exempt: z.boolean().optional(),
+      not_charged_yet: NOT_CHARGED_YET,
+      card_charged_date: CARD_CHARGED_DATE,
       notes: z.string().max(2000).optional().describe('Legacy single note field. Prefer add_note, which keeps a dated history of notes.'),
     }).strict(),
-  }, async ({ purchase_id, qty, unit_cost, purchase_date, store, account, order_number, tracking_number, carrier, tax_exempt, notes }) => {
+  }, async ({ purchase_id, qty, unit_cost, purchase_date, store, account, order_number, tracking_number, carrier, tax_exempt, not_charged_yet, card_charged_date, notes }) => {
     try {
       const { result, activity } = await prisma.$transaction(async (tx) => track(tx, {
         action: 'edit', recordType: 'purchase', recordId: purchase_id,
@@ -1604,6 +1629,14 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
           changes.push({ field: 'cashback_earned', oldValue: existing.cashback_earned, newValue: nextCashback });
         }
 
+        const charge = await chargeChange(tx, userId, existing, data, { not_charged_yet, card_charged_date });
+        for (const [field, value] of Object.entries(charge)) {
+          const shown = (v) => (field === 'card_charged_date' ? toDateOnly(v) : v === true);
+          if (shown(value) === shown(existing[field])) continue;
+          data[field] = value;
+          changes.push({ field, oldValue: shown(existing[field]), newValue: shown(value) });
+        }
+
         if (Object.keys(data).length === 0) return existing;
 
         const claim = await tx.inventory.updateMany({ where: { id: purchase_id, qty_on_hand: existing.qty_on_hand }, data });
@@ -1612,7 +1645,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         await recordChanges(tx, userId, 'Inventory', purchase_id, changes);
         return tx.inventory.findUnique({ where: { id: purchase_id } });
       }));
-      await logWrite(userId, apiKeyId, 'update_purchase', { purchase_id, qty, unit_cost, purchase_date, store, account, order_number, tracking_number, carrier, tax_exempt, notes });
+      await logWrite(userId, apiKeyId, 'update_purchase', { purchase_id, qty, unit_cost, purchase_date, store, account, order_number, tracking_number, carrier, tax_exempt, not_charged_yet, card_charged_date, notes });
       const resultAccount = result.account_id ? await prisma.account.findFirst({ where: { id: result.account_id, user_id: userId }, select: { name: true } }) : null;
       return jsonResult({
         id: result.id,
@@ -1622,6 +1655,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         qty_on_hand: result.qty_on_hand,
         unit_cost: toNum(result.unit_purchase_cost),
         purchase_date: toDateOnly(result.purchase_date),
+        ...chargeJson(result),
         account: resultAccount ? resultAccount.name : null,
         order_number: result.order_number,
         tracking_number: result.tracking_number,
@@ -1915,6 +1949,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       tax_exempt: z.boolean().optional().describe('Leave out to use the store\'s setting.'),
       order_number: z.string().optional(),
       tracking_number: z.string().optional().describe('When every item shipped in one box.'),
+      not_charged_yet: NOT_CHARGED_YET,
+      card_charged_date: CARD_CHARGED_DATE,
       request_id: z.string().uuid('request_id must be a UUID').optional().describe('A new UUID for each thing you mean to save. If you retry (say after a timeout) send the same request_id: nothing is saved twice, and the first answer comes back with repeated: true.'),
     }).strict(),
   }, async (args) => {
@@ -1923,6 +1959,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       // Checked before any store is made, so a refusal never leaves a new store behind.
       const orderNumber = await checkAmazonOrderNumber(prisma, userId, { vendorName: String(store || '').trim(), orderNumber: args.order_number });
       const paymentMethod = await findPaymentMethod(userId, card_used);
+      const charge = await newCharge(card_used, { purchase_date, tracking_number }, args);
       const wantsAccount = Boolean(account && account.trim());
       const vendor = wantsAccount ? await findExistingStore(userId, store) : await findOrCreateVendor(userId, store);
       const storeAccount = wantsAccount ? await findStoreAccount(userId, vendor, account) : null;
@@ -1937,7 +1974,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         payment_method_id: paymentMethod.id, purchase_date, unit_purchase_cost: it.unit_cost, qty_purchased: it.qty,
         sales_tax: taxSplit[i], shipping_cost_inbound: shipSplit[i], fees: feeSplit[i],
         order_number: orderNumber || null, tracking_number: tracking_number || null, tax_exempt: exempt,
-      }).data);
+      }).data).map((row) => ({ ...row, ...charge }));
       const names = [...new Set(rows.map((r) => r.product_name))];
       const { result: out, repeated } = await saveOnce(request_id, 'add_multi_item_purchase', async (tx) => {
       const { result: created, activity } = await track(tx, {
@@ -1956,6 +1993,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         account: storeAccount ? storeAccount.name : null,
         card_used: paymentMethod.name,
         purchase_date: toDateOnly(created[0].purchase_date),
+        ...chargeJson(created[0]),
         items: created.map((c) => ({
           id: c.id, item: c.product_name, qty: c.qty_purchased, unit_cost: toNum(decimal(c.unit_purchase_cost)),
           sales_tax: toNum(decimal(c.sales_tax)), shipping: toNum(decimal(c.shipping_cost_inbound)), fees: toNum(decimal(c.fees)),
@@ -2111,7 +2149,8 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       + 'net_to_pay: one calendar month of purchases (tax, fees and inbound shipping included), expenses and shipping labels on the card, less store refunds and the rewards used to cover losses. Payments don\'t change it: it is not what is owed now. '
       + 'As of today, whatever the month: statement = the latest entered statement (balance, amount_paid since it closed, remaining_due), null when no balance was entered: say it isn\'t known, never $0. current_cycle = the open statement cycle and its reselling_spend. last_cycle = the last closed one and what of its reselling is unpaid. est_reselling_balance = reselling charges not paid yet over every cycle, less refunds and payments. '
       + 'unallocated_payments = payments marked mixed or not marked that did not finish their statement. They are not taken off est_reselling_balance: ask what they covered. assumes_past_paid true = nothing was ever recorded on this card, so cycles past their due date count as paid. '
-      + 'limit_status: "none" = no limit saved, "check" = the saved limit is under $100 and probably a typo; utilization_pct is null for both. rewards_earned is for the month. For every bill and payment use list_card_bills.',
+      + 'limit_status: "none" = no limit saved, "check" = the saved limit is under $100 and probably a typo; utilization_pct is null for both. rewards_earned is for the month. '
+      + 'uncharged_reselling_total and uncharged_count = orders on this card the store has not charged yet (not_charged_yet). They are in none of the other figures, and not in the bank\'s balance either until they ship. A purchase counts in the month and cycle it was charged (card_charged_date, else its purchase date). For every bill and payment use list_card_bills.',
     inputSchema: {
       month: z.string().regex(/^\d{4}-\d{2}$/, 'month must be YYYY-MM').optional().describe('Defaults to the current month. Only changes which purchases count toward Net to Pay -- due dates are always the next real one from today.'),
     },
@@ -3734,14 +3773,19 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       unit_payout: z.number().min(0).describe('What the cashout will pay per unit -- the payout of the item bought (items[].payout from get_cashout_deal; an EB deal\'s items can pay differently). A pending purchase is repriced to the provider\'s payout when it is committed.'),
       purchase_date: z.string().optional().describe('YYYY-MM-DD, defaults to today.'),
       sale_date: z.string().optional().describe('YYYY-MM-DD, defaults to purchase_date.'),
+      not_charged_yet: NOT_CHARGED_YET,
+      card_charged_date: CARD_CHARGED_DATE,
     },
   }, async ({
     cashout, deal_id, item_id, cashout_group: cashoutGroup, deal_name, item_name, quantity, tracking_codes: trackingCodes, order_number: orderNumber, insured_value: insuredValue,
     store, account, payment_method, unit_cost: unitCost, tax_exempt: taxExempt, sales_tax: salesTax,
     cashback_rate: cashbackRate, cashback_earned: cashbackEarned, unit_payout: unitPayout, purchase_date: purchaseDate, sale_date: saleDate,
+    not_charged_yet: notChargedYet, card_charged_date: cardChargedDate,
   }) => {
     try {
       const conn = await resolveConnection(userId, cashout);
+      const firstTracking = (trackingCodes || []).map((code) => String(code || '').trim()).find(Boolean);
+      await newCharge(payment_method, { purchase_date: purchaseDate, tracking_number: firstTracking }, { not_charged_yet: notChargedYet, card_charged_date: cardChargedDate });
       const wantsAccount = Boolean(account && account.trim());
       const vendor = wantsAccount ? await findExistingStore(userId, store) : await findOrCreateVendor(userId, store);
       const storeAccount = wantsAccount ? await findStoreAccount(userId, vendor, account) : null;
@@ -3755,11 +3799,11 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         connectionId: conn.id, dealId: deal_id, itemId: item_id, dealName: deal_name, itemName: item_name,
         quantity, trackingCodes, insuredValue, orderNumber,
         vendorId: vendor.id, accountId: storeAccount ? storeAccount.id : null, paymentMethodId: paymentMethod.id, unitCost, taxExempt, salesTax,
-        cashbackRate, cashbackEarned, purchaseDate, unitPayout, saleDate,
+        cashbackRate, cashbackEarned, purchaseDate, unitPayout, saleDate, notChargedYet, cardChargedDate,
         platformId: group ? group.id : undefined,
         activitySource: 'assistant',
       });
-      await logWrite(userId, apiKeyId, 'log_cashout_purchase', { cashout: cashoutName(conn), deal_id, item_id, cashout_group: cashoutGroup, quantity, tracking_codes: trackingCodes, order_number: orderNumber, store, account });
+      await logWrite(userId, apiKeyId, 'log_cashout_purchase', { cashout: cashoutName(conn), deal_id, item_id, cashout_group: cashoutGroup, quantity, tracking_codes: trackingCodes, order_number: orderNumber, store, account, not_charged_yet: notChargedYet, card_charged_date: cardChargedDate });
       const status = result.commitment?.status || null;
       // Something went to the cashout: a log-only entry, like the website's.
       const event = status === 'active'
@@ -3775,6 +3819,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         tracking_error: result.trackingError,
         commitment: result.commitment ? presentCommitment({ ...result.commitment, connection: conn }) : null,
         purchase_id: result.inventory.id,
+        ...chargeJson(result.inventory),
         order_number: result.inventory.order_number ?? null,
         account: storeAccount ? storeAccount.name : null,
         // Bought more of an item already committed: the commitment's new total.
@@ -3793,14 +3838,15 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     description: 'PAUSED FOR EB: committing to EB from the app is paused for now, so for an EB purchase this refuses and nothing is sent; the user commits on the EB site itself. '
       + 'Commit a purchase that log_cashout_purchase saved as pending (logged without tracking), now that it has shipped: puts the first tracking number on its sale, commits to the deal item with the cashout at the cashout\'s payout right now (the sale is repriced if it changed), and submits the tracking. Moves the commitment from "pending" to "active". '
       + 'If the cashout refuses (deal closed, over the limit), the purchase, sale and tracking number stay saved, the commitment stays pending, and committed: false with commit_error says why -- try again later, or contact the cashout. If the cashout did not answer, the result is an error saying so: check list_cashout_commitments before trying again. '
-      + 'activity_id is the tracking-number edit on the sale (undoable); commit_activity_id is the log-only entry for the commit, which undo can\'t take back (use delete_cashout_commitment).',
+      + 'A purchase marked not_charged_yet becomes charged, today or on card_charged_date. activity_id is the tracking-number edit on the sale (undoable); commit_activity_id is the log-only entry for the commit, which undo can\'t take back (use delete_cashout_commitment).',
     inputSchema: {
       commitment_id: z.string().optional().describe('The pending commitment\'s id (log_cashout_purchase\'s commitment.id, or list_cashout_commitments with status "pending"). Pass this or purchase_id.'),
       purchase_id: z.string().optional().describe('Or the purchase_id log_cashout_purchase returned.'),
       tracking_codes: z.array(z.string()).min(1).describe('Tracking numbers, 24 characters or fewer each. The first goes on the sale; all are sent to the cashout.'),
       insured_value: z.number().min(200).max(1500).optional().describe('Declared insurance value in USD, $200-$1500. Omit to skip insurance.'),
+      card_charged_date: CARD_CHARGED_DATE,
     },
-  }, async ({ commitment_id, purchase_id, tracking_codes: trackingCodes, insured_value: insuredValue }) => {
+  }, async ({ commitment_id, purchase_id, tracking_codes: trackingCodes, insured_value: insuredValue, card_charged_date: cardChargedDate }) => {
     try {
       if (Boolean(commitment_id) === Boolean(purchase_id)) return errorResult('Pass commitment_id or purchase_id (one of them).');
       // Checked before anything is saved or sent.
@@ -3830,6 +3876,12 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         refs: (t) => saleRefs(t, saleId),
       }, async () => {
         const existing = await tx.sales.findUnique({ where: { id: saleId } });
+        // It ships now, so a purchase marked not charged yet is charged: on the
+        // day given, else today (the Activity log's own step does that).
+        if (cardChargedDate) {
+          const purchase = await tx.inventory.findUnique({ where: { id: existing.inventory_id } });
+          await tx.inventory.update({ where: { id: purchase.id }, data: await chargeChange(tx, userId, purchase, {}, { card_charged_date: cardChargedDate }) });
+        }
         if (existing.tracking_number === codes[0]) return existing;
         const data = { ...trackingGateAndAdvance('sale', existing, codes[0], false), tracking_number: codes[0] };
         const changes = [{ field: 'tracking_number', oldValue: existing.tracking_number, newValue: codes[0] }];
@@ -3838,7 +3890,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         await recordChanges(tx, userId, 'Sales', saleId, changes);
         return tx.sales.findUnique({ where: { id: saleId } });
       }));
-      await logWrite(userId, apiKeyId, 'commit_cashout_purchase', { commitment_id: record.id, tracking_codes: codes, insured_value: insuredValue });
+      await logWrite(userId, apiKeyId, 'commit_cashout_purchase', { commitment_id: record.id, tracking_codes: codes, insured_value: insuredValue, card_charged_date: cardChargedDate });
 
       const conn = connectionOf(record.connection);
       let done;

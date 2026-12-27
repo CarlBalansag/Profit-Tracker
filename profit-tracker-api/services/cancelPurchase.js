@@ -9,6 +9,7 @@ const { decimal, grossBatchCost } = require('./decimalFinance');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const statusTransitions = require('./statusTransitions');
 const { refundPurchaseInTx } = require('./refunds');
+const { transitionPatch } = require('./cardCharge');
 const activityLog = require('./activityLog');
 
 const requestError = (status, message) => Object.assign(new Error(message), { status });
@@ -64,9 +65,10 @@ async function cancelPurchase(tx, userId, record, { charged, now = new Date(), s
       }
     }
     if (review) {
+      const data = { cancelled_at: record.cancelled_at || now, cancel_kind: charged ? 'refunded' : 'not_charged', qty_on_hand: 0 };
       const claim = await tx.inventory.updateMany({
         where: { id: record.id, user_id: userId, cancel_kind: null },
-        data: { cancelled_at: record.cancelled_at || now, cancel_kind: charged ? 'refunded' : 'not_charged', qty_on_hand: 0 },
+        data: { ...data, ...await transitionPatch(tx, userId, record, data, now) },
       });
       if (claim.count !== 1) throw requestError(409, 'Already sorted out');
       return { record: await tx.inventory.findUnique({ where: { id: record.id } }), refund, transition: null };

@@ -4,6 +4,7 @@ const statusTransitions = require('./statusTransitions');
 const { saleTaxFields } = require('./saleTax');
 const { cashbackAfterEdit } = require('./decimalFinance');
 const { cleanBoxes, boxesPatch } = require('./saleTracking');
+const { CHARGE_FIELDS, chargeChange } = require('./cardCharge');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const dateValue = value => value ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00.000Z` : value) : null;
@@ -152,6 +153,7 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
 
     const inventoryData = { ...writable(payload.inventory, updateInventory), qty_purchased: purchased, qty_on_hand: onHand };
     delete inventoryData.account_id;
+    for (const key of CHARGE_FIELDS) delete inventoryData[key];
     // Same rule as PUT /api/inventory/:id: no gift card, no gift card cost.
     if (inventoryData.gift_card_amount === 0) inventoryData.gift_card_cost = null;
     if (nextAccountId !== undefined) inventoryData.account_id = nextAccountId;
@@ -173,6 +175,7 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
     }
     if (existing.status?.toUpperCase().includes('PRE') && inventoryData.status === 'On Hand') inventoryData.received_date = new Date();
     Object.assign(inventoryData, statusTransitions.legacyStatusEditPatch(existing, payload.inventory.status));
+    Object.assign(inventoryData, await chargeChange(tx, userId, existing, inventoryData, payload.inventory));
     await tx.inventory.update({ where: { id: inventoryId }, data: inventoryData });
 
     for (const sale of payload.sales) {

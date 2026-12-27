@@ -126,6 +126,9 @@ export function buildCards({ dashboard, methods, catalog, paidBills, bills, mont
       statement: ledger?.statement || null,
       cycle: ledger?.current_cycle || null,
       lastCycle: last || null,
+      // Orders the store hasn't charged yet: in none of these numbers.
+      uncharged: ledger?.uncharged_reselling_total || 0,
+      unchargedCount: ledger?.uncharged_count || 0,
       unallocated: ledger?.unallocated_payments || 0,
       assumesPaid: Boolean(ledger?.assumes_past_paid),
       limit: limitStatus === 'ok' ? positive(d.credit_limit) : null,

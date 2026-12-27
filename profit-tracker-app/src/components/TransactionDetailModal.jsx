@@ -17,6 +17,8 @@ import { purchaseEditStatus } from '../utils/purchaseSold';
 import { RECEIPT_ACCEPT, MAX_RECEIPT_BYTES, attachInventoryReceipt, readReceiptFile, validateReceiptFile } from '../hooks/receiptUpload';
 import { isExpiringReceiptLink, openReceiptInNewTab } from '../utils/receiptLink';
 import StatusActionDialog from './UI/StatusActionDialog';
+import CardChargeFields from './CardChargeFields';
+import { canWaitForCharge, chargePayload } from '../utils/cardCharge';
 import { isActionStatus } from '../data/statusActions';
 import { boxesForSave } from '../utils/handoff';
 import { HandoffInput } from './Sales/CarrierHandoff';
@@ -261,6 +263,10 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
             // NULL (not entered) shows as blank; Decimal comes back as a string.
             gift_card_cost:          d.gift_card_cost ?? '',
             payment_method_id:       d.payment_method_id ?? '',
+            not_charged_yet:         d.not_charged_yet === true,
+            card_charged_date:       toDateInput(d.card_charged_date),
+            _savedCharge:            { waiting: d.not_charged_yet === true, date: toDateInput(d.card_charged_date) },
+            _cancelled:              Boolean(d.cancelled_at),
             cashback_rate:           storedCashbackRate,
             cashback_earned:         storedCashbackAmount,
             include_tax_in_cashback:    true,
@@ -379,6 +385,15 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
   const feesAmt     = Number(form?.fees ?? 0);
   const giftCardAmt = Number(form?.gift_card_amount ?? 0);
   const totalCost = batchCost(form ?? {});
+  const chargeCard = paymentMethods.find(method => String(method.id) === String(form?.payment_method_id));
+  const charge = form && {
+    card: chargeCard,
+    // Its sale going out, a refund or a cancel each mean the store has charged.
+    canWait: canWaitForCharge({ card: chargeCard, status: form.status, tracking: form.tracking_number })
+      && !form._cancelled && !(form.refunded_amount > 0) && !form._sales.some(s => String(s.tracking_number || '').trim()),
+    waiting: form.not_charged_yet,
+    date: form.card_charged_date,
+  };
   const cbRate = Math.max(0, Number(form?.cashback_rate) || 0);
   const cbEarned = Math.max(0, Number(form?.cashback_earned) || 0);
 
@@ -472,6 +487,7 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
             vendor_id:             form.vendor_id || null,
             account_id:            validAccountId(platforms, form.vendor_id, form.account_id) || null,
             payment_method_id:     form.payment_method_id || null,
+            ...chargePayload({ ...charge, saved: form._savedCharge }),
             tax_exempt:            form.tax_exempt ?? false,
           },
           sales: form._sales.map(s => ({
@@ -753,6 +769,14 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                     <p className="text-[11px] text-gray-600 mt-1">For the Schedule C worksheet: what you paid for this gift card amount. Blank or 0 if it was free.</p>
                   </Field>
                 )}
+              </div>
+              <div className="mt-3 sm:max-w-xs">
+                <CardChargeFields
+                  {...charge} purchaseDate={form.purchase_date} wasWaiting={form._savedCharge.waiting}
+                  onChange={({ waiting, date }) => setForm(prev => ({ ...prev, not_charged_yet: waiting, card_charged_date: date }))}
+                  labelClass="text-[11px] font-semibold uppercase tracking-wider text-gray-500 mb-1.5"
+                  inputClass="w-full bg-[var(--dp-card-bg)] border border-[color:var(--dp-border)] rounded-lg px-3 py-2 text-sm text-[var(--dp-text-primary)] focus:outline-none focus:border-[var(--dp-accent)] transition-colors"
+                />
               </div>
               <p className="text-xs text-gray-400 mt-3">Changing the payment method or store applies its default rate. You can override either field for this transaction.</p>
             </div>

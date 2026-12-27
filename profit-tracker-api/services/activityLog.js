@@ -26,6 +26,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // seconds, more so on a remote database.
 const UNDO_TRANSACTION = { timeout: 120000, maxWait: 10000 };
 
+const { CHARGE_FIELDS, settleShipped } = require('./cardCharge');
+
 const requestError = (status, message) => Object.assign(new Error(message), { status });
 
 // ─── Value snapshots ─────────────────────────────────────────────────────────
@@ -146,12 +148,12 @@ const refundSnapshot = (refund) => ({
 });
 
 // kind: 'refund.add' | 'refund.remove'
-function logRefund(tx, userId, kind, refund, { productName = null, source, revertsId } = {}) {
+function logRefund(tx, userId, kind, refund, { productName = null, source, revertsId, charge } = {}) {
   return write(tx, userId, {
     kind,
     recordType: refund.inventory_id ? 'purchase' : 'sale',
     recordId: refund.inventory_id || refund.sale_id,
-    detail: { refund: refundSnapshot(refund), product_name: productName },
+    detail: { refund: refundSnapshot(refund), product_name: productName, ...(charge ? { charge } : {}) },
     source,
     revertsId,
   });
@@ -164,11 +166,33 @@ async function productNameFor(tx, kind, record) {
   return inv?.product_name ?? null;
 }
 
+// The purchase a sale's shipping (or a store refund) marked as charged, kept on
+// the entry so undo can mark it not charged yet again.
+async function chargeSnapshot(tx, before) {
+  const after = await tx.inventory.findUnique({ where: { id: before.id } });
+  return { inventory_id: before.id, fields: fieldSnapshot(before, after, CHARGE_FIELDS) };
+}
+// Puts it back, unless someone has edited it since. Returns what it changed,
+// for the undo's own entry, or null.
+async function restoreCharge(tx, userId, charge) {
+  if (!charge) return null;
+  const current = await tx.inventory.findUnique({ where: { id: charge.inventory_id } });
+  if (!current || current.user_id !== userId || current.cancelled_at) return null;
+  if (Object.entries(charge.fields).some(([key, f]) => !sameValue(current[key], f.after))) return null;
+  await tx.inventory.update({
+    where: { id: current.id },
+    data: Object.fromEntries(Object.entries(charge.fields).map(([key, f]) => [key, restoreValue(f, f.before)])),
+  });
+  return { inventory_id: current.id, fields: swapFields(charge.fields) };
+}
+
 // `before` is the row the transition was decided from; `result` is what
 // statusTransitions.applyTransition returned (its `data` is exactly what it
 // wrote, `restored` the units it put back on the purchase).
 async function logStatus(tx, userId, kind, before, result, { source, revertsId, extra = {} } = {}) {
   const keys = Object.keys(result.data || {});
+  // A sale that ships also charges its purchase (services/cardCharge.js).
+  const [waiting] = kind === 'sale' ? await settleShipped(tx, userId, { sales: [before.id] }) : [];
   const restored = Number(result.restored) || 0;
   return write(tx, userId, {
     kind: 'status',
@@ -186,6 +210,7 @@ async function logStatus(tx, userId, kind, before, result, { source, revertsId, 
       guard: kind === 'sale'
         ? { quantity: serialize(before.quantity), refunded_qty: serialize(before.refunded_qty ?? 0) }
         : null,
+      ...(waiting ? { charge: await chargeSnapshot(tx, waiting) } : {}),
       ...extra,
     },
     source,
@@ -390,6 +415,12 @@ async function trackChange(tx, userId, meta, work) {
   const days = await balanceDays(tx, merged.cardBill);
   const result = await work();
   const afterRefs = await meta.refs(tx, result);
+  // Anything here that shipped while still marked not charged yet is charged
+  // now, in the same entry. A purchase the entry didn't list joins it as it was.
+  for (const row of await settleShipped(tx, userId, { inventory: afterRefs.inventory, sales: afterRefs.sales })) {
+    const key = `inventory:${row.id}`;
+    if (!before.has(key) && !afterRefs.inventory?.includes(row.id)) before.set(key, row);
+  }
   // Rows that existed before stay in view after, so a delete is noticed too.
   for (const key of before.keys()) {
     const [model, id] = key.split(':');
@@ -876,8 +907,9 @@ async function undoStatus(tx, userId, entry, source) {
   const kind = entry.record_type === 'sale' ? 'sale' : 'inventory';
   // Lock the rows before checking them, so nothing can change between the
   // checks below and the writes (inventory before sale: routes/sales.js order).
-  if (detail.stock?.inventory_id) {
-    await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id = ${detail.stock.inventory_id} FOR UPDATE`;
+  const purchaseId = detail.stock?.inventory_id || detail.charge?.inventory_id;
+  if (purchaseId) {
+    await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id = ${purchaseId} FOR UPDATE`;
   }
   if (kind === 'sale') await tx.$queryRaw`SELECT id FROM "Sales" WHERE id = ${entry.record_id} FOR UPDATE`;
   else await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id = ${entry.record_id} FOR UPDATE`;
@@ -925,6 +957,8 @@ async function undoStatus(tx, userId, entry, source) {
     : await tx.inventory.updateMany({ where: { ...where, user_id: userId }, data });
   if (claim.count !== 1) throw requestError(409, CHANGED_MESSAGE[entry.record_type]);
 
+  const charge = await restoreCharge(tx, userId, detail.charge);
+
   const updated = kind === 'sale'
     ? await tx.sales.findUnique({ where: { id: current.id } })
     : await tx.inventory.findUnique({ where: { id: current.id } });
@@ -947,6 +981,7 @@ async function undoStatus(tx, userId, entry, source) {
       guard: kind === 'sale'
         ? { quantity: serialize(updated.quantity), refunded_qty: serialize(updated.refunded_qty ?? 0) }
         : null,
+      ...(charge ? { charge } : {}),
     },
     revertsId: entry.id,
     source,
@@ -974,7 +1009,7 @@ async function undoActivity(userId, entryId, { source = 'web' } = {}) {
     const options = { revertsId: entry.id, source };
     if (entry.kind === 'refund.add') {
       try {
-        const removed = await refunds.removeRefund(userId, refund.id, options);
+        const removed = await refunds.removeRefund(userId, refund.id, { ...options, undoCharge: entry.detail.charge });
         created = { id: removed.activity_id };
       } catch (err) {
         if (err.status === 404) throw requestError(409, 'This refund was already removed.');
@@ -1007,6 +1042,8 @@ module.exports = {
   UNDO_WINDOW_DAYS,
   logRefund,
   logStatus,
+  chargeSnapshot,
+  restoreCharge,
   trackChange,
   trackSetupChange,
   logEvent,

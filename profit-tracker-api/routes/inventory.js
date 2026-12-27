@@ -36,6 +36,7 @@ const isAuthenticated = (req, res, next) => {
 };
 
 // Parse a YYYY-MM-DD string as local noon to avoid UTC midnight timezone shifts
+const { chargeChange } = require('../services/cardCharge');
 const parseLocalDate = (str) => {
   if (!str) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return new Date(str + 'T12:00:00.000Z');
@@ -208,6 +209,7 @@ router.post('/batch', isAuthenticated, validateBody(createInventoryBatch), async
       checkAmazonOrderNumber(prisma, req.user.id, { vendorId: shared.vendor_id, orderNumber: shared.order_number }),
     ]);
     const rows = items.map((it) => purchaseCreateData(req.user.id, { ...it, order_number: orderNumber }).data);
+    for (const [i, row] of rows.entries()) Object.assign(row, await chargeChange(prisma, req.user.id, null, row, items[i]));
     const names = [...new Set(rows.map((r) => r.product_name))];
     // The same receipt sent again with its request_id answers with the first save.
     const { result: body, repeated } = await clientRequest.runOnce(prisma, req.user.id, req.body.request_id, 'inventory_batch', async (tx) => {
@@ -285,6 +287,8 @@ router.post('/', isAuthenticated, validateBody(createInventory), async (req, res
     saleChecks.catch(() => {}); // answered below, after the quantity check
     const [, , , orderNumber] = await purchaseChecks;
     const { qty, statusChangedAt, data: purchaseData } = purchaseCreateData(req.user.id, { ...req.body, order_number: orderNumber });
+
+    Object.assign(purchaseData, await chargeChange(prisma, req.user.id, null, purchaseData, req.body));
 
     const saleQty = sale_price ? (parseInt(qty_sold, 10) || qty) : 0;
     if (saleQty > qty) {
@@ -608,6 +612,7 @@ router.put('/:id', isAuthenticated, validateBody(updateInventory), async (req, r
     // A saved cashback amount follows a change to what the card was charged.
     const nextCashback = cashbackAfterEdit(existing, data, cashback_earned);
     if (nextCashback !== undefined)          data.cashback_earned = nextCashback;
+    Object.assign(data, await chargeChange(prisma, req.user.id, existing, data, req.body));
 
     // Quantity fields double as the basis for every sale's stock math, so a
     // concurrent sale changing qty_on_hand between the read above and this

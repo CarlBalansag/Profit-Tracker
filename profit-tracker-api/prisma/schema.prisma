@@ -374,6 +374,10 @@ model Inventory {
   // When receiving_status last changed. NULL for a row that has not had a
   // status change since the column was added -- there is no backfill.
   receiving_status_changed_at   DateTime?
+  // The store hasn't charged the credit card yet; and the day it did, when that
+  // isn't purchase_date. See services/cardCharge.js.
+  not_charged_yet               Boolean   @default(false)
+  card_charged_date             DateTime?
   delivery_reverted_at          DateTime?
   delivery_reverted_tracking    String?
   is_listed                     Boolean        @default(false)

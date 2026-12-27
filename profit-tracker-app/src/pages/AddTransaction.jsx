@@ -12,6 +12,8 @@ import { Field, QtyStepper, SlideTabs, SectionTitle, SumRow, SaveResult } from '
 import { inputCls, useFirstInvalidFocus } from '../utils/formHelpers';
 import { useLocation, useNavigate } from 'react-router-dom';
 import AutoFilledMark from '../components/AutoFilledMark';
+import CardChargeFields from '../components/CardChargeFields';
+import { canWaitForCharge, chargePayload } from '../utils/cardCharge';
 import RecentEmailOrders from '../components/RecentEmailOrders';
 import { addDays, localToday } from '../utils/returnWindow';
 import { usePaymentMethods, usePlatforms, useBuyers, useInvalidate, apiFetch, useProductNote, useProductNoteMutations, useProductNames, useRecentTransaction } from '../hooks/useApi';
@@ -168,6 +170,8 @@ const DRAFT_KEY = 'add_transaction_draft';
     vendor_id: '',
     account_id: '',
     payment_method_id: '',
+    not_charged_yet: false,
+    card_charged_date: '',
     status: 'PURCHASED',
     order_number: '',
     tracking_number: '',
@@ -559,6 +563,7 @@ const DRAFT_KEY = 'add_transaction_draft';
       tracking_number: formData.tracking_number,
       tax_exempt: formData.tax_exempt,
       status: formData.status,
+      ...chargePayload(charge),
       cashback_rate: Number(cashbackRate.toFixed(6)),
     };
     const items = receiptLines().map(line => ({
@@ -654,6 +659,7 @@ const DRAFT_KEY = 'add_transaction_draft';
           apiFetch,
           formData: withSaleFields({
             ...formData,
+            ...chargePayload(charge),
             extra_items: undefined,
             account_id: validAccountId(platforms, formData.vendor_id, formData.account_id),
             return_by_date: addDays(formData.purchase_date, formData.return_window_days),
@@ -712,6 +718,12 @@ const DRAFT_KEY = 'add_transaction_draft';
 
   // Cashback calculation — auto-applies category rate when vendor matches
   const selectedCard = paymentMethods.find(pm => pm.id === formData.payment_method_id);
+  const charge = {
+    card: selectedCard,
+    canWait: canWaitForCharge({ card: selectedCard, status: formData.status, tracking: formData.tracking_number }),
+    waiting: Boolean(formData.not_charged_yet),
+    date: formData.card_charged_date || '',
+  };
   const selectedVendor = platforms.find(p => p.id === formData.vendor_id);
   const storeAccounts = accountsForStore(platforms, formData.vendor_id);
   const vendorReturnDays = selectedVendor?.default_return_days ?? '';
@@ -1466,6 +1478,13 @@ const DRAFT_KEY = 'add_transaction_draft';
                 )}
               </div>
 
+              <CardChargeFields
+                {...charge} purchaseDate={formData.purchase_date} inputClass={inputCls()} dateClass="phone-extra sm:max-w-xs"
+                onChange={({ waiting, date }) => {
+                  userEditedRef.current = true;
+                  setFormData(p => ({ ...p, not_charged_yet: waiting, card_charged_date: date }));
+                }}
+              />
               <p className="phone-extra text-xs text-gray-400">Cashback uses purchase cost including tax, shipping and fees, less gift cards.</p>
             </div>
 

@@ -7,6 +7,7 @@
 // Money rules are not repeated here -- they come from decimalFinance.js
 // (batchCost, saleEconomics, isRealizedSale), payoutStatus.js and
 // derivedExpenses.js, so these tools always agree with the website.
+const { chargeDate, isUncharged } = require('./cardCharge');
 const { decimal, batchCost, grossBatchCost, saleEconomics, isRealizedSale, countsAsPurchase } = require('./decimalFinance');
 const { payoutStatus } = require('./payoutStatus');
 const { derivedExpenseLines } = require('./derivedExpenses');
@@ -265,9 +266,10 @@ function reconcileCandidates(inventories, expenses) {
     });
   }
   for (const inv of inventories) {
-    if (isCancelledPurchase(inv)) continue;
+    // The card hasn't been charged for it, so no bank line can be it.
+    if (isCancelledPurchase(inv) || isUncharged(inv)) continue;
     const base = {
-      record_id: inv.id, record_ids: [inv.id], direction: 'out', date: inv.purchase_date,
+      record_id: inv.id, record_ids: [inv.id], direction: 'out', date: chargeDate(inv),
       merchant: inv.vendor?.name || inv.product_name, account: inv.payment_method?.name || null,
     };
     candidates.push({ ...base, match_type: 'purchase', part: 'total', amount: money(grossBatchCost(inv)), label: inv.product_name });

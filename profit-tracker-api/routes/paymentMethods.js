@@ -11,6 +11,8 @@ const activityLog = require('../services/activityLog');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { Decimal, batchCost, isRealizedSale, COUNTING_PURCHASE_WHERE } = require('../services/decimalFinance');
 
+const { isUncharged } = require('../services/cardCharge');
+
 const isAuthenticated = (req, res, next) => {
   if (req.user) return next();
   res.status(401).json({ message: 'Unauthorized' });
@@ -48,6 +50,8 @@ router.get('/', isAuthenticated, async (req, res, next) => {
           // batchCost() subtracts store refunds, so lifetime spend is net of them
           // (the Credit Card page shows each refund as a credit in its month).
           refunded_amount: true,
+          // Orders the store hasn't charged yet aren't spend.
+          not_charged_yet: true, status: true, receiving_status: true, tracking_number: true,
         },
       }),
       // Shipping labels bought on a card count as that card's spend too,
@@ -64,6 +68,7 @@ router.get('/', isAuthenticated, async (req, res, next) => {
     const methods = await autoUpdateFromCatalog(storedMethods, req.user.id);
     const spendByCard = {};
     for (const inv of inventories) {
+      if (isUncharged(inv)) continue;
       const prior = spendByCard[inv.payment_method_id] || new Decimal(0);
       spendByCard[inv.payment_method_id] = prior.plus(batchCost(inv));
     }

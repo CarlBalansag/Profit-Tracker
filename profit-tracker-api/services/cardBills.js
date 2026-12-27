@@ -12,7 +12,7 @@
 // read and never stored, so they can't disagree.
 const { Decimal, decimal } = require('./money');
 const { addDays, monthlyDates } = require('./cardDates');
-const { cardCalendar, markCovers, settleCards, splitPayments, userDays, usualClose, withSavedDays } = require('./cardLedger');
+const { cardCalendar, markCovers, settleCards, splitPayments, unchargedTotals, userDays, usualClose, withSavedDays } = require('./cardLedger');
 const { computeCardWindows } = require('./cardNetToPay');
 
 const RECENT_DAYS = 31;
@@ -300,7 +300,14 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
   });
   rows.sort((a, b) => a.due_date.localeCompare(b.due_date) || a.card_name.localeCompare(b.card_name));
   const all = [...rows, ...unconfigured.map(unconfiguredRow)];
-  return { today, totals: billTotals(all, repeated), bills: all };
+  // Per card, not per bill: which statement they land on isn't known yet.
+  const waiting = cards.filter((pm) => ledgers.get(pm.id).uncharged.length);
+  return {
+    today,
+    totals: { ...billTotals(all, repeated), ...unchargedTotals(waiting.flatMap((pm) => ledgers.get(pm.id).uncharged)) },
+    uncharged_by_card: waiting.map((pm) => ({ payment_method_id: pm.id, card_name: pm.name, last4: pm.last4 || null, ...unchargedTotals(ledgers.get(pm.id).uncharged) })),
+    bills: all,
+  };
 }
 
 // The bill a new payment goes to when none is named: an earlier one the tracker

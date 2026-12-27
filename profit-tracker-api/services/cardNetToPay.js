@@ -3,6 +3,7 @@
 // so the two can never drift onto different numbers for the same month. What a
 // card was charged comes from cardLedger.js, the same rows its statement cycles
 // and running balance use; this file adds the month's rewards and item list.
+const { chargedIn, chargedWhere } = require('./cardCharge');
 const { accountTag, ACCOUNT_SELECT } = require('./storeAccounts');
 const { cardEntries, cardSummary, settleCards } = require('./cardLedger');
 const { Decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, batchCost, grossBatchCost, countsAsPurchase, effectiveCashbackRate, inventoryCashback, allocatedCashback, saleEconomics, heldSaleQuantity } = require('./decimalFinance');
@@ -91,8 +92,9 @@ async function loadCardRows(prisma, userId, monthStart, monthEnd) {
   const inventories = await prisma.inventory.findMany({
     where: {
       user_id: userId,
-      purchase_date: { gte: monthStart, lt: monthEnd },
       payment_method: { type: 'Credit' },
+      // By the day the card was charged.
+      ...chargedWhere({ gte: monthStart, lt: monthEnd }),
       // A cancel you weren't charged for was never on the card.
       ...COUNTING_PURCHASE_WHERE,
     },
@@ -131,7 +133,7 @@ async function loadCardRows(prisma, userId, monthStart, monthEnd) {
 function cardTotals(loaded, userId, start, end) {
   const inside = (date) => new Date(date) >= start && new Date(date) < end;
   const { creditPaymentMethods } = loaded;
-  const inventories = loaded.inventories.filter((inv) => inside(inv.purchase_date));
+  const inventories = loaded.inventories.filter((inv) => chargedIn(inv, start, end));
   const labelSales = loaded.labelSales.filter((sale) => inside(sale.sale_date));
   // The same refunds cardEntries counts: store refunds on counting purchases.
   const refunds = loaded.refunds.filter((refund) => inside(refund.date) && !refund.sale_id && countsAsPurchase(refund.inventory));

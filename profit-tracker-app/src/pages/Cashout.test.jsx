@@ -1103,6 +1103,21 @@ describe('Cashout Page', () => {
         }));
       });
 
+      it('sends Not charged yet for a credit card order with no tracking', async () => {
+        currentCommitments = [];
+        const before = currentPaymentMethods;
+        currentPaymentMethods = [{ id: 'card-1', name: 'Visa', type: 'Credit' }];
+        openForm();
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Not charged yet' }));
+        fireEvent.change(screen.getByLabelText('Tracking number'), { target: { value: '1Z999AA10123456784' } });
+        expect(screen.queryByRole('checkbox', { name: 'Not charged yet' })).not.toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText('Tracking number'), { target: { value: '' } });
+        mockMutations.logPurchase.mutateAsync.mockResolvedValueOnce({ commitPending: true });
+        await submit();
+        expect(mockMutations.logPurchase.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ not_charged_yet: true, card_charged_date: null }));
+        currentPaymentMethods = before;
+      });
+
       it('says nothing extra for an item with no commitment', () => {
         currentCommitments = [];
         openForm();
