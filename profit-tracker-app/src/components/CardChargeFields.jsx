@@ -14,7 +14,7 @@ export default function CardChargeFields({ card, canWait, waiting, date, purchas
   return (
     <div className="space-y-2">
       {canWait && (
-        <label className="flex items-start gap-2.5 min-h-[44px] py-2 cursor-pointer select-none">
+        <label className="card-charge-check flex items-start gap-2.5 min-h-[44px] py-2 cursor-pointer select-none">
           <input type="checkbox" checked={notYet} aria-labelledby={`${id}-name`} aria-describedby={`${id}-hint`} onChange={(e) => toggle(e.target.checked)} className="mt-0.5 w-4 h-4 shrink-0 rounded" />
           <span className="min-w-0">
             <span id={`${id}-name`} className="block text-sm text-[var(--dp-text-primary)]">Not charged yet</span>
