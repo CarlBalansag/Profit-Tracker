@@ -30,7 +30,10 @@ afterAll(() => {
   delete process.env.NOTIFICATIONS_CRON_SECRET;
 });
 
-const TODAY = new Date().toISOString().slice(0, 10);
+// Sundays send the weekly review instead of the daily summary these tests expect,
+// so on a Sunday they run as Monday.
+const NOW = Date.now();
+const TODAY = new Date(NOW + (new Date(NOW).getUTCDay() === 0 ? 86400000 : 0)).toISOString().slice(0, 10);
 const dayStr = (offset) => new Date(Date.parse(`${TODAY}T12:00:00Z`) + offset * 86400000).toISOString().slice(0, 10);
 const at = (hhmm) => `${TODAY}T${hhmm}:00Z`; // the test user's zone is UTC
 

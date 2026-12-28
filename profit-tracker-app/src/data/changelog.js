@@ -6,7 +6,7 @@ export const CHANGELOG = [
   {
     version: '1.74',
     date: '2026-12-27',
-    notes: "Ordered something the store hasn't charged yet? Mark it Not charged yet and it stays out of your credit card balance until it ships, then lands on the right statement. You can also set the day the card was really charged.",
+    notes: "Ordered something the store hasn't charged yet? Mark it Not charged yet and it stays out of your credit card balance until it ships, then lands on the right statement. You can also set the day the card was really charged. The app also opens faster the first time.",
   },
   {
     version: '1.73',
