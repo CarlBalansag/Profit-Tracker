@@ -12,7 +12,10 @@ import {
 } from '../components/Landing/Fragments';
 import { EASE_OUT, EASE_QUART, useSeed } from '../components/Landing/landingShared';
 import { signupEnabled } from '../services/firebaseAuth';
+import { loadLandingFont } from '../components/Landing/landingFont';
 import '../components/Landing/landing.css';
+
+loadLandingFont();
 
 const MotionDiv = motion.div;
 const MotionSpan = motion.span;
