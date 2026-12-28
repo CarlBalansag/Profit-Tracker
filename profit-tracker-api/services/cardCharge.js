@@ -68,9 +68,10 @@ async function userToday(client, userId, now = new Date()) {
 // Never before the purchase date: one saved without a time zone can already be
 // tomorrow on a US evening.
 const notBefore = (day, inv) => (inv.purchase_date ? [day, isoDay(inv.purchase_date)].sort()[1] : day);
+const todayFor = async (client, userId, inv, now) => noon(notBefore(await userToday(client, userId, now), inv));
 const charged = async (client, userId, inv, now) => ({
   not_charged_yet: false,
-  card_charged_date: inv.card_charged_date ?? noon(notBefore(await userToday(client, userId, now), inv)),
+  card_charged_date: inv.card_charged_date ?? await todayFor(client, userId, inv, now),
 });
 // The latest day a user can say it was charged: today, or where they never
 // saved a time zone, today anywhere (UTC+14).
@@ -187,4 +188,4 @@ const CHARGE_COLUMNS = Object.freeze({
   not_charged_yet: true, card_charged_date: true, purchase_date: true, status: true, receiving_status: true, receiving_status_changed_at: true, tracking_number: true,
 });
 
-module.exports = { CHARGE_FIELDS, CHARGE_COLUMNS, isPreShipment, isUncharged, chargeDate, chargedWhere, chargedIn, chargeChange, transitionPatch, refundPatch, hasShipped, lockWaiting, settleShipped };
+module.exports = { CHARGE_FIELDS, CHARGE_COLUMNS, isPreShipment, isUncharged, chargeDate, chargedWhere, chargedIn, chargeChange, transitionPatch, refundPatch, todayFor, hasShipped, lockWaiting, settleShipped };
