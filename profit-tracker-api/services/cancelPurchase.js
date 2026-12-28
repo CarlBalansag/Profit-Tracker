@@ -9,7 +9,7 @@ const { decimal, grossBatchCost } = require('./decimalFinance');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const statusTransitions = require('./statusTransitions');
 const { refundPurchaseInTx } = require('./refunds');
-const { transitionPatch } = require('./cardCharge');
+const { transitionPatch, todayFor } = require('./cardCharge');
 const activityLog = require('./activityLog');
 
 const requestError = (status, message) => Object.assign(new Error(message), { status });
@@ -60,7 +60,9 @@ async function cancelPurchase(tx, userId, record, { charged, now = new Date(), s
       if (amount.greaterThan(0)) {
         const quantity = Number(record.qty_on_hand) || 0;
         ({ refund } = await refundPurchaseInTx(tx, userId, record.id, amount, quantity, {
-          user_id: userId, amount: amount.toFixed(2), quantity, date: now, note: 'Order cancelled',
+          // The user's own day: on a US evening UTC is already tomorrow, and the
+          // card would show the charge without its refund until midnight.
+          user_id: userId, amount: amount.toFixed(2), quantity, date: await todayFor(tx, userId, record, now), note: 'Order cancelled',
         }, { cancelling: true }));
       }
     }

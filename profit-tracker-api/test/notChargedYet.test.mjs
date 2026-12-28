@@ -2,7 +2,7 @@
 // no statement, balance or net to pay until it ships (or is charged by hand),
 // and from then on it is billed on the day it was charged, not the day it was
 // ordered. Made-up card: closes on the 15th, due on the 10th.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -10,7 +10,10 @@ const harness = require('../../qa/harness.cjs');
 const { computeCardDashboard } = require('../services/cardNetToPay');
 const { cardLedger, settleCards } = require('../services/cardLedger');
 const { listCardBills } = require('../services/cardBills');
-const { computeCashFlow } = require('../services/cashFlow');
+const { computeCashFlow, computeCashFlowPeriod } = require('../services/cashFlow');
+const { reconcileCandidates } = require('../services/bookkeeping');
+const { buildCalendarFeed } = require('../services/calendarFeed');
+const { chargeChange, settleShipped } = require('../services/cardCharge');
 const { userDays } = require('../services/cardLedger');
 const { measure } = require('../services/goalProgress');
 const { ids, prisma } = harness;
@@ -418,6 +421,19 @@ describe('cancelled or refunded', () => {
     expect(ledger).toMatchObject({ uncharged_reselling_total: 0, est_reselling_balance: 0 });
   });
 
+  it('cancelled on a US evening, when UTC is already tomorrow: the refund is still dated today', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-28T03:30:00Z') });
+    try {
+      uncharged();
+      expect((await send('POST', `/api/inventory/${ids.inventory}/actions/cancel`, { charged: true })).status).toBe(200);
+      expect(flipped()).toEqual({ flag: false, date: '2026-12-27' });
+      expect(harness.db.refund.map((r) => isoDay(r.date))).toEqual(['2026-12-27']);
+      expect((await card('2026-12', '2026-12-27')).ledger).toMatchObject({ uncharged_reselling_total: 0, est_reselling_balance: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('voided by the AI clears it too', async () => {
     uncharged();
     const res = await tool('void_purchase', { purchase_id: ids.inventory, reason: 'Store cancelled', confirm: true });
@@ -501,5 +517,109 @@ describe('AI tools', () => {
     await tool('update_purchase', { purchase_id: ids.inventory, not_charged_yet: true });
     expect(harness.db.activityLog).toHaveLength(logged);
     expect(flipped()).toEqual({ flag: true, date: null });
+  });
+});
+
+const SECOND_BUY = 'b0000000-0000-4000-8000-000000000002';
+const T2 = '9400111899223856928499';
+const undoNewest = () => send('POST', `/api/activity/${harness.db.activityLog.filter((e) => !e.undone_at).at(-1).id}/undo`, {});
+
+describe('money around an uncharged order', () => {
+  it('a part refund charges the whole order and takes the refund off; undo takes both back', async () => {
+    uncharged();
+    expect((await tool('add_refund', { purchase_id: ids.inventory, amount: 50, date: realToday })).isError).toBe(false);
+    expect((await card('2026-12', realToday)).ledger).toMatchObject({ est_reselling_balance: 160, uncharged_reselling_total: 0, uncharged_count: 0 });
+    expect((await undoNewest()).status).toBe(200);
+    expect((await card('2026-12', realToday)).ledger).toMatchObject({ est_reselling_balance: 0, uncharged_reselling_total: 210, uncharged_count: 1 });
+  });
+
+  it('undoing a refund leaves the charge when the order has shipped since', async () => {
+    uncharged();
+    await tool('add_refund', { purchase_id: ids.inventory, amount: 50, date: realToday });
+    const refund = harness.db.activityLog.at(-1).id;
+    await send('POST', `/api/inventory/${ids.inventory}/actions/mark_on_hand`, {});
+    expect((await send('POST', `/api/activity/${refund}/undo`, {})).status).toBe(200);
+    expect(flipped()).toEqual({ flag: false, date: realToday });
+    expect((await card('2026-12', realToday)).ledger).toMatchObject({ est_reselling_balance: 210, uncharged_count: 0 });
+  });
+
+  it('Cash Flow money out stays on the purchase date, charged or not', async () => {
+    uncharged();
+    const spent = async (from, to) => (await computeCashFlowPeriod(prisma, ids.user, { date: 'Custom', from, to }, noon('2027-01-31'))).purchases;
+    expect(await spent('2026-12-01', '2026-12-31')).toBe(210);
+    Object.assign(only(), { not_charged_yet: false, card_charged_date: noon('2027-01-05') });
+    expect(await spent('2026-12-01', '2026-12-31')).toBe(210);
+    expect(await spent('2027-01-01', '2027-01-31')).toBe(0);
+  });
+
+  it('bank matching skips it, then matches it on the day it was charged', () => {
+    const inv = uncharged();
+    const totals = () => reconcileCandidates([{ ...inv, sales: [] }], []).filter((c) => c.part === 'total');
+    expect(totals()).toEqual([]);
+    Object.assign(inv, { not_charged_yet: false, card_charged_date: noon('2026-12-20') });
+    expect(totals()).toEqual([expect.objectContaining({ amount: 210, date: noon('2026-12-20') })]);
+  });
+
+  it('the subscribed calendar has no card due date for it until it is charged', async () => {
+    uncharged({ purchase_date: noon('2026-11-20') });
+    const due = async () => (await buildCalendarFeed(ids.user)).split('BEGIN:VEVENT').find((e) => e.includes(`UID:cc_due_${ids.inventory}@`));
+    expect(await due()).toBeUndefined();
+    Object.assign(only(), { not_charged_yet: false, card_charged_date: noon('2027-01-02') });
+    expect(await due()).toContain('DTSTART;VALUE=DATE:20270210');
+  });
+
+  it('two orders sold together are both charged, and one undo puts both back', async () => {
+    uncharged();
+    uncharged({ id: SECOND_BUY, product_name: 'Game', unit_purchase_cost: 25, sales_tax: 0 });
+    const item = (inventory_id) => ({ inventory_id, platform_id: ids.platform, quantity: 2, unit_price: 150, sale_date: '2026-12-11', tracking_number: T2 });
+    const res = await send('POST', '/api/sales/batch', { items: [item(ids.inventory), item(SECOND_BUY)] });
+    expect(res.status).toBe(200);
+    expect(harness.db.inventory.map((r) => flipped(r))).toEqual([{ flag: false, date: realToday }, { flag: false, date: realToday }]);
+    expect((await card('2026-12', realToday)).ledger).toMatchObject({ est_reselling_balance: 260, uncharged_count: 0 });
+    expect((await undoNewest()).status).toBe(200);
+    expect(harness.db.inventory.map((r) => flipped(r))).toEqual([{ flag: true, date: null }, { flag: true, date: null }]);
+    expect((await card('2026-12', realToday)).ledger).toMatchObject({ est_reselling_balance: 0, uncharged_reselling_total: 260, uncharged_count: 2 });
+  });
+
+  it.each([[false], [true]])('undoing a cancel (charged: %s) makes it wait again', async (charged) => {
+    uncharged();
+    expect((await send('POST', `/api/inventory/${ids.inventory}/actions/cancel`, { charged })).status).toBe(200);
+    expect((await undoNewest()).status).toBe(200);
+    expect(flipped()).toEqual({ flag: true, date: null });
+    expect((await card('2026-12', realToday)).ledger).toMatchObject({ est_reselling_balance: 0, uncharged_reselling_total: 210 });
+  });
+
+  it('a deleted order comes back still waiting', async () => {
+    uncharged();
+    expect((await send('DELETE', `/api/inventory/${ids.inventory}`)).status).toBe(200);
+    expect(harness.db.inventory).toHaveLength(0);
+    expect((await undoNewest()).status).toBe(200);
+    expect(flipped()).toEqual({ flag: true, date: null });
+  });
+});
+
+describe('another user', () => {
+  const THEIR_CARD = '66666666-6666-4666-8666-6666666666f1';
+  const THEIR_BUY = 'b0000000-0000-4000-8000-0000000000f1';
+  const theirs = () => {
+    harness.db.paymentMethod.push({ id: THEIR_CARD, user_id: ids.other, name: 'Their card', type: 'Credit' });
+    return uncharged({ id: THEIR_BUY, user_id: ids.other, payment_method_id: THEIR_CARD });
+  };
+
+  it('has orders that are never listed, edited or charged by mine', async () => {
+    const other = theirs();
+    uncharged();
+    expect((await listCardBills(prisma, ids.user, { today: TODAY })).totals).toMatchObject({ uncharged_reselling_total: 210, uncharged_count: 1 });
+    expect((await send('PUT', `/api/inventory/${THEIR_BUY}`, { not_charged_yet: false })).status).toBe(404);
+    other.receiving_status = 'INBOUND';
+    expect(await settleShipped(prisma, ids.user, { inventory: [THEIR_BUY] })).toEqual([]);
+    expect(flipped(other)).toEqual({ flag: true, date: null });
+  });
+
+  it('cannot lend me their credit card for the tick', async () => {
+    theirs();
+    seed();
+    await expect(chargeChange(prisma, ids.user, row(ids.inventory), { payment_method_id: THEIR_CARD }, { not_charged_yet: true }))
+      .rejects.toThrow(/credit card/);
   });
 });
