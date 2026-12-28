@@ -1898,7 +1898,8 @@ nav[aria-label="Main"] :is(a, button):focus-visible {
 .pt-label { display: block; font-size: 12px; font-weight: 500; line-height: 1.35; }
 @layer components {
   .carbon-workspace .pt-form label.pt-label,
-  .glass-workspace .pt-form label.pt-label { letter-spacing: normal !important; }
+  .glass-workspace .pt-form label.pt-label,
+  .carbon-workspace label.card-charge-check { letter-spacing: normal !important; }
 }
 /* The app's text-xs is 11.4px; on these forms small print stays readable. */
 .pt-form .text-xs { font-size: 12.5px; line-height: 1.45; }
