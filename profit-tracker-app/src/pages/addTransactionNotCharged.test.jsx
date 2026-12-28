@@ -73,3 +73,18 @@ describe('Add Transaction: Not charged yet', () => {
     expect(await saved()).toMatchObject({ not_charged_yet: false, card_charged_date: '2026-12-02' });
   });
 });
+
+describe('Add Transaction: several items on one receipt', () => {
+  it('saves Not charged yet on every item', async () => {
+    type('payment_method_id', 'cc');
+    fireEvent.click(box());
+    type('product_name', 'Console');
+    type('unit_purchase_cost', '100');
+    fireEvent.click(screen.getByRole('button', { name: 'Same item, another color' }));
+    fireEvent.submit(named('payment_method_id').closest('form'));
+    await waitFor(() => expect(mocks.apiFetch.mock.calls.some(([url]) => url === '/api/inventory/batch')).toBe(true));
+    const { items } = JSON.parse(mocks.apiFetch.mock.calls.find(([url]) => url === '/api/inventory/batch')[1].body);
+    expect(items).toHaveLength(2);
+    for (const item of items) expect(item).toMatchObject({ not_charged_yet: true, card_charged_date: null });
+  });
+});

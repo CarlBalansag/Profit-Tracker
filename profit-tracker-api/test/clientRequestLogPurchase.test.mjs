@@ -107,3 +107,22 @@ describe('Log Purchase with a request_id', () => {
     expect(purchases()).toHaveLength(0);
   });
 });
+
+describe('Log Purchase of an order not charged yet', () => {
+  it.each([
+    ['not charged yet', { not_charged_yet: true }, true, null],
+    ['charged on another day', { card_charged_date: '2026-11-20' }, false, '2026-11-20'],
+  ])('saves %s from the website form', async (_label, extra, flag, date) => {
+    expect((await logPurchase(extra)).status).toBe(201);
+    const [saved] = purchases();
+    expect(saved.not_charged_yet).toBe(flag);
+    expect(saved.card_charged_date?.toISOString().slice(0, 10) ?? null).toBe(date);
+  });
+
+  it('refuses the tick with a tracking number, and saves nothing', async () => {
+    const res = await logPurchase({ not_charged_yet: true, tracking_codes: ['1Z999AA10123456784'] });
+    expect(res.status).toBe(400);
+    expect(purchases()).toHaveLength(0);
+    expect(harness.db.cashoutCommitment).toHaveLength(0);
+  });
+});
