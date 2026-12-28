@@ -48,8 +48,8 @@ describe('list_card_bills', () => {
   it('lists every credit card, the unconfigured ones too, and writes nothing', async () => {
     harness.calls.length = 0;
     const rows = await bills();
-    expect(rows.map((b) => [b.card_name, b.status])).toEqual([['QA Credit Card', 'unpaid'], ['QA Spare Card', 'unconfigured']]);
-    expect(rows[0]).toMatchObject({ due_date: due, statement_balance: null, remaining_due: null, personal_remainder: null, amount_paid: 0, payments: [] });
+    expect(rows.map((b) => [b.card_name, b.status])).toEqual([['QA Credit Card', 'nothing_owed'], ['QA Spare Card', 'unconfigured']]);
+    expect(rows[0]).toMatchObject({ due_date: due, statement_balance: null, reselling_net_to_pay: 0, remaining_due: null, personal_remainder: null, amount_paid: 0, payments: [] });
     expect(rows[1].due_date).toBeNull();
     expect(harness.calls.filter((c) => /create|update|delete|upsert/.test(c.op))).toEqual([]);
   });
@@ -142,7 +142,7 @@ describe('record_card_payment', () => {
     expect((await undo(second.activity_id)).isError).toBe(false);
     expect((await bills())[0]).toMatchObject({ status: 'partial', remaining_due: 200 });
     expect((await undo(first.activity_id)).isError).toBe(false);
-    expect((await bills())[0]).toMatchObject({ status: 'unpaid', statement_balance: null });
+    expect((await bills())[0]).toMatchObject({ status: 'nothing_owed', statement_balance: null, reselling_net_to_pay: 0 });
   });
 
   it('can still be undone after the paid mark was taken off on the To-Do list', async () => {

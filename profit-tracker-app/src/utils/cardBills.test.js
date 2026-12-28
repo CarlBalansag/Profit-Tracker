@@ -21,6 +21,7 @@ describe('card bill wording', () => {
 
   it('labels each state and knows a mark the payments do not cover', () => {
     expect(['unpaid', 'partial', 'paid', 'unconfigured'].map((status) => billPill(bill({ status })).label)).toEqual(['Unpaid', 'Partial', 'Paid', 'Unconfigured']);
+    expect(['assumed_paid', 'nothing_owed'].map((status) => billPill(bill({ status, statement_balance: null })))).toEqual([{ label: 'Assumed paid', tone: 'none' }, { label: 'No reselling owed', tone: 'none' }]);
     expect(markedByHand(bill({ marked_paid_in_todo: true, remaining_due: null }))).toBe(true);
     expect(markedByHand(bill({ marked_paid_in_todo: true, remaining_due: 60 }))).toBe(true);
     expect(markedByHand(bill({ marked_paid_in_todo: true, remaining_due: 0 }))).toBe(false);

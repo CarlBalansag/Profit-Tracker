@@ -7,7 +7,8 @@ export default function BillsSummary({ totals, monthLabel }) {
   if (!totals) return null;
   const known = totals.percent_paid !== null;
   const counts = [
-    [totals.count_paid, 'paid'], [totals.count_partial, 'partial'], [totals.count_unpaid, 'unpaid'], [totals.count_unconfigured, 'unconfigured'],
+    [totals.count_paid, 'paid'], [totals.count_partial, 'partial'], [totals.count_unpaid, 'unpaid'],
+    [totals.count_assumed_paid, 'assumed paid'], [totals.count_nothing_owed, 'with no reselling owed'], [totals.count_unconfigured, 'unconfigured'],
   ].filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`).join(' · ');
   // An unconfigured card is said in the counts; here only bills missing a balance.
   const missing = totals.count_without_balance - totals.count_unconfigured;

@@ -362,6 +362,54 @@ describe('every screen and tool', () => {
     expect((await billDue(DEC)).totals.total_reselling_remaining).toBe(400);
   });
 
+  describe('a bill nobody recorded anything on', () => {
+    const inMonth = async (month, today = TODAY) => { const all = await listCardBills(prisma, ids.user, { today, month }); return { ...all.bills[0], totals: all.totals }; };
+
+    it('says assumed paid once it is past due, as the ledger does, and leaves nothing to pay', async () => {
+      only([[500, '2026-10-01']]);
+      const old = await inMonth('2026-11');
+      expect(old).toMatchObject({ due_date: '2026-11-01', status: 'assumed_paid', reselling_net_to_pay: 500, reselling_remaining: 0, reselling_to_settle: 500 });
+      expect(old.totals).toMatchObject({ count_unpaid: 0, count_assumed_paid: 1, count_nothing_owed: 0, total_reselling_remaining: 0 });
+    });
+
+    it('stays unpaid for the days To-Do still shows it as missed', async () => {
+      only([[500, '2026-10-01']]);
+      expect((await inMonth('2026-11', '2026-11-01')).status).toBe('unpaid');
+      expect((await inMonth('2026-11', '2026-11-06')).status).toBe('unpaid');
+      expect((await inMonth('2026-11', '2026-11-07')).status).toBe('assumed_paid');
+    });
+
+    it('stays unpaid when a record exists from an earlier statement on', async () => {
+      only([[500, '2026-10-01']]);
+      saved({ due_date: '2026-10-01', statement_balance: 0, created_at: at('2026-09-06') });
+      expect(await inMonth('2026-11')).toMatchObject({ status: 'unpaid', reselling_remaining: 500 });
+    });
+
+    it('says nothing owed with no reselling on it: closed, still open, or before the first charge', async () => {
+      only([[80, '2026-12-10']]);
+      expect(await inMonth('2027-01')).toMatchObject({ status: 'nothing_owed', reselling_net_to_pay: 0, totals: { count_unpaid: 0, count_nothing_owed: 1 } });
+      expect((await inMonth('2027-02')).status).toBe('unpaid');
+      expect((await inMonth('2026-05')).status).toBe('nothing_owed');
+      only([]);
+      expect((await inMonth('2027-01')).status).toBe('nothing_owed');
+    });
+
+    it('a balance or a payment on it still counts, reselling or not', async () => {
+      only([]);
+      saved({ due_date: JAN, statement_balance: 120 });
+      expect(await inMonth('2027-01')).toMatchObject({ status: 'unpaid', remaining_due: 120 });
+      harness.db.cardBill.length = 0;
+      harness.db.cardPayment.push({ id: 'p1', user_id: ids.user, payment_method_id: ids.card, due_date: JAN, amount: '40', date: '2026-12-20', allocation: 'personal', created_at: at('2026-12-20') });
+      expect((await inMonth('2027-01')).status).toBe('partial');
+    });
+
+    it('charges fully offset by cashback are not nothing owed: the card still charged them', async () => {
+      only([[500, '2026-11-20']]);
+      harness.db.inventory[0].cashback_earned = 500;
+      expect((await inMonth('2027-01')).status).toBe('unpaid');
+    });
+  });
+
   it('a bill marked paid before it closed shows what was charged after', async () => {
     Object.assign(harness.db.paymentMethod.find((p) => p.id === ids.card), { statement_close_day: 20, due_day: 15 });
     only([[100, '2026-12-10'], [70, '2026-12-19']]);
