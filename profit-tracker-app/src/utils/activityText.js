@@ -64,6 +64,10 @@ function statusText(entry) {
   const delta = Number(d.stock?.delta) || 0;
   if (delta > 0) parts.push(`${units(delta)} back in stock`);
   if (delta < 0) parts.push(`${units(-delta)} out of stock again`);
+  // Shipping an order marked Not charged yet also charges its card.
+  const { not_charged_yet: flag, card_charged_date: day } = d.charge?.fields || d.fields || {};
+  if (flag?.before && !flag.after) parts.push(day?.after ? `Card charged ${formatField('date', day.after)}` : 'Card charged');
+  else if (flag?.after) parts.push('Not charged yet again');
   return { title, change: parts.join(' · ') };
 }
 
@@ -115,6 +119,13 @@ function changeText(entry) {
   else if (entry.record_type === 'card_bill') title = 'Set a card statement';
   else title = `Edited ${what.replace(/^an? /, '')}`;
   title = prefix + title;
+
+  // A cancel says whether the store had charged, not which fields it touched.
+  if (d.action === 'cancel' && entry.record_type === 'purchase') {
+    const kind = main.fields?.cancel_kind;
+    const change = { refunded: 'Charged, then refunded', not_charged: 'The store never charged you' }[kind?.after || kind?.before] || '';
+    return { title: `${prefix}${actionLabel('cancel')}`, change };
+  }
 
   // Several purchases in one entry (undoing a whole cashout import): count them.
   const many = entry.record_type === 'purchase' && d.action === 'delete'

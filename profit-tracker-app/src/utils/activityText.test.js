@@ -218,3 +218,22 @@ describe('card statements in Activity', () => {
     expect(text.change).toMatch(/Balance.*\$500\.00.*\$650\.00/);
   });
 });
+
+describe('orders not charged yet', () => {
+  const cancel = (cancel_kind, extra = {}) => ({ kind: 'change', record_type: 'purchase', detail: { action: 'cancel', product_name: 'Console', ...extra,
+    rows: [{ model: 'inventory', op: 'update', fields: { cancel_kind, not_charged_yet: { before: true, after: false } } }] } });
+
+  it('a cancel says it was cancelled, never that a card was charged', () => {
+    expect(describeActivity(cancel({ before: null, after: 'not_charged' }))).toEqual({ title: 'Cancel Purchase', change: 'The store never charged you', product: 'Console' });
+    expect(describeActivity(cancel({ before: null, after: 'refunded' }))).toMatchObject({ title: 'Cancel Purchase', change: 'Charged, then refunded' });
+    expect(describeActivity(cancel({ before: 'not_charged', after: null }, { undo: true }))).toMatchObject({ title: 'Undid: Cancel Purchase', change: 'The store never charged you' });
+  });
+
+  it('shipping it, or its sale, says the card was charged', () => {
+    const fields = { not_charged_yet: { before: true, after: false }, card_charged_date: { before: null, after: '2026-12-27T12:00:00.000Z' } };
+    expect(describeActivity(status({ action: 'mark_on_hand', from: 'PURCHASED', to: 'ON_HAND', fields }, { record_type: 'purchase' })).change).toMatch(/ · Card charged Dec 27, 2026$/);
+    expect(describeActivity(status({ action: 'add_outbound_tracking', from: 'AWAITING_SHIPMENT', to: 'OUTBOUND', fields: {}, charge: { fields } })).change).toMatch(/ · Card charged Dec 27, 2026$/);
+    expect(describeActivity(status({ action: 'mark_on_hand', undo: true, from: 'ON_HAND', to: 'PURCHASED', fields: { not_charged_yet: { before: false, after: true } } })).change).toMatch(/ · Not charged yet again$/);
+    expect(describeActivity(status({ action: 'mark_on_hand', from: 'PURCHASED', to: 'ON_HAND', fields: {} })).change).not.toMatch(/charged/);
+  });
+});
