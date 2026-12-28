@@ -4,6 +4,11 @@
 // rule 8 in AGENTS.md.
 export const CHANGELOG = [
   {
+    version: '1.74',
+    date: '2026-12-27',
+    notes: "Ordered something the store hasn't charged yet? Mark it Not charged yet and it stays out of your credit card balance until it ships, then lands on the right statement. You can also set the day the card was really charged.",
+  },
+  {
     version: '1.73',
     date: '2026-12-25',
     notes: "Faster in a few places: the app wakes up sooner after a quiet spell, Goals, Calendar and Cashout deals load with less work, and large cash-out imports save much quicker.",

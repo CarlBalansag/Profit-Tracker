@@ -55,6 +55,18 @@ function Summary({ cards, summary, play }) {
   );
 }
 
+// Orders on every card the store hasn't charged yet. Nothing when there are none.
+function Uncharged({ cards }) {
+  const total = cards.reduce((sum, c) => sum + c.uncharged, 0);
+  const count = cards.reduce((sum, c) => sum + c.unchargedCount, 0);
+  if (!(total > 0)) return null;
+  return (
+    <p className="cc-uncharged cc-panel">
+      <b>Not charged yet: {money(total)}</b> <span>{count} order{count === 1 ? '' : 's'}, added to the balance when shipped</span>
+    </p>
+  );
+}
+
 function ViewSwitch({ view, onView }) {
   return (
     <div className="cc-views" role="group" aria-label="View">
@@ -182,6 +194,7 @@ function CreditCard() {
               <>
                 <BillsSummary totals={monthBills?.totals} monthLabel={pastMonth && monthLabel} />
                 <Summary cards={cards} summary={data?.summary ?? {}} play={play} />
+                <Uncharged cards={cards} />
                 <div className="cc-toolbar">
                   <h2>Your cards <span>{shown.length}</span></h2>
                   <BestCard store={store} onStore={searchStore} suggestions={suggestions} />

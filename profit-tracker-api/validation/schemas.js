@@ -181,6 +181,9 @@ const createInventory = z.object({
   tracking_number: trackingNumber,
   category: optionalString,
   tax_exempt: optionalBoolish,
+  // Checked further in services/cardCharge.js.
+  not_charged_yet: optionalBoolish,
+  card_charged_date: nullableOptionalDateString,
   // One per form fill: the same request sent again saves nothing new.
   request_id: z.string().uuid('request_id must be a UUID').optional(),
   // A sale is recorded with the purchase only when has_sale is true.
@@ -236,6 +239,8 @@ const updateInventory = z.object({
   tracking_number: trackingNumber,
   category: optionalString,
   tax_exempt: optionalBoolish,
+  not_charged_yet: optionalBoolish,
+  card_charged_date: nullableOptionalDateString,
   status: inventoryStatus,
 }).passthrough();
 

@@ -1,4 +1,5 @@
 const prisma = require('../prisma');
+const { CHARGE_COLUMNS, chargeDate, isUncharged } = require('./cardCharge');
 const getCloudinary = require('./cloudinary');
 const { occurrences } = require('./reminders');
 
@@ -45,7 +46,7 @@ async function buildCalendarFeed(userId) {
     prisma.inventory.findMany({
       where: { user_id: userId, payment_method: { type: 'Credit' } },
       select: {
-        id: true, product_name: true, purchase_date: true, qty_purchased: true, unit_purchase_cost: true,
+        id: true, product_name: true, ...CHARGE_COLUMNS, qty_purchased: true, unit_purchase_cost: true,
         sales_tax: true, shipping_cost_inbound: true, payment_method: { select: { due_day: true } },
       },
     }),
@@ -94,8 +95,8 @@ async function buildCalendarFeed(userId) {
     addEvent(`sale_${sale.id}`, toDateStr(sale.sale_date), `Sale: ${sale.inventory.product_name}`);
     addEvent(`payout_${sale.id}`, toDateStr(sale.payout_date), `Payout: ${sale.inventory.product_name}`);
   });
-  creditPurchases.forEach((item) => {
-    const purchase = new Date(item.purchase_date);
+  creditPurchases.filter((item) => !isUncharged(item)).forEach((item) => {
+    const purchase = new Date(chargeDate(item));
     const dueDate = item.payment_method?.due_day
       ? dayInMonth(purchase.getFullYear() + (purchase.getMonth() + 1 > 11 ? 1 : 0), (purchase.getMonth() + 1) % 12, item.payment_method.due_day)
       : new Date(purchase.getTime() + 30 * 24 * 60 * 60 * 1000);

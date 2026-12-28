@@ -16,6 +16,9 @@ export const subtitle = (card) => [card.last4 && `•••• ${card.last4}`, c
 // Why a card has no utilization, or null when it has one.
 export const limitText = (card) => ({ none: 'No limit set', check: 'Check limit' }[card.limitStatus] ?? null);
 
+// Orders the store hasn't charged to the card yet.
+export const unchargedText = (card) => `${card.unchargedCount} order${card.unchargedCount === 1 ? '' : 's'}, charged when shipped`;
+
 export const rangeText = (cycle) => `${day(cycle.start_date)} – ${day(cycle.end_date)}`;
 
 // What is left on the entered statement, or that none was entered.

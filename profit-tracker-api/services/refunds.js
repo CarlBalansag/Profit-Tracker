@@ -9,6 +9,7 @@ const prisma = require('../prisma');
 const { decimal, grossBatchCost, isRealizedSale, countsAsPurchase } = require('./decimalFinance');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const { unitsHeld } = require('./statusTransitions');
+const { refundPatch } = require('./cardCharge');
 const activityLog = require('./activityLog');
 
 const requestError = (status, message) => Object.assign(new Error(message), { status });
@@ -80,19 +81,21 @@ async function refundPurchaseInTx(tx, userId, inventoryId, amount, quantity, ref
   if (refunded.plus(amount).greaterThan(gross)) {
     throw requestError(400, `Refunds can't add up to more than the purchase cost ($${money(gross)}; $${money(refunded)} already refunded)`);
   }
+  // Money back means the card was charged, even if it was marked not charged yet.
+  const chargedNow = await refundPatch(tx, userId, raw, refundData.date);
   const claim = await tx.inventory.updateMany({
     where: { id: inventoryId, user_id: userId, qty_on_hand: inv.qty_on_hand, refunded_qty: inv.refunded_qty || 0, refunded_amount: raw.refunded_amount ?? 0 },
-    data: { qty_on_hand: { decrement: quantity }, refunded_qty: { increment: quantity }, refunded_amount: { increment: amount.toFixed(2) } },
+    data: { qty_on_hand: { decrement: quantity }, refunded_qty: { increment: quantity }, refunded_amount: { increment: amount.toFixed(2) }, ...chargedNow },
   });
   if (claim.count !== 1) throw requestError(409, 'Purchase changed while saving. Reload and retry.');
   const refund = await tx.refund.create({ data: { ...refundData, inventory_id: inventoryId } });
-  return { refund, inventory: inv };
+  return { refund, inventory: inv, charge: chargedNow.card_charged_date ? await activityLog.chargeSnapshot(tx, raw) : null };
 }
 
 async function refundPurchase(userId, inventoryId, amount, quantity, refundData, options) {
   return prisma.$transaction(async (tx) => {
-    const { refund, inventory } = await refundPurchaseInTx(tx, userId, inventoryId, amount, quantity, refundData);
-    const activity = await activityLog.logRefund(tx, userId, 'refund.add', refund, { ...options, productName: inventory.product_name });
+    const { refund, inventory, charge } = await refundPurchaseInTx(tx, userId, inventoryId, amount, quantity, refundData);
+    const activity = await activityLog.logRefund(tx, userId, 'refund.add', refund, { ...options, productName: inventory.product_name, charge });
     return { refund, activity };
   });
 }
@@ -144,7 +147,8 @@ async function refundSale(userId, saleId, amount, quantity, refundData, options)
 
 // Undoes a refund exactly: totals and stock go back. Returns the removed
 // refund with the `activity_id` of the entry that logged it.
-async function removeRefund(userId, refundId, options = {}) {
+// undoCharge: on an undo, what the refund had marked as charged.
+async function removeRefund(userId, refundId, { undoCharge = null, ...options } = {}) {
   const refund = await prisma.refund.findUnique({ where: { id: refundId }, include: { sale: { include: { inventory: true } }, inventory: true } });
   if (!refund || refund.user_id !== userId) throw requestError(404, 'Refund not found');
   const amount = decimal(refund.amount || 0).toFixed(2);
@@ -161,6 +165,7 @@ async function removeRefund(userId, refundId, options = {}) {
         data: { qty_on_hand: { increment: quantity }, refunded_qty: { decrement: quantity }, refunded_amount: { decrement: amount } },
       });
       if (claim.count !== 1) throw requestError(409, 'Purchase changed while saving. Reload and retry.');
+      await activityLog.restoreCharge(tx, userId, undoCharge);
     } else {
       if (!refund.sale || !isRealizedSale(refund.sale)) throw requestError(409, EXCLUDED_SALE_MESSAGE);
       // Units the buyer sent back went into stock; if they've been sold

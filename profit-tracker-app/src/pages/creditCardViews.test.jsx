@@ -72,6 +72,26 @@ describe('Credit Card views', () => {
     expect(within(screen.getByRole('group', { name: 'View' })).getByRole('button', { name: 'Rows' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByLabelText(/Sort/)).toHaveValue('name');
   });
+  it('shows orders not charged yet apart from the balance, only when there are any', () => {
+    alpha({ uncharged_reselling_total: 210, uncharged_count: 2 });
+    mocks.ledger = { summary: mocks.dashboard.cards[0].ledger, cycles: [], uncharged: [{ inventory_id: 'u', name: 'Preordered Console', date: '2026-11-20', amount: 210 }] };
+    open();
+    expect(screen.getByText('Not charged yet: $210.00')).toBeInTheDocument();
+    view('Rows');
+    const row = screen.getByRole('button', { name: /Alpha/, expanded: false });
+    expect(row).toHaveTextContent('$210.00 not charged yet');
+    fireEvent.click(row);
+    const fact = screen.getByText('Not charged yet').closest('.cc-fact');
+    expect(fact).toHaveTextContent('$210.00');
+    expect(fact).toHaveTextContent('2 orders, charged when shipped');
+    fireEvent.click(screen.getByRole('button', { name: /Every charge behind/ }));
+    expect(within(screen.getByRole('region', { name: 'Not charged yet' })).getByText('Preordered Console')).toBeInTheDocument();
+    cleanup();
+    alpha();
+    mocks.ledger = null;
+    open();
+    expect(screen.queryByText(/Not charged yet/i)).not.toBeInTheDocument();
+  });
   it('reorders the wallet from the keyboard and keeps the order', () => {
     const first = open();
     fireEvent.keyDown(screen.getByRole('button', { name: /^Alpha/ }), { key: 'ArrowDown', altKey: true });

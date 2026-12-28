@@ -6,6 +6,7 @@
 // the sale-side numbers (net profit, revenue, units, ROI) are added up exactly
 // the way routes/analytics.js does for the Dashboard, so a goal over the same
 // days shows the same figure.
+const { chargedIn, chargedWhere } = require('./cardCharge');
 const prisma = require('../prisma');
 const {
   Decimal, decimal, isRealizedSale, COUNTING_PURCHASE_WHERE, batchCost, effectiveCashbackRate, saleEconomics, heldSaleQuantity,
@@ -117,11 +118,11 @@ async function measure(db, userId, goal, from, toExclusive, loadSales = sharedSa
     }
     case 'cardSpend': {
       if (!goal.payment_method_id) return zero;
-      // Purchases on the card, refunds taken off (as on every other screen).
+      // Purchases charged to the card, refunds taken off (as on every other screen).
       const purchases = await db.inventory.findMany({
-        where: { user_id: userId, payment_method_id: goal.payment_method_id, purchase_date: { gte: from, lt: toExclusive }, ...COUNTING_PURCHASE_WHERE },
+        where: { user_id: userId, payment_method_id: goal.payment_method_id, ...COUNTING_PURCHASE_WHERE, ...chargedWhere({ gte: from, lt: toExclusive }) },
       });
-      let total = purchases.map(exactInventory).reduce((sum, inv) => sum.plus(batchCost(inv)), zero);
+      let total = purchases.filter((inv) => chargedIn(inv, from, toExclusive)).map(exactInventory).reduce((sum, inv) => sum.plus(batchCost(inv)), zero);
       if (goal.include_expenses) {
         const expenses = await db.expense.findMany({
           where: { user_id: userId, payment_method_id: goal.payment_method_id, date: { gte: from, lt: toExclusive } },

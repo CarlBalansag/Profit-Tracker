@@ -89,6 +89,8 @@
 .cc-summary dt { font-size: 12px; font-weight: 600; color: var(--dp-text-muted); }
 .cc-summary dd { margin-top: 3px; font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 .cc-summary small { display: block; margin-top: 1px; font-weight: 400; letter-spacing: 0; }
+.cc-uncharged { display: flex; flex-wrap: wrap; gap: 2px 8px; padding: 11px 18px; font-size: 13.5px; }
+.cc-uncharged span { color: var(--dp-text-muted); }
 .cc-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 14px; }
 .cc-toolbar h2 { font-size: 15px; font-weight: 600; }
 .cc-toolbar h2 span { margin-left: 4px; color: var(--dp-text-muted); font-weight: 500; }

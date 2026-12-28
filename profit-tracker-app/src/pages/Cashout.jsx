@@ -45,6 +45,8 @@ import { useMatchMedia } from '../hooks/useMatchMedia';
 import { useModalKeyboard } from '../hooks/useModalKeyboard';
 import { useAmazonOrderRule, isAmazonStore } from '../hooks/useAmazonOrderRule';
 import { localToday } from '../utils/returnWindow';
+import CardChargeFields from '../components/CardChargeFields';
+import { canWaitForCharge, chargePayload } from '../utils/cardCharge';
 import AutoFilledMark from '../components/AutoFilledMark';
 import EmailDealSearch from '../components/Cashout/EmailDealSearch';
 import { offerPendingCommit, offerTrackingSend } from '../utils/pendingCashoutCommit';
@@ -1989,9 +1991,10 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
   const [salesTax, setSalesTax] = useState(0);
   const [trackingNumber, setTrackingNumber] = useState('');
   const [insuredValue, setInsuredValue] = useState('');
+  const [chargeEntry, setChargeEntry] = useState({ waiting: false, date: '' });
   const [purchaseDate, setPurchaseDate] = useState(() => {
     if (emailOrder?.first_seen) return localToday(new Date(emailOrder.first_seen));
-    return emailOrder?.purchase_date || new Date().toISOString().slice(0, 10);
+    return emailOrder?.purchase_date || localToday();
   });
   const [error, setError] = useState(null);
 
@@ -2056,6 +2059,7 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
     modalRef.current?.querySelector('[data-autofocus]')?.focus();
   }, [stage, modalRef]);
   const tracking = trackingNumber.trim();
+  const charge = { ...chargeEntry, card: selectedPaymentMethod, canWait: canWaitForCharge({ card: selectedPaymentMethod, status: 'PURCHASED', tracking }) };
   // EB can pay each item differently: the chosen item's payout, not the deal's
   // best. LA and Points4Days items have no payout of their own and use the
   // deal's. (Written out here, not via a helper, so the React compiler can see
@@ -2098,6 +2102,7 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
         cashback_earned: cashbackEarned || undefined,
         unit_payout: unitPayout,
         purchase_date: purchaseDate,
+        ...chargePayload(charge),
         order_number: orderNumber.trim() || undefined,
         request_id: requestId,
       });
@@ -2392,6 +2397,7 @@ function LogPurchaseForm({ product, emailOrder, initialItemId, onChangeProduct, 
                 </p>
               </div>
             </div>
+            <CardChargeFields {...charge} purchaseDate={purchaseDate} onChange={setChargeEntry} inputClass={LP_INPUT} labelClass="text-xs font-medium text-[var(--dp-text-secondary)] mb-1.5" dateClass="sm:max-w-xs" />
           </LpSection>
 
           <LpSection icon={Truck} title="Shipping" tone="text-amber-400">

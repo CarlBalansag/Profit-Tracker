@@ -9,6 +9,7 @@ const harness = require('../../qa/harness.cjs');
 const { encryptKey } = require('../services/cashouts/crypto');
 const ebAdapter = require('../services/cashouts/eb');
 const { dealsCache } = require('../services/cashouts/service');
+const { userDays } = require('../services/cardLedger');
 
 const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const CASHOUT_PLATFORM_ID = 'cashout-platform-1';
@@ -229,6 +230,31 @@ describe('MCP log_cashout_purchase without tracking, then commit_cashout_purchas
     expect(again.isError).toBe(true);
     expect(again.data).toContain('already committed');
     expect(commitSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['today, with no charge date', {}, async () => (await userDays(harness.prisma, harness.ids.user))(new Date())],
+    ['on the day given', { card_charged_date: '2026-11-20' }, () => '2026-11-20'],
+  ])('an order not charged yet is charged when it is committed: %s', async (_, extra, day) => {
+    const logged = await callTool('log_cashout_purchase', purchase({ purchase_date: '2026-11-08', not_charged_yet: true }));
+    expect(logged.data).toMatchObject({ not_charged_yet: true, card_charged_date: null });
+    const row = () => harness.db.inventory.find((i) => i.id === logged.data.purchase_id);
+    vi.spyOn(ebAdapter, 'createCommit').mockResolvedValue({ id: 'commit-uuid-1', item_id: 101, quantity: 2, created_at: 1732924800 });
+    vi.spyOn(ebAdapter, 'submitTracking').mockResolvedValue({ ok: true });
+    const done = await callTool('commit_cashout_purchase', { commitment_id: logged.data.commitment.id, tracking_codes: ['1Z999AA10123456784'], ...extra });
+    expect(done.isError).toBe(false);
+    expect(row().not_charged_yet).toBe(false);
+    expect(row().card_charged_date.toISOString().slice(0, 10)).toBe(await day());
+  });
+
+  it('refuses not charged yet for an order that has tracking, before anything is sent', async () => {
+    const commit = vi.spyOn(ebAdapter, 'createCommit');
+    const before = harness.db.inventory.length;
+    const res = await callTool('log_cashout_purchase', purchase({ not_charged_yet: true, tracking_codes: ['1Z999AA10123456784'] }));
+    expect(res.isError).toBe(true);
+    expect(res.data).toContain('already shipped');
+    expect(commit).not.toHaveBeenCalled();
+    expect(harness.db.inventory).toHaveLength(before);
   });
 
   it('commit_cashout_purchase also finds the pending commitment by purchase_id and sends every tracking number', async () => {

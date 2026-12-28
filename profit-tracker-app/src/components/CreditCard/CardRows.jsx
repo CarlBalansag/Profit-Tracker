@@ -31,6 +31,7 @@ export default function CardRows({ cards, openId, onOpen, onActivate, monthLabel
                 <span className="cc-list-main">
                   <b>{card.name}</b>
                   <small>{narrow ? [card.last4 && `•••• ${card.last4}`, dueText(card)].filter(Boolean).join(' · ') || card.issuer : subtitle(card)}</small>
+                  {card.uncharged > 0 && <small>{money(card.uncharged)} not charged yet</small>}
                   {narrow && tagged && <span className="cc-row-tag"><CardChip card={card} /></span>}
                 </span>
                 {!narrow && <span className="cc-row-util"><UtilBar card={card} /><small>{utilText(card.utilization) ?? limitText(card)}</small></span>}

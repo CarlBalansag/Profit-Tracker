@@ -15,6 +15,8 @@ const activityLog = require('../activityLog');
 const { saleTaxFields } = require('../saleTax');
 const { checkAmazonOrderNumber } = require('../amazonOrderRule');
 
+const { chargeChange } = require('../cardCharge');
+
 const parseLocalDate = (str) => {
   if (!str) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return new Date(`${str}T12:00:00.000Z`);
@@ -101,7 +103,7 @@ async function logPurchaseCore(userId, {
   quantity, trackingCodes, insuredValue,
   vendorId, accountId, paymentMethodId, unitCost, taxExempt, salesTax,
   cashbackRate, cashbackEarned, purchaseDate,
-  unitPayout, saleDate, platformId, orderNumber,
+  unitPayout, saleDate, platformId, orderNumber, notChargedYet, cardChargedDate,
   // Set (e.g. 'assistant') to log the purchase, sale and pending commitment as
   // one undoable Activity entry; the result then carries `activity`.
   activitySource,
@@ -155,6 +157,10 @@ async function logPurchaseCore(userId, {
   await requireStoreAccount(accountId, vendorId, userId);
   await requireOwned('paymentMethod', paymentMethodId, userId, 'Payment method');
   order = (await checkAmazonOrderNumber(prisma, userId, { vendorId, orderNumber: order })) || null;
+  const bought = parseLocalDate(purchaseDate) || new Date();
+  const charge = await chargeChange(prisma, userId, null, {
+    payment_method_id: paymentMethodId, purchase_date: bought, status: 'PURCHASED', tracking_number: codes[0] || null,
+  }, { not_charged_yet: notChargedYet, card_charged_date: cardChargedDate });
 
   // The same order logged twice is refused before anything is sent anywhere,
   // and checked again under a lock when the books are written.
@@ -273,7 +279,8 @@ async function logPurchaseCore(userId, {
         vendor_id: vendorId,
         account_id: accountId || null,
         payment_method_id: paymentMethodId,
-        purchase_date: parseLocalDate(purchaseDate) || new Date(),
+        purchase_date: bought,
+        ...charge,
         unit_purchase_cost: Number(unitCost) || 0,
         qty_purchased: qty,
         qty_on_hand: 0, // the full quantity was sold straight to the cashout

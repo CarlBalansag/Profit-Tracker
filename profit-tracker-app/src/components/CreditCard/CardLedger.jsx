@@ -82,7 +82,7 @@ function Ledger({ cardId }) {
   const [all, setAll] = useState(false);
   if (isLoading) return <p className="cc-quiet" role="status">Loading…</p>;
   if (isError || !data) return <p className="cc-quiet">Couldn&apos;t load the charges. <button type="button" className="page-btn page-btn-secondary page-btn-sm" onClick={() => refetch()}>Try again</button></p>;
-  const { cycles, summary } = data;
+  const { cycles, summary, uncharged = [] } = data;
   const last = summary.last_cycle?.reselling_unpaid || 0;
   const open = cycles.find((c) => c.state === 'open')?.left || 0;
   const hidden = cycles.length - SHOWN;
@@ -92,6 +92,22 @@ function Ledger({ cardId }) {
         Est. reselling balance {balanceText(summary.est_reselling_balance)}{last > 0 && <> = {money(last)} left on the last cycle {open < 0 ? '−' : '+'} {money(Math.abs(open))} in the open one</>}. Only what is in the tracker, not the card&apos;s bank balance.
         {summary.assumes_past_paid && ' Nothing is recorded as paid on this card yet, so cycles past their due date are assumed paid.'}
       </p>
+      {uncharged.length > 0 && (
+        <section className="cc-ledger-cycle" aria-label="Not charged yet">
+          <header>
+            <div><h4>Not charged yet</h4><p>In no statement or balance until the order ships</p></div>
+            <span className="cc-chip cc-chip-none">{money(summary.uncharged_reselling_total)}</span>
+          </header>
+          <ul className="cc-ledger-rows">
+            {uncharged.map((r) => (
+              <li key={r.inventory_id}>
+                <div><p>{r.name}</p><small>Ordered {day(r.date)}</small></div>
+                <b>{money(r.amount)}</b>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {(all ? cycles : cycles.slice(0, SHOWN)).map((c) => <Cycle key={c.end_date} cycle={c} />)}
       {hidden > 0 && !all && <button type="button" className="page-btn page-btn-secondary" onClick={() => setAll(true)}>Show {hidden} older</button>}
     </>

@@ -8,7 +8,7 @@ import CountUp from '../UI/CountUp';
 import BillPanel from './BillPanel';
 import CardLedger from './CardLedger';
 import { useCardPage } from './context';
-import { balanceText, dueText, limitText, money, rangeText, statementText, subtitle } from './format';
+import { balanceText, dueText, limitText, money, rangeText, statementText, subtitle, unchargedText } from './format';
 import { day } from '../../utils/cardBills';
 import { CardChip, UtilBar } from './parts';
 
@@ -43,6 +43,7 @@ function TodayFacts({ card }) {
       {card.cycle && <Fact label="Current cycle reselling" hint={rangeText(card.cycle)}>{balanceText(card.cycle.reselling_spend)}</Fact>}
       {card.lastCycle?.reselling_unpaid > 0 && <Fact label="Last cycle reselling" hint={['not paid yet', card.lastCycle.due_date && `due ${day(card.lastCycle.due_date)}`].filter(Boolean).join(' · ')}>{money(card.lastCycle.reselling_unpaid)}</Fact>}
       {card.balance !== null && <Fact label="Est. reselling balance" hint={balanceHint}>{balanceText(card.balance)}</Fact>}
+      {card.uncharged > 0 && <Fact label="Not charged yet" hint={unchargedText(card)}>{money(card.uncharged)}</Fact>}
       {card.available !== null && <Fact label="Est. available credit" hint="limit less reselling balance"><span className={card.available < 0 ? 'cc-red' : ''}>{money(card.available)}</span></Fact>}
       <Fact label="Credit limit" hint={card.limitStatus === 'check' ? `saved as ${money(card.savedLimit)}` : null}>{card.limit !== null ? money(card.limit) : <span className="cc-unset">{limitText(card) ?? 'No limit set'}</span>}</Fact>
       {card.dueLabel && <Fact label="Payment due" hint={card.billPaid ? 'paid' : dueText(card)}>{card.dueLabel}</Fact>}

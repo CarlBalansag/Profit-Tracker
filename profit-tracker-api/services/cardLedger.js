@@ -12,6 +12,9 @@
 //                  cycle's bill settled and what is still open
 //
 // The rules:
+//   - A purchase is dated the day it was charged: card_charged_date when it has
+//     one, else purchase_date. One not charged yet is in no cycle and no
+//     balance; it is listed apart (uncharged) until it is (cardCharge.js).
 //   - A cycle runs from the day after one close to the next close, both ends
 //     included: anything dated on the closing day is on the statement that
 //     closes that day. Without a close day cycles are calendar months.
@@ -32,6 +35,7 @@
 //     record on, nothing is assumed.
 const { Decimal, decimal, countsAsPurchase, isRealizedSale, grossBatchCost } = require('./decimalFinance');
 const { addDays, daysBetween, monthlyDates } = require('./cardDates');
+const { chargeDate, isUncharged } = require('./cardCharge');
 const { withExactList, MAPPINGS } = require('./decimalRead');
 
 // A limit under this is far more likely a typo (5 for 5000) than a real limit.
@@ -55,12 +59,13 @@ function cardEntries({ inventories = [], sales = [], refunds = [], expenses = []
   // A cancelled order the store never charged for was never on the card.
   const purchases = new Map(inventories.filter(countsAsPurchase).map((inv) => [inv.id, inv]));
   for (const inv of purchases.values()) {
+    if (isUncharged(inv)) continue;
     const parts = {
       items: decimal(inv.unit_purchase_cost || 0).times(Number(inv.qty_purchased) || 0),
       tax: decimal(inv.sales_tax || 0), fees: decimal(inv.fees || 0),
       shipping: decimal(inv.shipping_cost_inbound || 0), gift_card: decimal(inv.gift_card_amount || 0).negated(),
     };
-    add(inv.payment_method_id, { kind: 'purchase', id: inv.id, inventory_id: inv.id, date: inv.purchase_date, name: inv.product_name, amount: grossBatchCost(inv), parts });
+    add(inv.payment_method_id, { kind: 'purchase', id: inv.id, inventory_id: inv.id, date: chargeDate(inv), name: inv.product_name, amount: grossBatchCost(inv), parts });
   }
   for (const e of expenses) add(e.payment_method_id, { kind: 'expense', id: e.id, date: e.date, name: e.name, amount: decimal(e.amount || 0) });
   // Only sales that count, the same rule as every sale-side total.
@@ -77,6 +82,19 @@ function cardEntries({ inventories = [], sales = [], refunds = [], expenses = []
   }
   return byCard;
 }
+
+// The purchases the store hasn't charged yet, as Map(card id -> rows), oldest
+// order first. Their date is the day they were ordered.
+function unchargedPurchases(inventories) {
+  const byCard = new Map();
+  for (const inv of inventories.filter((i) => countsAsPurchase(i) && isUncharged(i) && i.payment_method_id)) {
+    if (!byCard.has(inv.payment_method_id)) byCard.set(inv.payment_method_id, []);
+    byCard.get(inv.payment_method_id).push({ inventory_id: inv.id, name: inv.product_name, date: isoDay(inv.purchase_date), amount: grossBatchCost(inv) });
+  }
+  for (const rows of byCard.values()) rows.sort((a, b) => a.date.localeCompare(b.date));
+  return byCard;
+}
+const unchargedTotals = (rows = []) => ({ uncharged_reselling_total: money(sum(rows)), uncharged_count: rows.length });
 
 // The last close before a due date by the card's usual days.
 const usualClose = (card, dueDate) => monthlyDates(card.statement_close_day || 31, dueDate).previous;
@@ -333,6 +351,8 @@ function cardSummary(card, settled) {
     // The last closed cycle's tracked part still unpaid, and when it is due.
     last_cycle: last ? { start_date: last.start, end_date: last.end, due_date: last.due_date, reselling_unpaid: money(last.left) } : null,
     est_reselling_balance: money(running),
+    // Ordered but not charged by the store yet: in none of the figures above.
+    ...unchargedTotals(settled.uncharged),
     unallocated_payments: money(unallocated),
     // Whether older cycles are still taken as paid (nothing recorded yet).
     assumes_past_paid: !tracked,
@@ -367,7 +387,8 @@ async function cardLedger(prisma, userId, cardId, today) {
   const card = methods.find((m) => m.id === cardId && m.type === 'Credit');
   if (!card) return null;
   const settled = (await settleCards(prisma, userId, today, { cards: [card], card: card.id })).get(card.id);
-  return { today, card: { id: card.id, name: card.name, last4: card.last4 || null }, summary: cardSummary(card, settled), cycles: presentCycles(settled, new Map(methods.map((m) => [m.id, m.name]))) };
+  return { today, card: { id: card.id, name: card.name, last4: card.last4 || null }, summary: cardSummary(card, settled), cycles: presentCycles(settled, new Map(methods.map((m) => [m.id, m.name]))),
+    uncharged: (settled.uncharged || []).map((r) => ({ ...r, amount: money(r.amount) })) };
 }
 
 const marksByCard = (states, dayOf) => {
@@ -399,6 +420,7 @@ async function loadRecords(prisma, userId) {
 
 const columns = (...names) => Object.fromEntries(names.map((n) => [n, true]));
 const PURCHASE_COLUMNS = columns('id', 'payment_method_id', 'purchase_date', 'product_name', 'qty_purchased', 'cancel_kind', 'cancelled_at', 'status', 'receiving_status',
+  'not_charged_yet', 'card_charged_date', 'receiving_status_changed_at', 'tracking_number',
   'unit_purchase_cost', 'sales_tax', 'fees', 'shipping_cost_inbound', 'gift_card_amount',
   'unit_purchase_cost_decimal', 'sales_tax_decimal', 'fees_decimal', 'shipping_cost_inbound_decimal', 'gift_card_amount_decimal');
 const LABEL_COLUMNS = {
@@ -418,14 +440,16 @@ async function settleCards(prisma, userId, today, { cards = null, card = null } 
     prisma.refund.findMany({ where: { user_id: userId, inventory: { user_id: userId, payment_method_id: on } }, select: { id: true, inventory_id: true, sale_id: true, amount: true, date: true } }),
     loadRecords(prisma, userId),
   ]);
+  const purchases = withExactList(inventories, MAPPINGS.inventory);
+  const uncharged = unchargedPurchases(purchases);
   const entries = cardEntries({
-    inventories: withExactList(inventories, MAPPINGS.inventory), sales: withExactList(sales, MAPPINGS.sales),
+    inventories: purchases, sales: withExactList(sales, MAPPINGS.sales),
     expenses: withExactList(expenses, MAPPINGS.expense), refunds,
   });
   return new Map(all.filter((c) => !card || c.id === card)
-    .map((c) => [c.id, settleCard({ card: c, entries: entries.get(c.id), ...recordsOf(c.id), today })]));
+    .map((c) => [c.id, { ...settleCard({ card: c, entries: entries.get(c.id), ...recordsOf(c.id), today }), uncharged: uncharged.get(c.id) || [] }]));
 }
 
 module.exports = {
-  LOW_LIMIT, cardLedger, cardEntries, cardCalendar, settleCard, settleCards, loadRecords, cardSummary, presentCycles, limitUse, markCovers, splitPayments, userDays, usualClose, withSavedDays,
+  LOW_LIMIT, cardLedger, cardEntries, cardCalendar, settleCard, settleCards, loadRecords, cardSummary, presentCycles, limitUse, markCovers, splitPayments, userDays, unchargedTotals, usualClose, withSavedDays,
 };

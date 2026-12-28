@@ -83,6 +83,7 @@ export const FIELD_LABELS = {
   purchase_date: ['Date', 'date'], sale_date: ['Date', 'date'], date: ['Date', 'date'],
   statement_balance: ['Balance', 'money'], minimum_due: ['Minimum due', 'money'], statement_close_date: ['Closes', 'date'], due_date: ['Due', 'date'],
   statement_close_day: ['Closing day', 'int'], due_day: ['Due day', 'int'],
+  not_charged_yet: ['Not charged yet', 'bool'], card_charged_date: ['Card charged', 'date'],
   payout_date: ['Payout date', 'date'], return_by_date: ['Return by', 'date'],
   category: ['Category'], order_number: ['Order #'], vendor: ['Store'], tracking_number: ['Tracking'], notes: ['Notes'],
   platform_id: ['Platform', 'ref'], vendor_id: ['Vendor', 'ref'], account_id: ['Account', 'ref'], payment_method_id: ['Card', 'ref'], buyer_id: ['Buyer', 'ref'],
@@ -92,6 +93,7 @@ export function formatField(kind, value) {
   if (value === null || value === undefined || value === '') return '—';
   if (kind === 'money') return `$${formatMoney(Number(value) || 0)}`;
   if (kind === 'int') return String(Number(value) || 0);
+  if (kind === 'bool') return value ? 'Yes' : 'No';
   if (kind === 'date') {
     const d = new Date(value);
     return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });

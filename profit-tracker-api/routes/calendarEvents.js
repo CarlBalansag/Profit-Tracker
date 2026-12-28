@@ -8,6 +8,8 @@ const { validateBody } = require('../middleware/validate');
 const { calendarEvent, updateCalendarEvent } = require('../validation/schemas');
 const activityLog = require('../services/activityLog');
 
+const { CHARGE_COLUMNS, chargeDate, chargedWhere, isUncharged } = require('../services/cardCharge');
+
 const isAuthenticated = (req, res, next) => {
   if (req.user) return next();
   res.status(401).json({ message: 'Unauthorized' });
@@ -97,12 +99,13 @@ router.get('/auto', isAuthenticated, async (req, res, next) => {
         where: {
           user_id: req.user.id,
           payment_method: { type: 'Credit' },
-          purchase_date: { gte: daysFrom(start, -64), lte: daysFrom(end, 2) },
+          ...chargedWhere({ gte: daysFrom(start, -64), lte: daysFrom(end, 2) }),
         },
         select: {
           id: true,
           product_name: true,
           purchase_date: true,
+          ...CHARGE_COLUMNS,
           qty_purchased: true,
           unit_purchase_cost: true,
           sales_tax: true,
@@ -131,7 +134,8 @@ router.get('/auto', isAuthenticated, async (req, res, next) => {
 
     // Credit card due events
     for (const inv of creditPurchases) {
-      const purchaseDate = new Date(inv.purchase_date);
+      if (isUncharged(inv)) continue;
+      const purchaseDate = new Date(chargeDate(inv));
       let dueDate;
 
       if (inv.payment_method?.due_day) {
