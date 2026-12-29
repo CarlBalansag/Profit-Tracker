@@ -295,7 +295,7 @@ describe('a sale moved straight to Paid', () => {
   ])('%s: still waiting is %s -> %s', async (workflow_type, workflow_status, flag) => {
     uncharged({ qty_on_hand: 0 });
     seedSale({ workflow_type, workflow_status });
-    expect((await send('POST', `/api/sales/${ids.sale}/actions/correct_status`, { workflow_status: 'PAID' })).status).toBe(200);
+    expect((await send('POST', `/api/sales/${ids.sale}/actions/correct_status`, { workflow_status: 'PAID', paid_date: '2026-11-20', amount: '100.00' })).status).toBe(200);
     expect(flipped()).toEqual({ flag, date: flag ? null : realToday });
   });
 

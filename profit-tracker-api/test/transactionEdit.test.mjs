@@ -76,13 +76,13 @@ describe('atomic expanded transaction edits', () => {
       inventory: { qty_purchased: 2, unit_purchase_cost: '100.01', fees: 0 },
       sales: [
         { id: harness.ids.sale, quantity: 1, unit_price: '160.01', payout_date: null },
-        { id: second, quantity: 1, status: 'PAID' },
+        { id: second, quantity: 1, status: 'AUTHENTICATION' },
       ],
     };
     expect((await write(body)).status).toBe(200);
     expect(harness.db.inventory[0]).toMatchObject({ qty_purchased: 2, qty_on_hand: 0, unit_purchase_cost: 100.01, fees: 0, gift_card_amount: 50 });
     expect(harness.db.sales[0]).toMatchObject({ quantity: 1, unit_price: 160.01, sale_shipping: 12 });
-    expect(harness.db.sales[1].status).toBe('PAID');
+    expect(harness.db.sales[1].status).toBe('AUTHENTICATION');
     expect((await write(body)).status).toBe(200);
     expect(harness.db.inventory[0].qty_on_hand).toBe(0);
   });

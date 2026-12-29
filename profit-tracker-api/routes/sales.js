@@ -88,6 +88,9 @@ function saleCreateFields(body, platform) {
     sale_shipping_payment_method_id, sale_date, payout_date, status, taxable, sale_tax_collected,
     customer_tax_exempt, exemption_type, extra_tracking_numbers, handoff_tracking_numbers,
   } = body;
+  // A new sale starts unpaid; the payment is recorded with its date and amount.
+  const paidRefusal = statusTransitions.paidStatusRefusal(status);
+  if (paidRefusal) throw paidRefusal;
   const tracking_number = cleanTracking(body.tracking_number);
   const saleQty = parseInt(quantity, 10) || 1;
   // The platform's preset is copied onto the sale now, so changing that
@@ -272,6 +275,8 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
     }
     const statusRefusal = status !== undefined && statusTransitions.exceptionStatusRefusal(status, existing.status);
     if (statusRefusal) return res.status(400).json({ error: statusRefusal.message });
+    const paidRefusal = statusTransitions.paidStatusRefusal(status, existing.status, existing);
+    if (paidRefusal) return res.status(400).json({ error: paidRefusal.message });
     if (statusTransitions.reopensRestoredSale(existing, { status })) {
       return res.status(409).json({ error: statusTransitions.REOPEN_REFUSED_MESSAGE });
     }
@@ -453,31 +458,44 @@ router.delete('/:id', isAuthenticated, async (req, res, next) => {
   }
 });
 
-// POST /api/sales/:id/complete - the Dashboard pipeline's "Completed": the
-// sale is paid what it was expected to pay out (its price less fees and
-// shipping) on paid_date, from whatever step of its path it is on. One
-// Activity entry with Undo.
-const completeBody = z.object({ paid_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A paid date (YYYY-MM-DD) is required') }).strict();
+// The Dashboard pipeline's "Completed": the sale is paid the amount received
+// on paid_date, from whatever step of its path it is on. Items sold together
+// are paid together: the others in its sale group that aren't paid yet come
+// along, from one payout with one Undo.
+async function salesToComplete(id, userId) {
+  const existing = await prisma.sales.findUnique({ where: { id }, include: { inventory: true } });
+  if (!existing || existing.inventory.user_id !== userId) throw requestError(404, 'Sale not found or access denied');
+  const group = existing.sale_group_id
+    ? (await prisma.sales.findMany({ where: { sale_group_id: existing.sale_group_id, id: { not: existing.id }, inventory: { user_id: userId } }, include: { inventory: true, platform: true } }))
+      .filter((s) => isCompletable(s))
+    : [];
+  return [existing, ...group];
+}
+
+// GET /api/sales/:id/complete - what it is expected to pay out (price less
+// fees and shipping), for the form to show before anything is saved.
+router.get('/:id/complete', isAuthenticated, async (req, res, next) => {
+  try {
+    const sales = await salesToComplete(req.params.id, req.user.id);
+    const total = sales.reduce((sum, s) => sum.plus(exactExpectedPayout(s)), new Decimal(0));
+    res.json({ expected: total.toFixed(2), count: sales.length });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const completeBody = z.object({
+  paid_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A paid date (YYYY-MM-DD) is required'),
+  amount: z.string({ required_error: 'The amount received is required', invalid_type_error: 'The amount received is required' }).regex(/^\d{1,10}(\.\d{1,2})?$/, 'The amount received must be a dollar amount'),
+}).strict();
 router.post('/:id/complete', isAuthenticated, validateBody(completeBody), async (req, res, next) => {
   try {
-    const existing = await prisma.sales.findUnique({ where: { id: req.params.id }, include: { inventory: true } });
-    if (!existing || existing.inventory.user_id !== req.user.id) {
-      return res.status(404).json({ error: 'Sale not found or access denied' });
-    }
-    // Items sold together are paid together: the others in its sale group
-    // that aren't paid yet come along, from one payout with one Undo.
-    const group = existing.sale_group_id
-      ? (await prisma.sales.findMany({ where: { sale_group_id: existing.sale_group_id, id: { not: existing.id }, inventory: { user_id: req.user.id } }, include: { inventory: true, platform: true } }))
-        .filter((s) => isCompletable(s))
-      : [];
-    const sales = [existing, ...group];
-    // The exact amounts markSalesPaid expects, so nothing is left short.
-    const total = sales.reduce((sum, s) => sum.plus(exactExpectedPayout(s)), new Decimal(0));
+    const sales = await salesToComplete(req.params.id, req.user.id);
     const { sales: updated, activity } = await markSalesPaid({
       userId: req.user.id,
       saleIds: sales.map((s) => s.id),
       payoutDate: parseLocalDate(req.body.paid_date),
-      payoutAmount: total.toFixed(2),
+      payoutAmount: req.body.amount,
       fromAnyStep: true,
     });
     queueCalendarFeed(req.user.id);

@@ -12,13 +12,34 @@ import {
   correctableSaleStatuses,
   workflowLabel,
 } from './statusWorkflow';
-import { isRealizedSale } from '../../../shared/finance.mjs';
+import { expectedPayout, isRealizedSale } from '../../../shared/finance.mjs';
 
 // Cancelled, Returned and Disputed move money and stock, so they are actions,
 // never a status picked from a list (statusTransitions.exceptionStatusRefusal
 // on the server). A dropdown that still lists one opens its action instead.
 export const ACTION_STATUSES = ['CANCELLED', 'RETURNED', 'DISPUTED'];
 export const isActionStatus = (status) => ACTION_STATUSES.includes(String(status ?? '').toUpperCase());
+
+// Paid means money arrived, so a sale can't be given that status without the
+// day and the amount (statusTransitions.paidStatusRefusal on the server). A
+// sale already paid, or reopened after a complete payment, needs neither.
+const saysPaid = (status) => ['PAID', 'COMPLETED'].includes(String(status ?? '').toUpperCase());
+const hasValue = (value) => value !== undefined && value !== null && value !== '';
+export const needsPayment = (kind, record, status) => kind === 'sale' && saysPaid(status)
+  && !saysPaid(record?.workflow_status || record?.status)
+  && !(record?.paid_at && hasValue(record?.paid_amount));
+
+// The statuses a dropdown opens a dialog for instead of saving the pick.
+export const opensDialog = (kind, record, status) => isActionStatus(status) || needsPayment(kind, record, status);
+
+// The expected payout for a sale: gross price less commission and outbound
+// shipping (a label paid by card isn't taken out). Fills the amount in payment
+// forms; it needs only the sale's own fields. '' when it isn't known.
+export const expectedAmount = (sale) => {
+  if (!sale) return '';
+  const payout = expectedPayout(sale);
+  return Number.isFinite(payout) && payout > 0 ? payout.toFixed(2) : '';
+};
 
 // Units a sale still holds out of stock (unitsHeld on the server).
 export const heldUnits = (record = {}) => Math.max(0,
@@ -35,6 +56,15 @@ const saleStatusOptions = (record = {}) => {
 };
 // The statuses the Correct Workflow Step form offers: no action statuses.
 const correctionOptions = (statuses) => statuses.filter((status) => !isActionStatus(status));
+
+// Correcting a sale to Paid asks for the payment in the same form.
+const paymentFields = (record) => {
+  const showWhen = (values) => needsPayment('sale', record, values.workflow_status);
+  return [
+    { name: 'paid_date', label: 'Payment date', type: 'date', required: true, showWhen, hint: 'The day the money actually landed.' },
+    { name: 'amount', label: 'Amount received ($)', type: 'number', step: '0.01', min: 0, required: true, showWhen, initial: () => expectedAmount(record) },
+  ];
+};
 
 // ─── Form fields ─────────────────────────────────────────────────────────────
 // Derived from what the server actually accepts: validation/schemas.js
@@ -100,6 +130,7 @@ export function fieldsForAction(action, kind, record = {}, descriptor = {}) {
             optionsFor: (values) => (values.workflow_type ? correctionOptions(correctableSaleStatuses(values.workflow_type)) : []),
             hint: 'Pick the kind of sale first — it decides which statuses apply.',
           },
+          ...paymentFields(record),
         ];
       }
       return [
@@ -110,6 +141,7 @@ export function fieldsForAction(action, kind, record = {}, descriptor = {}) {
           required: true,
           options: correctionOptions(saleStatusOptions(record)),
         },
+        ...paymentFields(record),
       ];
 
     case 'restore_inventory':
@@ -255,13 +287,20 @@ export const refundableUnits = (kind, record = {}) => {
 
 // What picking `status` in a dropdown opens, for one of the action statuses:
 //   { refund: true }          the refund form (a purchase sent back)
+//   { payment: true, descriptor }  the payment form (a sale set to Paid)
 //   { descriptor }            that action's own dialog
 //   { unavailable: message }  the record doesn't allow it right now
 // null for any other status (a plain correction).
 export function actionForStatus(kind, record = {}, status) {
   const key = String(status ?? '').toUpperCase();
-  if (!isActionStatus(key)) return null;
   const allowed = record.allowed_actions || [];
+  if (needsPayment(kind, record, key)) {
+    const descriptor = allowed.find((d) => d.action === 'correct_status');
+    return descriptor
+      ? { payment: true, descriptor }
+      : { unavailable: "This sale can't be marked paid from where it is now." };
+  }
+  if (!isActionStatus(key)) return null;
   const find = (...names) => names.map((name) => allowed.find((d) => d.action === name)).find(Boolean);
   if (kind === 'inventory') {
     if (key === 'CANCELLED') {

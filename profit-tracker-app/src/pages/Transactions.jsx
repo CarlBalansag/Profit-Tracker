@@ -31,7 +31,7 @@ import { csvText, downloadFile } from '../utils/downloads';
 import LoadError from '../components/UI/LoadError';
 import { ALL_COLUMNS, DEFAULT_COLS, CARD_BUILT_IN, VISIBLE_KEY, ORDER_KEY, COLS_MIGRATED_KEY, loadVisibleCols, loadColumnOrder, rowTrackingNumbers } from '../utils/transactionColumns';
 import StatusActionDialog from '../components/UI/StatusActionDialog';
-import { isActionStatus } from '../data/statusActions';
+import { opensDialog } from '../data/statusActions';
 
 // ─── Inline editable cell input ───────────────────────────────────────────────
 function EditInput({ value, onChange, type = 'text', className = '', label }) {
@@ -554,12 +554,12 @@ const Transactions = () => {
   // for the record instead of saving the label.
   const [statusAction, setStatusAction] = useState(null);
   const pickStatus = (row, value) => {
-    if (!isActionStatus(value)) {
+    const inv = transactions.find(t => t.id === row.rawId);
+    const record = row.isSale ? inv?.sales?.find(s => s.id === row.saleId) : inv;
+    if (!opensDialog(row.isSale ? 'sale' : 'inventory', record, value)) {
       setEditData(d => ({ ...d, status: value }));
       return;
     }
-    const inv = transactions.find(t => t.id === row.rawId);
-    const record = row.isSale ? inv?.sales?.find(s => s.id === row.saleId) : inv;
     if (!record) return;
     setStatusAction({ kind: row.isSale ? 'sale' : 'inventory', record, status: value });
   };

@@ -1,5 +1,5 @@
 // POST /api/sales/:id/complete: the Dashboard pipeline's "Completed". Pays the
-// sale what it was expected to pay out, on the given day, from any step of its
+// sale the amount received, on the given day, from any step of its
 // path, with one undoable Activity entry.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
@@ -26,7 +26,7 @@ describe('POST /api/sales/:id/complete', () => {
   for (const step of ['AWAITING_SHIPMENT', 'OUTBOUND', 'DELIVERED_TO_PROVIDER', 'WAITING_FOR_PAYMENT']) {
     it(`pays a sale on ${step} its expected payout on the given day and moves it to Paid`, async () => {
       Object.assign(sale(), { workflow_status: step, paid_at: null, paid_amount: null });
-      const res = await complete(sale().id, { paid_date: '2026-11-20' });
+      const res = await complete(sale().id, { paid_date: '2026-11-20', amount: '273.00' });
       expect(res.status).toBe(200);
       // Expected payout: price x qty less commission and shipping (150*2 - 15 - 12).
       expect(sale()).toMatchObject({ workflow_status: 'PAID' });
@@ -38,18 +38,40 @@ describe('POST /api/sales/:id/complete', () => {
 
   it('pays a sale from before the status workflow (no step stored, legacy SOLD)', async () => {
     Object.assign(sale(), { workflow_status: null, workflow_type: null, status: 'SOLD', paid_at: null, paid_amount: null });
-    const res = await complete(sale().id, { paid_date: '2026-11-21' });
+    const res = await complete(sale().id, { paid_date: '2026-11-21', amount: '273.00' });
     expect(res.status).toBe(200);
     expect(sale().workflow_status).toBe('PAID');
     expect(Number(sale().paid_amount)).toBe(273);
   });
 
+  it('shows what it should pay out before saving, and saves nothing doing so', async () => {
+    Object.assign(sale(), { workflow_status: 'OUTBOUND', paid_at: null, paid_amount: null });
+    const response = await fetch(`${baseUrl}/api/sales/${sale().id}/complete`);
+    expect(await response.json()).toEqual({ expected: '273.00', count: 1 });
+    expect(sale()).toMatchObject({ workflow_status: 'OUTBOUND', paid_at: null, paid_amount: null });
+  });
+
+  it('records the amount typed, not the expected one, and keeps the rest as short', async () => {
+    Object.assign(sale(), { workflow_status: 'OUTBOUND', paid_at: null, paid_amount: null });
+    expect((await complete(sale().id, { paid_date: '2026-11-20', amount: '250.10' })).status).toBe(200);
+    expect(Number(sale().paid_amount)).toBe(250.1);
+    expect(Number(sale().payout_short_amount)).toBe(22.9);
+  });
+
+  it('refuses without an amount, and changes nothing', async () => {
+    Object.assign(sale(), { workflow_status: 'OUTBOUND', paid_at: null, paid_amount: null });
+    for (const amount of [undefined, '', 'abc', '-5', '1.234', 273]) {
+      expect((await complete(sale().id, { paid_date: '2026-11-20', amount })).status).toBe(400);
+    }
+    expect(sale()).toMatchObject({ workflow_status: 'OUTBOUND', paid_at: null, paid_amount: null });
+  });
+
   it('refuses a sale already paid, or cancelled, and changes nothing', async () => {
     Object.assign(sale(), { workflow_status: 'PAID', paid_at: new Date('2026-11-01'), paid_amount: 10 });
-    expect((await complete(sale().id, { paid_date: '2026-11-20' })).status).toBe(409);
+    expect((await complete(sale().id, { paid_date: '2026-11-20', amount: '273.00' })).status).toBe(409);
     expect(Number(sale().paid_amount)).toBe(10);
     Object.assign(sale(), { workflow_status: 'CANCELLED', paid_at: null, paid_amount: null });
-    expect((await complete(sale().id, { paid_date: '2026-11-20' })).status).toBe(409);
+    expect((await complete(sale().id, { paid_date: '2026-11-20', amount: '273.00' })).status).toBe(409);
     expect(sale().workflow_status).toBe('CANCELLED');
   });
 
@@ -58,8 +80,8 @@ describe('POST /api/sales/:id/complete', () => {
     expect((await complete(sale().id, {})).status).toBe(400);
     expect((await complete(sale().id, { paid_date: 'soon' })).status).toBe(400);
     const otherSale = harness.db.sales.find((s) => harness.db.inventory.find((i) => i.id === s.inventory_id)?.user_id !== harness.ids.user);
-    if (otherSale) expect((await complete(otherSale.id, { paid_date: '2026-11-20' })).status).toBe(404);
-    expect((await complete('00000000-0000-4000-8000-000000000000', { paid_date: '2026-11-20' })).status).toBe(404);
+    if (otherSale) expect((await complete(otherSale.id, { paid_date: '2026-11-20', amount: '273.00' })).status).toBe(404);
+    expect((await complete('00000000-0000-4000-8000-000000000000', { paid_date: '2026-11-20', amount: '273.00' })).status).toBe(404);
     expect(sale().workflow_status).toBe('OUTBOUND');
   });
 });

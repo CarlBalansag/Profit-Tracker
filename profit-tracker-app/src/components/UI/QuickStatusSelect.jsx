@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Check } from 'lucide-react';
 import useRecordActions from '../../hooks/useRecordActions';
 import { displayLabel, isFullyCompleted } from '../../data/statusWorkflow';
-import { QUICK_STATUS_FIELD, isActionStatus, quickStatusOptions } from '../../data/statusActions';
+import { QUICK_STATUS_FIELD, opensDialog, quickStatusOptions } from '../../data/statusActions';
 import StatusActionDialog from './StatusActionDialog';
 
 /**
@@ -52,7 +52,8 @@ const QuickStatusSelect = ({ record, kind, onSuccess, className = '' }) => {
   //          yet. Keeps the select showing the new status without re-offering
   //          Apply, so a slow refresh cannot be double-posted.
   const [draft, setDraft] = useState(null);
-  // Cancelled/Returned/Disputed open their action instead of a correction.
+  // Cancelled/Returned/Disputed open their action, and Paid the payment form,
+  // instead of a correction.
   const [actionRequest, setActionRequest] = useState(null);
   const { runAction, pendingAction } = useRecordActions({ kind, record, onSuccess });
 
@@ -94,7 +95,7 @@ const QuickStatusSelect = ({ record, kind, onSuccess, className = '' }) => {
 
   const apply = async () => {
     if (!dirty || busy) return;
-    if (isActionStatus(selected)) {
+    if (opensDialog(kind, record, selected)) {
       setActionRequest({ kind, record, status: selected });
       return;
     }
