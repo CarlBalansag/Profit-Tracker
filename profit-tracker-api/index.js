@@ -5,6 +5,7 @@ const cors = require('cors');
 const compression = require('compression');
 const helmet = require('helmet');
 const prisma = require('./prisma');
+const { CONNECT_TIMEOUT_SECONDS } = require('./services/databaseConnection');
 const { Pool } = require('pg');
 const session = require('express-session');
 const pgSession = require('connect-pg-simple')(session);
@@ -176,7 +177,7 @@ const sessionPool = new Pool({
   ssl: isProd ? { rejectUnauthorized: false } : false,
   max: 3,
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 5000,
+  connectionTimeoutMillis: CONNECT_TIMEOUT_SECONDS * 1000,
 });
 sessionPool.on('error', (err) => {
   console.error('[session-pool] idle client error:', err.message);
