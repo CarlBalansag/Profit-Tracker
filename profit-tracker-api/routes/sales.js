@@ -281,8 +281,8 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
     if (paidRefusal) return res.status(400).json({ error: paidRefusal.message });
     if (delivered_at !== undefined) {
       const refusal = !isDelivered(stepOf(existing)) ? 'Mark this sale delivered first'
-        : delivered_at < new Date(existing.sale_date).toISOString().slice(0, 10) ? 'The delivery date is before the sale date'
-          : delivered_at > (await userTime(prisma, req.user.id)).today ? 'The delivery date is in the future' : null;
+        : delivered_at < new Date(sale_date || existing.sale_date).toISOString().slice(0, 10) ? 'The delivery date is before the sale date'
+          : delivered_at > (await userTime(prisma, req.user.id, { deviceToday: req.query.today })).today ? 'The delivery date is in the future' : null;
       if (refusal) return res.status(400).json({ error: refusal });
     }
     if (statusTransitions.reopensRestoredSale(existing, { status })) {

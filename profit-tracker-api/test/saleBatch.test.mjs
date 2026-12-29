@@ -91,7 +91,7 @@ describe('POST /api/sales/batch', () => {
   it('Completed pays the whole group from one payout', async () => {
     const { body } = await post('/api/sales/batch', { items: [line(ids.inventory), line(SECOND, { unit_price: '60.00', commission_fee: 0, sale_shipping: 0 })] });
     const [first, second] = groupSales(body.sale_group_id);
-    const res = await post(`/api/sales/${first.id}/complete`, { paid_date: '2026-11-30' });
+    const res = await post(`/api/sales/${first.id}/complete`, { paid_date: '2026-11-30', amount: '143.00' });
     expect(res.status).toBe(200);
     expect(res.body.count).toBe(2);
     expect([first, second].map((s) => [s.workflow_status, Number(s.paid_amount)])).toEqual([['PAID', 83], ['PAID', 60]]);

@@ -106,7 +106,7 @@ describe('tax methods', () => {
 describe('where a sale with a missing date belongs', () => {
   const base = { id: 'x', sale_date: noon('2026-12-20'), workflow_status: 'PAID' };
   it('uses the only year it can be, and is uncertain otherwise', () => {
-    const inYear = placeSale(sale({ ...base, workflow_status_changed_at: '2026-12-28T20:00:00.123Z' }), { time: clock('2027-02-01') });
+    const inYear = placeSale(sale({ ...base, workflow_type: 'CASHOUT', workflow_status_changed_at: '2026-12-28T20:00:00.123Z' }), { time: clock('2027-02-01') });
     expect([inYear.payment, inYear.delivery]).toEqual([{ state: 'known', year: 2026 }, { state: 'known', year: 2026 }]);
     const across = placeSale(sale({ ...base, workflow_status_changed_at: '2027-01-03T20:00:00.123Z' }), { time: clock('2027-02-01') });
     expect([across.payment.state, across.delivery.state]).toEqual(['uncertain', 'uncertain']);
@@ -114,6 +114,16 @@ describe('where a sale with a missing date belongs', () => {
     const moves = [{ at: '2026-12-29T20:00:00.123Z', from: 'OUTBOUND', to: 'WAITING_FOR_PAYMENT' }];
     const settled = placeSale(sale({ ...base, workflow_status_changed_at: '2027-01-03T20:00:00.123Z' }), { moves, time: clock('2027-02-01') });
     expect([settled.payment.state, settled.delivery]).toEqual(['uncertain', { state: 'known', year: 2026 }]);
+  });
+
+  it('does not take a marketplace payment as proof the item arrived', () => {
+    const at = (over, today = '2027-02-01') => placeSale(sale({ ...base, ...paid('2026-12-28'), workflow_status_changed_at: '2026-12-28T20:00:00.123Z', ...over }), { time: clock(today) }).delivery;
+    expect(at({}).state).toBe('uncertain');
+    expect(at({}, '2026-12-28').state).toBe('uncertain');
+    // A cash-out pays once it has the item, and a sale from March has long arrived.
+    expect(at({ platform: { name: 'Group', type: 'Cashout' } })).toEqual({ state: 'known', year: 2026 });
+    expect(at({ sale_date: noon('2026-03-01') })).toEqual({ state: 'known', year: 2026 });
+    expect(at({ sale_date: noon('2026-11-15') }).state).toBe('uncertain');
   });
 
   it('leaves an uncertain sale out of the total and counts it', async () => {
@@ -165,18 +175,44 @@ describe('year-end check', () => {
     const { line } = await check([batch(rows)], 2026);
     expect(line('paid_no_date')).toMatchObject({ count: 1, amount: '90.00' });
     expect(line('paid_no_amount').records.map((r) => r.sale_id)).toEqual(['no-amount', 'no-date']);
-    expect(line('delivered_no_date').records.map((r) => r.sale_id)).toEqual(['no-amount', 'no-delivery', 'no-date']);
+    expect(line('delivered_no_date').records.map((r) => r.sale_id)).toEqual(['no-delivery', 'no-date']);
     expect(line('unpaid')).toMatchObject({ count: 1, uncertain: 1 });
-    const moves = { sales: new Map([['no-date', [{ at: '2027-01-04T18:00:00.100Z', from: 'OUTBOUND', to: 'PAID' }]]]), purchases: new Map() };
+    const moves = { sales: new Map([['no-date', [{ at: '2027-01-04T18:00:00.100Z', from: 'OUTBOUND', to: 'PAID' }]]]), purchases: new Map(), since: '2026-01-01T18:00:00.100Z' };
     expect((await check([batch(rows)], 2026, { moves })).line('unpaid')).toMatchObject({ count: 2, uncertain: 0 });
   });
 
   it('lists stock and preorders as of the year end', async () => {
     const preorder = batch([], { id: 'P', product_name: 'Preorder', purchase_date: noon('2026-12-10'), qty_purchased: 2, receiving_status: 'RECEIVED', received_at: '2027-01-08T18:00:00.100Z', receiving_status_changed_at: '2027-01-08T18:00:00.100Z' });
-    const moves = { sales: new Map(), purchases: new Map([['P', [{ at: '2027-01-08T18:00:00.100Z', from: 'PRE_ORDER', to: 'RECEIVED' }]]]) };
+    const moves = { sales: new Map(), purchases: new Map([['P', [{ at: '2027-01-08T18:00:00.100Z', from: 'PRE_ORDER', to: 'RECEIVED' }]]]), since: '2026-01-01T18:00:00.100Z' };
     const { line } = await check([batch([sale({ id: 's', quantity: 4, sale_date: noon('2026-05-01') })]), preorder], 2026, { moves });
     expect(line('inventory')).toMatchObject({ count: 8, start: '0.00', amount: '320.00' });
     expect(line('preorders')).toMatchObject({ count: 1, amount: '80.00' });
+  });
+
+  it('keeps a preorder cancelled in January, and counts one it cannot tell', async () => {
+    const po = (over) => batch([], { purchase_date: noon('2026-12-10'), qty_purchased: 2, receiving_status: 'PRE_ORDER', receiving_status_changed_at: '2026-12-10T18:00:00.100Z', ...over });
+    const { line } = await check([
+      po({ id: 'after', cancelled_at: '2027-01-05T18:00:00.100Z', cancel_kind: 'not_charged' }),
+      po({ id: 'before', cancelled_at: '2026-12-20T18:00:00.100Z', cancel_kind: 'not_charged' }),
+      po({ id: 'unknown', receiving_status: 'ON_HAND', received_at: '2027-02-01T18:00:00.100Z', receiving_status_changed_at: '2027-02-01T18:00:00.100Z' }),
+    ], 2026);
+    expect(line('preorders').records.map((r) => r.inventory_id)).toEqual(['after']);
+    expect(line('preorders').uncertain).toBe(1);
+    expect(line('inventory').records.map((r) => r.inventory_id)).toEqual(['unknown']);
+  });
+
+  it('does not call a sale unpaid when it was paid, then returned in January', async () => {
+    const row = sale({ id: 'r', sale_date: noon('2026-12-10'), status: 'RETURNED', workflow_status: 'RETURNED', returned_at: '2027-01-10T18:00:00.100Z', workflow_status_changed_at: '2027-01-10T18:00:00.100Z' });
+    const moves = { sales: new Map([['r', [{ at: '2026-12-22T18:00:00.100Z', from: 'OUTBOUND', to: 'PAID' }, { at: '2027-01-10T18:00:00.100Z', from: 'PAID', to: 'RETURNED' }]]]), purchases: new Map(), since: '2026-01-01T18:00:00.100Z' };
+    expect((await check([batch([row])], 2026, { moves })).line('unpaid')).toMatchObject({ count: 0, uncertain: 0 });
+    expect((await check([batch([row])], 2026)).line('unpaid')).toMatchObject({ count: 0, uncertain: 1 });
+  });
+
+  it('lists an older sale whose missing date could fall in this year', async () => {
+    const row = sale({ id: 'old', sale_date: noon('2025-12-28'), workflow_status: 'PAID', workflow_status_changed_at: '2026-01-04T18:00:00.100Z' });
+    const { line } = await check([batch([row], { purchase_date: noon('2025-12-01') })], 2026);
+    expect(line('paid_no_date').count).toBe(1);
+    expect(line('delivered_no_date').count).toBe(1);
   });
 
   it('has nothing to check in a year that has not started', async () => {
@@ -189,6 +225,10 @@ describe('year-end check', () => {
     expect(at({ current: 'PAID', changedAt: '2027-01-01T07:59:00.100Z' })).toBe('PAID'); // 11:59 PM Dec 31 Pacific
     expect(at({ current: 'PAID', changedAt: '2027-01-01T08:01:00.100Z' })).toBe(undefined);
     expect(at({ current: 'PAID', changedAt: '2027-01-05T08:01:00.100Z', moves: [{ at: '2026-12-30T08:01:00.100Z', from: 'A', to: 'B' }, { at: '2027-01-05T08:01:00.100Z', from: 'B', to: 'PAID' }] })).toBe('B');
+    // The first logged move only speaks for days the history covers.
+    const first = { current: 'PAID', changedAt: '2027-01-05T08:01:00.100Z', moves: [{ at: '2027-01-05T08:01:00.100Z', from: 'B', to: 'PAID' }] };
+    expect(at({ ...first, since: '2026-06-01T08:01:00.100Z' })).toBe('B');
+    expect(at({ ...first, since: '2027-01-02T08:01:00.100Z' })).toBe(undefined);
   });
 });
 

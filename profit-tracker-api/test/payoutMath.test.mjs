@@ -93,7 +93,7 @@ describe('a shipping label paid by card does not come out of the payout', () => 
   });
 
   it('Completed pays the card-paid label sale its full 100', async () => {
-    const res = await post(`/api/sales/${ids.sale}/complete`, { paid_date: '2026-11-10' });
+    const res = await post(`/api/sales/${ids.sale}/complete`, { paid_date: '2026-11-10', amount: '100.00' });
     expect(res.status).toBe(200);
     expect(Number(sale().paid_amount)).toBe(100);
     expect(sale().payout_short_amount).toBeNull();

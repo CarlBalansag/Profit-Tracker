@@ -33,6 +33,13 @@ const NOT_DELIVERED = new Set(['AWAITING_SHIPMENT', 'AWAITING_HANDOFF', 'OUTBOUN
 // A sale from before the status steps has only its old status.
 const stepOf = (sale) => sale.workflow_status || legacyWorkflowStatus(sale.status, resolveSaleWorkflow(sale.workflow_type));
 const isDelivered = (step) => Boolean(step) && !NOT_DELIVERED.has(step);
+// Being paid doesn't prove the item arrived: a marketplace can pay while it is
+// still on its way. A cash-out only pays for what it has received.
+const provesDelivery = (step, cashout) => isDelivered(step) && (cashout || step !== 'PAID');
+// A paid sale this many days old by December 31 has long arrived, so its
+// delivery is in the year it sold even with nothing else recorded.
+const LONGEST_TRANSIT_DAYS = 60;
+const arrivedInSaleYear = (saleDay) => (Date.parse(`${saleDay.slice(0, 4)}-12-31`) - Date.parse(saleDay)) / 86400000 >= LONGEST_TRANSIT_DAYS;
 
 const known = (year) => ({ state: 'known', year });
 const NOT_YET = { state: 'not_yet', year: null };
@@ -65,7 +72,13 @@ function placeSale(sale, { moves = [], time }) {
   let delivery;
   if (!isDelivered(step)) delivery = NOT_YET;
   else if (sale.delivered_at) delivery = known(yearOfDay(time.dayOf(sale.delivered_at)));
-  else delivery = between(saleDay, [firstDay(isDelivered), changed, completed, time.today]);
+  else {
+    const cashout = resolveSaleWorkflow(sale.workflow_type) === 'CASHOUT' || sale.platform?.type === 'Cashout';
+    const proves = (to) => provesDelivery(to, cashout);
+    const now = proves(step);
+    delivery = between(saleDay, [firstDay(proves), ...(now ? [changed, completed, time.today] : [])]);
+    if (delivery.state === 'uncertain' && !now && arrivedInSaleYear(saleDay)) delivery = known(yearOfDay(saleDay));
+  }
 
   return { sale: known(yearOfDay(saleDay)), payment, delivery };
 }
@@ -179,7 +192,8 @@ function needsHistory(inventories, time) {
 
 /**
  * Status changes from the activity history, oldest first, as
- * { sales: Map(id -> [{ at, from, to }]), purchases: Map(...) }.
+ * { sales: Map(id -> [{ at, from, to }]), purchases: Map(...), since }.
+ * since: when the history starts. Before it, a missing entry proves nothing.
  * Undoing a change is an entry of its own, so it is a move back.
  */
 async function loadStatusMoves(client, userId) {
@@ -188,7 +202,7 @@ async function loadStatusMoves(client, userId) {
     select: { kind: true, record_type: true, record_id: true, detail: true, created_at: true },
     orderBy: { created_at: 'asc' },
   });
-  const out = { sales: new Map(), purchases: new Map() };
+  const out = { sales: new Map(), purchases: new Map(), since: entries[0]?.created_at ?? null };
   const add = (map, id, at, from, to) => {
     if ((from ?? null) === (to ?? null)) return;
     map.set(id, [...(map.get(id) || []), { at, from: from ?? null, to: to ?? null }]);

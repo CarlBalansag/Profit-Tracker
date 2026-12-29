@@ -230,7 +230,7 @@ RECORDING A PAYOUT
 3. mark_sale_paid ONCE for the whole deposit: all its sale_ids, the deposit date, the FULL deposit amount (not per sale), payout_account, and a payout_reference.
 - A deposit smaller than the sales' total: the shortfall is split across them and recorded. Don't edit prices to make it balance.
 - A deposit larger than the total: the extra is recorded on the last sale, so the payouts still add up to the deposit. Check with the user first that no sale is missing from it.
-- mark_sale_paid works on sales that are OUTBOUND, AWAITING_HANDOFF, HANDED_OVER or WAITING_FOR_PAYMENT, and on PAID sales with no payment recorded. It refuses sales not yet shipped and sales already paid.
+- mark_sale_paid works on sales that are OUTBOUND, AWAITING_HANDOFF, HANDED_OVER or WAITING_FOR_PAYMENT, and on PAID sales with no payment recorded. A PAID sale that has a payment date but no amount takes the amount, only with that same date. It refuses sales not yet shipped and sales already paid.
 - Known gap: a later top-up on a short-paid (partial) sale can't be recorded yet. Tell the user instead of working around it.
 - Never mark a sale paid with update_shipment; it refuses PAID.
 

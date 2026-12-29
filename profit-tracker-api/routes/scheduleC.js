@@ -36,7 +36,7 @@ async function loadScheduleC(userId, year, { forecast = true, time = null } = {}
     prisma.inventory.findMany({
       where: { user_id: userId },
       include: {
-        sales: { include: { platform: { select: { id: true, name: true } }, sale_shipping_payment_method: { select: { id: true, name: true, type: true } } } },
+        sales: { include: { platform: { select: { id: true, name: true, type: true } }, sale_shipping_payment_method: { select: { id: true, name: true, type: true } } } },
         payment_method: { select: { id: true, name: true, type: true, default_cashback_rate: true, default_cashback_rate_decimal: true, category_rates: true } },
         vendor: { select: { name: true } },
       },

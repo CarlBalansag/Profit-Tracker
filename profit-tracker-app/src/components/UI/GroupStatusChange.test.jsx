@@ -131,7 +131,7 @@ describe('GroupStatusChange', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Record Payment' }));
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledTimes(1));
     expect(JSON.parse(mocks.apiFetch.mock.calls[0][1].body)).toEqual({
-      tracking_number: 'TRACK1', ids: ['a', 'b', 'c'], status: 'PAID', paid_date: '2026-12-20', amount: '30.10', reference: null,
+      tracking_number: 'TRACK1', ids: ['a', 'b'], status: 'PAID', paid_date: '2026-12-20', amount: '30.10', reference: null,
     });
   });
 

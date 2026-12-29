@@ -596,14 +596,12 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
   // Days until a purchase's store return window closes (negative once closed),
   // or null when it has none or nothing left in stock to send back -- the same
   // rule as the website's badge (profit-tracker-app/src/utils/returnWindow.js),
-  // counted in calendar days from today.
-  const returnDaysLeft = (inv) => {
+  // counted in calendar days from today (the user's: userToday()).
+  const returnDaysLeft = (inv, today) => {
     if (!inv.return_by_date) return null;
     if (Number(inv.qty_on_hand) <= 0) return null;
     const day = (d) => Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) / 86400000);
-    const today = new Date();
-    const todayNum = Math.floor(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 86400000);
-    return day(new Date(inv.return_by_date)) - todayNum;
+    return day(new Date(inv.return_by_date)) - day(new Date(`${today}T12:00:00.000Z`));
   };
 
   server.registerTool('list_inventory', {
@@ -623,15 +621,16 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       orderBy: { purchase_date: 'desc' },
     });
     const now = Date.now();
+    const today = await userToday();
     const filtered = inventories
       .filter((inv) => !status || String(inv.receiving_status || inv.status || '').toUpperCase() === status.toUpperCase())
       .filter((inv) => !availability || statusTransitions.availabilityLabel(inv) === availability)
       .filter((inv) => {
         if (return_closing_within_days === undefined) return true;
-        const left = returnDaysLeft(inv);
+        const left = returnDaysLeft(inv, today);
         return left !== null && left >= 0 && left <= return_closing_within_days;
       });
-    if (return_closing_within_days !== undefined) filtered.sort((a, b) => returnDaysLeft(a) - returnDaysLeft(b));
+    if (return_closing_within_days !== undefined) filtered.sort((a, b) => returnDaysLeft(a, today) - returnDaysLeft(b, today));
     const start = offset ?? 0;
     const page = filtered.slice(start, start + (limit ?? 20));
     const items = page.map((inv) => ({
@@ -656,7 +655,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       notes: inv.notes || null,
       market_value: inv.market_value === null || inv.market_value === undefined ? null : toNum(decimal(inv.market_value)),
       return_by_date: toDateOnly(inv.return_by_date),
-      return_days_left: returnDaysLeft(inv),
+      return_days_left: returnDaysLeft(inv, today),
     }));
     return jsonResult({ items, total: filtered.length, truncated: start + page.length < filtered.length });
   });
@@ -1118,6 +1117,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
       + 'Run match_deposit first: it says when the deposit is already recorded. '
       + 'A sale can be marked paid while it is OUTBOUND, AWAITING_HANDOFF, HANDED_OVER or WAITING_FOR_PAYMENT. '
       + 'It also backfills a sale that is already PAID but has no payment recorded (payout_date empty): the payout details are added and its status stays PAID. '
+      + 'A PAID sale with a payment date but no amount takes the amount too, only with that same payout_date. '
       + 'A sale already PAID with a payment recorded, or not yet shipped, is refused. '
       + 'Each call is one Activity log entry covering every sale in it (activity_id in the result), and undo_activity reverses the whole deposit.',
     inputSchema: {
@@ -2949,6 +2949,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     }).strict(),
   }, async ({ purchase_id, market_value, market_source, checked_at }) => {
     try {
+      const today = await userToday();
       const updated = await prisma.$transaction(async (tx) => {
         const existing = await tx.inventory.findUnique({ where: { id: purchase_id } });
         if (!existing || existing.user_id !== userId) throw toolError('Purchase not found or access denied');
@@ -2958,7 +2959,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
         const clearing = market_value === null;
         const newValueStr = clearing ? null : decimal(market_value).toDecimalPlaces(2).toFixed(2);
         const newSource = clearing ? null : (market_source ?? existing.market_source ?? null);
-        const newCheckedStr = clearing ? null : (checked_at ?? new Date().toISOString().slice(0, 10));
+        const newCheckedStr = clearing ? null : (checked_at ?? today);
 
         const hasOld = existing.market_value !== null && existing.market_value !== undefined;
         const oldValueStr = hasOld ? decimal(existing.market_value).toFixed(2) : null;

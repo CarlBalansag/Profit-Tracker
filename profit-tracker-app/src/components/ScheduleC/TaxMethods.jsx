@@ -49,6 +49,8 @@ export function TaxMethods({ data, onShowCheck }) {
               {m.key === 'cash_with_payment' && <p className="mt-1 text-xs leading-snug text-[var(--dp-text-muted)]">We found no IRS rule that lets the cost wait for the payment.</p>}
               {m.if_all_arrive && <p className="mt-1 text-xs leading-snug text-[var(--dp-text-muted)]">
                 {m.if_all_arrive.count === 1 ? 'If the sale still on its way arrives' : `If the ${sales(m.if_all_arrive.count)} still on their way arrive`} by Dec 31: <span className="tabular-nums">{usd(m.if_all_arrive.profit)}</span></p>}
+              {m.key.startsWith('cash_') && Number(m.short) > 0 && <p className="mt-1 text-xs leading-snug text-[var(--dp-warning-text)]">
+                Buyers paid {usd(m.short)} short on these sales. It isn&apos;t taken off here, so this profit is too high by that much.</p>}
               <p className="mt-2 text-xs tabular-nums text-[var(--dp-text-muted)]">Sales {usd(m.receipts)} · Cost {usd(m.cogs)} · Expenses {usd(m.expenses)}{Number(m.returns) ? ` · Refunds ${usd(m.returns)}` : ''}</p>
             </li>
           );

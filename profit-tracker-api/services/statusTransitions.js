@@ -525,7 +525,7 @@ const SALE_TRANSITIONS = {
     }
     // Corrected to Paid: the payment comes with it, unless one is on record.
     const pays = payload.workflow_status === 'PAID' && payload.paid_at && hasAmount(payload.paid_amount);
-    const unpaid = !pays && paidStatusRefusal(payload.workflow_status, record.workflow_status, record);
+    const unpaid = !pays && paidStatusRefusal(payload.workflow_status, record.workflow_status || record.status, record);
     if (unpaid) throw unpaid;
     return {
       data: {

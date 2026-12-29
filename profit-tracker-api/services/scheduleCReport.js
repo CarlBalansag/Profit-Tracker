@@ -105,8 +105,9 @@ function buildReport({ year, worksheet, books, trips = [], assets = [], payments
     payments: payments.map((p) => ({ jurisdiction: p.jurisdiction, period: p.period, amount: money(cents(p.amount)), paid_date: day(p.paid_date), reference: str(p.reference) })),
     reconciliation: books.reconciliation,
     // Sales of the year not paid by December 31. Reports finalized before What's
-    // New 1.75 only looked at Dec 25-31 and have no scope.
-    year_end_cutoff: { count: books.yearEndCutoff.sales.length, total: books.yearEndCutoff.total, ...(books.yearEndCutoff.sales.length ? { scope: 'year' } : {}) },
+    // New 1.75 only looked at Dec 25-31 and have no scope, and neither does one
+    // with nothing earlier, so the same figures keep the same hash.
+    year_end_cutoff: { count: books.yearEndCutoff.sales.length, total: books.yearEndCutoff.total, ...(books.yearEndCutoff.sales.some((s) => s.sale_date < `${s.sale_date.slice(0, 4)}-12-25`) ? { scope: 'year' } : {}) },
     notes: books.notes,
   };
 }

@@ -87,6 +87,15 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
       throw requestError(409, `Sale(s) not eligible for mark_paid in their current status: ${notPayable.map((s) => s.id).join(', ')}`);
     }
 
+    // Adding an amount to a payment already on record must not move it to
+    // another day (or tax year) by accident: only a person changing that one
+    // sale in the app can.
+    const day = (d) => new Date(d).toISOString().slice(0, 10);
+    const moved = sales.find((s) => s.paid_at && day(s.paid_at) !== day(payoutDate || new Date()));
+    if (moved && !(source === 'web' && sales.length === 1)) {
+      throw requestError(409, `"${moved.inventory.product_name}" already has a payment dated ${day(moved.paid_at)}. Add its amount on its own, with that date.`);
+    }
+
     // Preserve the order the caller asked for, not the DB's return order, so
     // the response lines up with sale_ids and rounding remainders always land
     // on the same (last) sale for a given request.

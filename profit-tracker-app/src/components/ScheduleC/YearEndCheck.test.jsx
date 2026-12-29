@@ -70,7 +70,7 @@ describe('YearEndCheck', () => {
     expect(input.min).toBe('2026-11-02');
     fireEvent.change(input, { target: { value: '2026-11-06' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(writes).toEqual([['PUT', '/api/sales/s3', { delivered_at: '2026-11-06' }]]));
+    await waitFor(() => expect(writes).toEqual([['PUT', expect.stringMatching(/^\/api\/sales\/s3\?today=\d{4}-\d\d-\d\d$/), { delivered_at: '2026-11-06' }]]));
     await waitFor(() => expect(undo).toHaveBeenCalledWith('Delivery date saved.', 'act-1', expect.any(Function)));
   });
 
@@ -112,6 +112,12 @@ describe('TaxMethods', () => {
     expect(screen.getByText(/-\$40\.00/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'See the Year-end check' }));
     expect(onShowCheck).toHaveBeenCalled();
+  });
+
+  it('says when a buyer paid less than the price', () => {
+    const data = methods(); data.methods[2].short = '40.00'; data.methods[1].short = '40.00';
+    render(<TaxMethods data={data} />);
+    expect(screen.getAllByText(/\$40\.00 short/)).toHaveLength(1);
   });
 
   it('shows nothing when the server sent no comparison', () => {

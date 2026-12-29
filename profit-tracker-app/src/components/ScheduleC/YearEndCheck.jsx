@@ -48,7 +48,7 @@ function DeliveryDate({ record, onSaved }) {
     if (!value || saving) return;
     setSaving(true);
     try {
-      const res = await requireSuccessfulResponse(await apiFetch(`/api/sales/${record.sale_id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delivered_at: value }) }));
+      const res = await requireSuccessfulResponse(await apiFetch(`/api/sales/${record.sale_id}?today=${localToday()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delivered_at: value }) }));
       const { activity_id: activityId } = await res.json();
       toastWithUndo('Delivery date saved.', activityId, onSaved);
       onSaved();

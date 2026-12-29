@@ -120,7 +120,9 @@ async function sortRecords(db, { kind, userId, ids, key, status }) {
 async function payPackage(prisma, { userId, ids, key, body, source }) {
   if (!body.paid_date || !body.amount) throw requestError(400, statusTransitions.PAID_NEEDS_PAYMENT_MESSAGE);
   const { toChange, skipped } = await sortRecords(prisma, { kind: 'sale', userId, ids, key, status: 'PAID' });
-  if (!toChange.length) return { changed: [], skipped, activity: null };
+  // The amount was worked out for the sales on screen. If one of them can't be
+  // paid any more, the rest must not be given its share.
+  if (skipped.length) throw requestError(409, `"${skipped[0].product_name}" can't be marked paid: ${skipped[0].reason}. Nothing was saved. Reload and try again.`);
   const changed = toChange.map((record) => record.id);
   // Required here: markSalesPaid isn't needed for any other status.
   const { activity } = await require('./markSalesPaid').markSalesPaid({

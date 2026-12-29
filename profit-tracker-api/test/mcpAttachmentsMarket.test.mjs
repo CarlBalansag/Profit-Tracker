@@ -179,7 +179,8 @@ describe('set_market_value', () => {
     await callTool('set_market_value', { purchase_id: ids.inventory, market_value: 150, market_source: 'StockX', checked_at: '2026-10-01' });
     harness.db.changeLog.length = 0;
     const { data } = await callTool('set_market_value', { purchase_id: ids.inventory, market_value: 99.5 });
-    const today = new Date().toISOString().slice(0, 10);
+    // The user's own day; without a saved zone, the app's default.
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
     expect(data).toMatchObject({ market_value: 99.5, market_source: 'StockX', market_checked_at: today, unrealized_profit: -13.5 });
     expect(harness.db.changeLog.map((c) => c.field)).toEqual(['market_value', 'market_checked_at']);
   });

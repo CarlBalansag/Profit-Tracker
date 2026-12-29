@@ -70,11 +70,14 @@ const GroupStatusChange = ({ records, kind, trackingNumber, className = '' }) =>
   const save = async (payment) => {
     if (saving || !count) return;
     setSaving(true);
+    // A payout is only for the sales it was worked out for.
+    const sent = payment ? plan.change : records;
+    const stay = payment ? plan.skip.length : 0;
     try {
       const response = await apiFetch(PATH[kind], {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tracking_number: trackingNumber, ids: records.map((record) => record.id), status: value, ...(payment || {}) }),
+        body: JSON.stringify({ tracking_number: trackingNumber, ids: sent.map((record) => record.id), status: value, ...(payment || {}) }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
@@ -84,7 +87,7 @@ const GroupStatusChange = ({ records, kind, trackingNumber, className = '' }) =>
       // Not a react-query mutation, so the To-Do badges are refreshed here.
       invalidate.todos();
       const changed = body.changed?.length || 0;
-      const skipped = body.skipped?.length || 0;
+      const skipped = (body.skipped?.length || 0) + stay;
       const message = changed
         ? `${changed} ${changed === 1 ? 'item' : 'items'} changed to ${label}${skipped ? `, ${skipped} left as they were` : ''}.`
         : `Nothing changed: none of them could go to ${label}.`;

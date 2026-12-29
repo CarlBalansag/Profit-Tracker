@@ -19,12 +19,13 @@ const utcDay = (value) => new Date(value).toISOString().slice(0, 10);
 const hasAmount = (value) => value !== null && value !== undefined;
 
 // The status a record had at the end of `asOf`, or undefined when its records
-// don't say. changedAt: when its current status began.
-function statusAt(asOf, { current, changedAt, moves = [], dayOf }) {
+// don't say. changedAt: when its current status began. since: when the
+// activity history starts; it can't speak for a day before that.
+function statusAt(asOf, { current, changedAt, moves = [], since = null, dayOf }) {
   if (changedAt && dayOf(changedAt) <= asOf) return current;
   const before = moves.filter((move) => dayOf(move.at) <= asOf);
   if (before.length) return before[before.length - 1].to;
-  if (moves.length) return moves[0].from ?? undefined;
+  if (moves.length && since && dayOf(since) <= asOf) return moves[0].from ?? undefined;
   return undefined;
 }
 
@@ -59,7 +60,7 @@ function buildYearEndCheck({ year, inventories = [], worksheet, books, moves = {
       if (saleDay > asOf) continue;
       const saleYear = Number(saleDay.slice(0, 4));
       const history = moves.sales.get(sale.id) || [];
-      const atEnd = () => statusAt(asOf, { current: stepOf(sale), changedAt: sale.workflow_status_changed_at, moves: history, dayOf: time.dayOf });
+      const atEnd = () => statusAt(asOf, { current: stepOf(sale), changedAt: sale.workflow_status_changed_at, moves: history, since: moves.since, dayOf: time.dayOf });
       if (!isRealizedSale(sale)) {
         // Cancelled, returned or disputed now. It only belongs here if that
         // happened after the year ended.
@@ -82,25 +83,36 @@ function buildYearEndCheck({ year, inventories = [], worksheet, books, moves = {
       if (paidDay && saleYear < year && Number(paidDay.slice(0, 4)) === year) add('earlier_paid', { ...record, paid: paidDay }, received);
       if (paidDay && saleYear === year && paidDay > yearEnd) add('paid_later', { ...record, paid: paidDay }, received);
 
-      if (paidDay ? paidDay > asOf : !paidNow) add('unpaid', { ...record, paid: paidDay }, price);
+      // No payment date on a sale paid now, or returned or disputed since:
+      // only the history can say if it was paid by then.
+      const neverPaid = !paidNow && (isRealizedSale(sale) || (stepOf(sale) === 'CANCELLED' && !history.length));
+      if (paidDay ? paidDay > asOf : neverPaid) add('unpaid', { ...record, paid: paidDay }, price);
       else if (!paidDay && !open) {
-        // Paid now with no date: only the history can say if it was by then.
         const then = atEnd();
         if (then === undefined) { if (saleYear === year) line('unpaid').uncertain += 1; }
         else if (then !== 'PAID') add('unpaid', { ...record, paid: null }, price);
       }
 
-      if (saleYear !== year || !isRealizedSale(sale)) continue;
+      if (!isRealizedSale(sale)) continue;
+      const places = placeSale(sale, { moves: history, time });
+      if (saleYear !== year) {
+        // An older sale whose missing date could put it in this year.
+        if (paidNow && !paidDay && places.payment.state === 'uncertain') add('paid_no_date', record, expected);
+        if (places.delivery.state === 'uncertain') add('delivered_no_date', record, price);
+        continue;
+      }
       if (paidNow && !paidDay) add('paid_no_date', record, expected);
       if (paidNow && !hasAmount(sale.paid_amount)) add('paid_no_amount', { ...record, paid: paidDay }, expected);
       // Paid sales only matter here when the missing date could change the year.
       if (!sale.delivered_at && isDelivered(stepOf(sale))
-        && (!paidNow || placeSale(sale, { moves: history, time }).delivery.state === 'uncertain')) add('delivered_no_date', record, price);
+        && (!paidNow || places.delivery.state === 'uncertain')) add('delivered_no_date', record, price);
     }
 
-    if (isCancelledPurchase(raw)) continue;
+    const cancelled = isCancelledPurchase(raw);
+    // Cancelled after the year ended, it was still on order that day.
+    if (cancelled && !(raw.cancelled_at && time.dayOf(raw.cancelled_at) > asOf)) continue;
     const batch = batchFactsForForecast(raw);
-    const held = heldAtYearEnd(batch, year);
+    const held = cancelled ? 0 : heldAtYearEnd(batch, year);
     if (held > 0) {
       const l = line('inventory');
       l.count += held;
@@ -108,8 +120,10 @@ function buildYearEndCheck({ year, inventories = [], worksheet, books, moves = {
     }
     if (utcDay(raw.purchase_date) <= asOf && !(raw.received_at && time.dayOf(raw.received_at) <= asOf)) {
       const then = open ? raw.receiving_status
-        : statusAt(asOf, { current: raw.receiving_status, changedAt: raw.receiving_status_changed_at, moves: moves.purchases.get(raw.id), dayOf: time.dayOf });
-      if (then === 'PRE_ORDER') add('preorders', { inventory_id: raw.id, name, units: batch.kept, bought: utcDay(raw.purchase_date) }, batch.taxCost);
+        : statusAt(asOf, { current: raw.receiving_status, changedAt: raw.receiving_status_changed_at, moves: moves.purchases.get(raw.id), since: moves.since, dayOf: time.dayOf });
+      // One already sold by then wasn't waiting to arrive.
+      if (then === undefined) { if (held > 0) line('preorders').uncertain += 1; }
+      else if (then === 'PRE_ORDER') add('preorders', { inventory_id: raw.id, name, units: batch.kept, bought: utcDay(raw.purchase_date) }, batch.taxCost);
     }
   }
 

@@ -98,15 +98,40 @@ describe('changing a whole package to Paid', () => {
     unpaid();
   });
 
-  it('splits one payout over the unpaid sales to the cent, and leaves a recorded payment alone', async () => {
+  it('saves nothing when a sale in it was paid meanwhile', async () => {
     const res = await pack({ paid_date: '2026-12-20', amount: '500.01' });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/Already has a payment recorded/);
+    unpaid();
+  });
+
+  it('splits one payout over the sales it is for, to the cent', async () => {
+    const res = await pack({ paid_date: '2026-12-20', amount: '500.01', ids: harness.db.sales.filter((s) => s.tracking_number === TRACKING && !s.paid_at).map((s) => s.id) });
     expect(res.status).toBe(200);
     expect(res.body.changed).toHaveLength(2);
-    expect(res.body.skipped).toMatchObject([{ reason: 'Already has a payment recorded' }]);
+    expect(res.body.skipped).toEqual([]);
     const paid = harness.db.sales.filter((s) => res.body.changed.includes(s.id));
     expect(paid.reduce((cents, s) => cents + Math.round(Number(s.paid_amount) * 100), 0)).toBe(50001);
     for (const s of paid) expect(s.workflow_status).toBe('PAID');
     expect(harness.db.sales.at(-1).paid_amount).toBe(5);
     expect(res.body.activity_id).toBeTruthy();
+  });
+});
+
+describe('adding an amount to a payment that has only its date', () => {
+  const { markSalesPaid } = require('../services/markSalesPaid');
+  beforeEach(() => Object.assign(sale(), { status: 'PAID', workflow_status: 'PAID', paid_at: new Date('2025-12-28T12:00:00Z'), paid_amount: null }));
+  const add = (day, source) => markSalesPaid({ userId: harness.ids.user, saleIds: [sale().id], payoutDate: new Date(`${day}T12:00:00Z`), payoutAmount: '50.00', source });
+
+  it('never moves the payment to another day for an assistant', async () => {
+    await expect(add('2026-01-09', 'assistant')).rejects.toMatchObject({ status: 409, message: expect.stringContaining('2025-12-28') });
+    expect(sale().paid_amount).toBe(null);
+    await add('2025-12-28', 'assistant');
+    expect(Number(sale().paid_amount)).toBe(50);
+  });
+
+  it('lets a person correct the day of one sale', async () => {
+    await add('2025-12-27', 'web');
+    expect(new Date(sale().paid_at).toISOString().slice(0, 10)).toBe('2025-12-27');
   });
 });
