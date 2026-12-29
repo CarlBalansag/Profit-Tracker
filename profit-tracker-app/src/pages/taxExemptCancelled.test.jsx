@@ -27,9 +27,9 @@ describe('Tax Exempt', () => {
   it('leaves a cancel you were not charged for out of spend and use tax', async () => {
     apiFetch.mockImplementation(async (path) => ({ ok: true, status: 200, json: async () => (path === '/api/inventory' ? inventory : []) }));
     render(<MemoryRouter><TaxExempt /></MemoryRouter>);
-    await screen.findByText('Exempt Inv. Purchased');
-    expect(statValue('Exempt Inv. Purchased')).toContain('$100.00');
-    expect(statValue('Exempt Inv. Purchased')).not.toContain('$1,1');
+    await screen.findByText('Spent');
+    expect(statValue('Spent')).toContain('$100.00');
+    expect(statValue('Spent')).not.toContain('$1,1');
     expect(statValue('Use Tax Due')).toContain('$0.00');
   });
 });
