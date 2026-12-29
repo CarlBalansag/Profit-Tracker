@@ -73,7 +73,7 @@ describe('a logged purchase links its email order', () => {
   });
 
   it('an unmatched order with an open Add purchase To-Do leaves the To-Do', async () => {
-    const o = await order({ leaning: 'resale', leaning_reason: 'looks like resale' });
+    const o = await order({ leaning: 'resale', leaning_reason: 'looks like resale', first_seen: new Date() });
     const before = await send('GET', '/api/todos');
     expect(before.body.items.some((i) => i.type === 'email_add_purchase' && i.email_order?.id === o.id)).toBe(true);
     const res = await send('POST', '/api/inventory', purchase({ order_number: '111-1234567-1234567' }));

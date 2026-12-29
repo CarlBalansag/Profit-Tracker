@@ -153,7 +153,7 @@ describe('New Amazon Purchase To-Do and prefill', () => {
   });
 
   it('saving the prefilled purchase links the order and clears the To-Do', async () => {
-    const o = await order({ total: '40.00', first_seen: new Date('2026-11-28T15:00:00Z'), store_account_id: acct.id, items: [{ name: 'Toys', quantity: 2, category: true }] });
+    const o = await order({ total: '40.00', store_account_id: acct.id, items: [{ name: 'Toys', quantity: 2, category: true }] });
     expect((await send('GET', '/api/todos')).body.items.some((i) => i.key === `email-add:${o.id}`)).toBe(true);
     const pre = (await send('GET', `/api/email/orders/${o.id}/prefill`)).body;
     const saved = await send('POST', '/api/inventory', {
