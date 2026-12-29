@@ -19,6 +19,12 @@ let card;
 beforeAll(async () => {
   const { url } = await createTestDatabase();
   db = new PrismaClient({ datasources: { db: { url } } });
+  // The day a balance is saved decides which payments it already has in it, so
+  // every bill here is saved on TODAY. Without this it is the real day, and the
+  // tests break once that passes the card's closing date.
+  await db.$executeRawUnsafe(`CREATE FUNCTION saved_on_test_day() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN NEW.updated_at := '${TODAY} 17:00:00'; RETURN NEW; END $$`);
+  await db.$executeRawUnsafe('CREATE TRIGGER saved_on_test_day BEFORE INSERT OR UPDATE ON "CardBill" FOR EACH ROW EXECUTE FUNCTION saved_on_test_day()');
   const path = require.resolve('../prisma.js');
   require.cache[path] = { id: path, filename: path, loaded: true, exports: db };
   writes = require('../services/cardBillWrites');
