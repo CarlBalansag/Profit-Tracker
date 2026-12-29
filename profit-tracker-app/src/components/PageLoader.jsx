@@ -95,13 +95,15 @@ function TaxExemptSkeleton() {
           <Sk className="h-9 w-32" />
         </div>
       </div>
-      {/* Top cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {Array(4).fill(0).map((_, i) => <Sk key={i} className="h-24" />)}
+      {/* Bought tax exempt */}
+      <Sk className="h-6 w-40" />
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+        {Array(6).fill(0).map((_, i) => <Sk key={i} className="h-24" />)}
       </div>
-      {/* Second row */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {Array(4).fill(0).map((_, i) => <Sk key={i} className="h-16" />)}
+      {/* Sold tax exempt */}
+      <Sk className="h-6 w-36" />
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 max-lg:[&>*:last-child:nth-child(odd)]:col-span-2">
+        {Array(3).fill(0).map((_, i) => <Sk key={i} className="h-24" />)}
       </div>
       {/* Tabs + search */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">

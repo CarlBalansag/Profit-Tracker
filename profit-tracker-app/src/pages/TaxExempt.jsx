@@ -67,9 +67,24 @@ const QUARTERS = [
   { value: '4',   label: 'Q4 (Oct–Dec)' },
 ];
 
-// A purchase's total: units at cost plus its sales tax and inbound shipping.
-// Shared by the phone cards, the table rows and the Total Spend footer.
-const purchaseTotal = (item) => (item.unit_purchase_cost * item.qty_purchased) + (item.sales_tax || 0) + (item.shipping_cost_inbound || 0);
+const sumOf = (list, amount) => list.reduce((sum, row) => sum + amount(row), 0);
+
+// What the store charged for a purchase (units at cost plus its sales tax and
+// inbound shipping), what it refunded, and what's left. The phone cards, the
+// table rows, the Total Spend footer and the Spent card all use these.
+const purchaseCharged = (item) => (item.unit_purchase_cost * item.qty_purchased) + (item.sales_tax || 0) + (item.shipping_cost_inbound || 0);
+const purchaseRefunded = (item) => Number(item.refunded_amount) || 0;
+const purchaseTotal = (item) => purchaseCharged(item) - purchaseRefunded(item);
+// A cancel you weren't charged for stays in the list but is never spend.
+const totalSpend = (list) => sumOf(list.filter(countsAsPurchase), purchaseTotal);
+// Why a purchase's total isn't simply quantity x cost, or null.
+const purchaseNote = (item) => {
+  if (!countsAsPurchase(item)) return 'Not charged';
+  return purchaseRefunded(item) > 0 ? `$${formatMoney(purchaseRefunded(item))} refunded` : null;
+};
+
+const saleRevenue = (s) => s.unit_price * s.quantity;
+const countOf = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const YesNo = ({ yes, tone }) => (
   <span className={`px-2 py-0.5 rounded text-[11px] font-bold tracking-wider border ${yes ? tone : 'bg-gray-500/10 text-gray-400 border-gray-500/20'}`}>
@@ -180,17 +195,19 @@ const TaxExempt = () => {
   // A cancel you weren't charged for is not spend and owes no use tax.
   const periodItems = items.filter(i => inPeriod(i.purchase_date) && countsAsPurchase(i));
 
-  // Stats scoped to the selected period
+  // Two separate groups: a sale can be in one or both.
+  // Bought tax exempt: the purchases, and every sale of those items.
+  const boughtExemptSales = periodSales.filter(s => s._inv.tax_exempt);
+  const spendRefunded = sumOf(periodItems, purchaseRefunded);
+  const useTaxDue = sumOf(periodItems, i => i.sales_tax || 0);
+  const boughtRevenue = sumOf(boughtExemptSales, saleRevenue);
+  const boughtCost = sumOf(boughtExemptSales, s => s._inv.unit_purchase_cost * s.quantity);
+  const boughtFees = sumOf(boughtExemptSales, s => (s.commission_fee || 0) + (s.sale_shipping || 0));
+  const boughtProfit = boughtRevenue - boughtCost - boughtFees;
+  // Sold tax exempt: sales marked non-taxable, however the item was bought.
   const nonTaxableSales = periodSales.filter(s => !s.taxable);
+  const soldAndBoughtExempt = nonTaxableSales.filter(s => s._inv.tax_exempt).length;
   const exemptSalesPct = periodAllSales.length > 0 ? ((nonTaxableSales.length / periodAllSales.length) * 100) : 0;
-  const useTaxDue = periodItems.reduce((sum, i) => sum + (i.sales_tax || 0), 0);
-  const exemptCOGS = periodSales.reduce((sum, s) => sum + (s._inv.unit_purchase_cost * s.quantity), 0);
-  const exemptInventorySpend = periodItems.reduce((sum, i) => sum + (i.unit_purchase_cost * i.qty_purchased) + (i.sales_tax || 0) + (i.shipping_cost_inbound || 0), 0);
-  const exemptRevenue = periodSales.reduce((sum, s) => sum + (s.unit_price * s.quantity), 0);
-  // Shown as its own line below (ideas.md #4: the $12.90 commission+shipping
-  // deduction was silently folded into Exempt Profit with no visible total).
-  const exemptFeesAndShipping = periodSales.reduce((sum, s) => sum + (s.commission_fee || 0) + (s.sale_shipping || 0), 0);
-  const exemptProfit = exemptRevenue - exemptCOGS - exemptFeesAndShipping;
 
   const tabs = [
     { id: 'purchases', label: 'Purchases', icon: Package, count: filteredPurchases.length },
@@ -235,68 +252,80 @@ const TaxExempt = () => {
         </div>
       </div>
 
-      {/* Top row — 4 primary metrics */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 max-sm:[&>*:last-child:nth-child(odd)]:col-span-2">
-        <StatCard
-          label="Tax-Exempt Sales"
-          info={<InfoTooltip text="Total revenue from sales marked as non-taxable (taxable = No)." />}
-          value={`$${formatMoney(exemptRevenue)}`}
-          tone="green"
-          sub="Non-taxable sales"
-        />
-        <StatCard
-          label="Exempt Sales %"
-          info={<InfoTooltip text="Percentage of your total sale transactions that are non-taxable." />}
-          value={`${exemptSalesPct.toFixed(1)}%`}
-          tone="accent"
-          sub="of total transactions"
-        />
-        <StatCard
-          label="Use Tax Due"
-          info={<InfoTooltip text="Sales tax you paid when purchasing exempt inventory. This may be reportable or recoverable depending on your state." />}
-          value={`$${formatMoney(useTaxDue)}`}
-          tone="amber"
-          sub="From exempt purchases"
-        />
-        <StatCard
-          label="Exempt Transactions"
-          info={<InfoTooltip text="Total number of individual sale records where the sale was marked non-taxable." />}
-          value={nonTaxableSales.length}
-          sub="Non-taxable sale records"
-        />
-      </div>
+      <section aria-labelledby="bought-exempt-title" className="space-y-3">
+        <div>
+          <h2 id="bought-exempt-title" className="text-base font-semibold text-white">Bought tax exempt</h2>
+          <p className="text-xs text-gray-400 mt-0.5">Items you bought without paying sales tax, and what they sold for</p>
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+          <StatCard
+            label="Spent"
+            info={<InfoTooltip text="What you paid for tax-exempt purchases (unit cost × qty + tax + inbound shipping), minus store refunds." />}
+            value={`$${formatMoney(totalSpend(periodItems))}`}
+            sub={spendRefunded > 0
+              ? `$${formatMoney(sumOf(periodItems, purchaseCharged))} before $${formatMoney(spendRefunded)} refunded`
+              : countOf(periodItems.length, 'purchase')}
+          />
+          <StatCard
+            label="Revenue"
+            info={<InfoTooltip text="Total sale price of items you bought tax exempt, before fees and shipping." />}
+            value={`$${formatMoney(boughtRevenue)}`}
+            tone="green"
+            sub={countOf(boughtExemptSales.length, 'sale')}
+          />
+          <StatCard
+            label="Profit"
+            info={<InfoTooltip text="Revenue minus the cost of the items sold, platform fees and sale shipping." />}
+            value={formatDollars(boughtProfit)}
+            tone={boughtProfit >= 0 ? 'green' : 'red'}
+            sub="On items sold"
+          />
+          <StatCard
+            label="Cost of Items Sold"
+            info={<InfoTooltip text="Unit purchase cost × quantity sold. Items you still have aren't counted." />}
+            value={`$${formatMoney(boughtCost)}`}
+          />
+          <StatCard
+            label="Fees & Shipping"
+            info={<InfoTooltip text="Platform commission fees plus outbound sale shipping, taken off revenue to reach Profit." />}
+            value={`−$${formatMoney(boughtFees)}`}
+            tone="amber"
+          />
+          <StatCard
+            label="Use Tax Due"
+            info={<InfoTooltip text="Sales tax you paid when purchasing exempt inventory. This may be reportable or recoverable depending on your state." />}
+            value={`$${formatMoney(useTaxDue)}`}
+            tone="amber"
+          />
+        </div>
+      </section>
 
-      {/* Second row — 5 smaller inventory/P&L metrics */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 -mt-2">
-        <StatCard
-          label="Exempt Inv. Purchased"
-          info={<InfoTooltip text="Total amount spent buying tax-exempt inventory (unit cost × qty + tax + inbound shipping)." />}
-          value={`$${formatMoney(exemptInventorySpend)}`}
-        />
-        <StatCard
-          label="Exempt COGS"
-          info={<InfoTooltip text="Cost of goods sold — unit purchase cost × quantity sold for exempt inventory items." />}
-          value={`$${formatMoney(exemptCOGS)}`}
-        />
-        <StatCard
-          label="Exempt Revenue"
-          info={<InfoTooltip text="Total sale revenue generated from tax-exempt inventory items." />}
-          value={`$${formatMoney(exemptRevenue)}`}
-          tone="green"
-        />
-        <StatCard
-          label="Fees &amp; Shipping"
-          info={<InfoTooltip text="Platform commission fees plus outbound sale shipping, deducted from revenue to reach Exempt Profit." />}
-          value={`−$${formatMoney(exemptFeesAndShipping)}`}
-          tone="amber"
-        />
-        <StatCard
-          label="Exempt Profit"
-          info={<InfoTooltip text="Revenue minus COGS minus platform fees and shipping for all exempt inventory sales." />}
-          value={formatDollars(exemptProfit)}
-          tone={exemptProfit >= 0 ? 'green' : 'red'}
-        />
-      </div>
+      <section aria-labelledby="sold-exempt-title" className="space-y-3">
+        <div>
+          <h2 id="sold-exempt-title" className="text-base font-semibold text-white">Sold tax exempt</h2>
+          <p className="text-xs text-gray-400 mt-0.5">Sales you didn’t charge tax on, however the item was bought</p>
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 max-lg:[&>*:last-child:nth-child(odd)]:col-span-2">
+          <StatCard
+            label="Revenue"
+            info={<InfoTooltip text="Total sale price of sales marked non-taxable (taxable = No)." />}
+            value={`$${formatMoney(sumOf(nonTaxableSales, saleRevenue))}`}
+            tone="green"
+          />
+          <StatCard
+            label="Sales"
+            info={<InfoTooltip text="Number of sale records marked non-taxable." />}
+            value={nonTaxableSales.length}
+            sub={`${soldAndBoughtExempt} also bought tax exempt`}
+          />
+          <StatCard
+            label="Share of All Sales"
+            info={<InfoTooltip text="Percentage of all your sale records that are non-taxable." />}
+            value={`${exemptSalesPct.toFixed(1)}%`}
+            tone="accent"
+          />
+        </div>
+      </section>
 
       {/* Chrome-style tabs + Search row */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 sm:gap-4">
@@ -365,12 +394,13 @@ const TaxExempt = () => {
                   </p>
                   <p className="mt-0.5 text-xs text-gray-400 tabular-nums">
                     {item.qty_purchased} × ${formatMoney(item.unit_purchase_cost)}
+                    {purchaseNote(item) && ` · ${purchaseNote(item)}`}
                   </p>
                 </li>
               ))}
               <li className="flex items-center justify-between px-4 py-3 bg-white/[0.02]">
                 <span className="text-xs font-semibold text-gray-400">Total Spend</span>
-                <span className="font-bold text-white tabular-nums">${formatMoney(filteredPurchases.reduce((sum, i) => sum + purchaseTotal(i), 0))}</span>
+                <span className="font-bold text-white tabular-nums">${formatMoney(totalSpend(filteredPurchases))}</span>
               </li>
             </ul>
             <div className="hidden md:block overflow-x-auto">
@@ -397,7 +427,10 @@ const TaxExempt = () => {
                         <td className="px-4 py-3 text-gray-400">{item.vendor?.name || '—'}</td>
                         <td className="px-4 py-3 text-right text-gray-400">{item.qty_purchased}</td>
                         <td className="px-4 py-3 text-right text-gray-200">${formatMoney(item.unit_purchase_cost)}</td>
-                        <td className="px-4 py-3 text-right text-white font-medium">${formatMoney(totalCost)}</td>
+                        <td className="px-4 py-3 text-right text-white font-medium">
+                          ${formatMoney(totalCost)}
+                          {purchaseNote(item) && <span className="block text-xs font-normal text-gray-400">{purchaseNote(item)}</span>}
+                        </td>
                       </tr>
                     );
                   })}
@@ -406,7 +439,7 @@ const TaxExempt = () => {
                   <tr className="border-t border-white/[0.08] bg-white/[0.02]">
                     <td colSpan={5} className="px-4 py-3 text-xs font-semibold text-gray-400 text-right">Total Spend</td>
                     <td className="px-4 py-3 text-right font-bold text-white">
-                      ${formatMoney(filteredPurchases.reduce((sum, i) => sum + purchaseTotal(i), 0))}
+                      ${formatMoney(totalSpend(filteredPurchases))}
                     </td>
                   </tr>
                 </tfoot>
@@ -434,6 +467,7 @@ const TaxExempt = () => {
                     {new Date(sale.sale_date).toLocaleDateString()} · {sale.platform?.name || '—'}
                   </p>
                   <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2"><dt className="text-gray-500">Bought exempt</dt><dd><YesNo yes={sale._inv.tax_exempt} tone="bg-green-500/10 text-green-400 border-green-500/20" /></dd></div>
                     <div className="flex items-center justify-between gap-2"><dt className="text-gray-500">Taxable</dt><dd><YesNo yes={sale.taxable} tone="bg-amber-500/10 text-amber-400 border-amber-500/20" /></dd></div>
                     <div className="flex items-center justify-between gap-2"><dt className="text-gray-500">Tax collected</dt><dd className="text-blue-400 tabular-nums">{sale.sale_tax_collected > 0 ? `$${formatMoney(Number(sale.sale_tax_collected))}` : '—'}</dd></div>
                     <div className="flex items-center justify-between gap-2"><dt className="text-gray-500">Customer exempt</dt><dd><YesNo yes={sale.customer_tax_exempt} tone="bg-green-500/10 text-green-400 border-green-500/20" /></dd></div>
@@ -450,6 +484,7 @@ const TaxExempt = () => {
                     <th className="px-4 py-3 text-left">Date Sold</th>
                     <th className="px-4 py-3 text-left">Place Sold</th>
                     <th className="px-4 py-3 text-right">Total Amount</th>
+                    <th className="px-4 py-3 text-center">Bought Exempt</th>
                     <th className="px-4 py-3 text-center">Taxable</th>
                     <th className="px-4 py-3 text-right">Tax Collected</th>
                     <th className="px-4 py-3 text-center">Customer Exempt</th>
@@ -467,6 +502,7 @@ const TaxExempt = () => {
                         </td>
                         <td className="px-4 py-3 text-gray-400">{sale.platform?.name || '—'}</td>
                         <td className="px-4 py-3 text-right text-green-400 font-medium">${formatMoney(saleTotal)}</td>
+                        <td data-label="Bought Exempt" className="px-4 py-3 text-center"><YesNo yes={sale._inv.tax_exempt} tone="bg-green-500/10 text-green-400 border-green-500/20" /></td>
                         <td className="px-4 py-3 text-center">
                           <span className={`px-2 py-0.5 rounded text-[11px] font-bold tracking-wider border ${sale.taxable ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' : 'bg-gray-500/10 text-gray-400 border-gray-500/20'}`}>
                             {sale.taxable ? 'Yes' : 'No'}
