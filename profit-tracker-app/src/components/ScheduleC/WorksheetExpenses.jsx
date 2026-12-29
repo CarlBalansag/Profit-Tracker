@@ -61,7 +61,8 @@ function ExpenseRow({ row, onReview }) {
         {row.possible_duplicate_of && <p className="mt-1 text-xs text-[var(--dp-warning-text)]">
           {row.possible_duplicate_source === 'expense'
             ? <>Possible duplicate of the expense “{row.possible_duplicate_of}”, same amount within a day.</>
-            : <>Possible duplicate of “{row.possible_duplicate_of}”, already counted from the sale.</>}
+            : row.possible_duplicate_pair ? <>Adds up with another expense to “{row.possible_duplicate_of}”, already counted from the sale.</>
+              : <>Possible duplicate of “{row.possible_duplicate_of}”, already counted from the sale.</>}
           {' '}Delete the extra one on <Link to="/expenses" className="underline">Expenses</Link>.</p>}
       </div>
       <div className="flex items-center justify-between gap-3 sm:justify-end">

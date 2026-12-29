@@ -84,7 +84,8 @@ export function ReportPacket({ report: r, heading, onDrill }) {
     <Section title={`Sales: ${r.sales.count} ${r.sales.count === 1 ? 'sale' : 'sales'}`}>
       {r.sales.by_platform.length > 0 && <p className="text-gray-300">{r.sales.by_platform.map((p) => `${p.platform} ${usd(p.gross)} (${p.count})`).join(' · ')}</p>}
       {r.form_1099k.forms.length > 0 && <p className="text-gray-300">1099-K forms: {r.form_1099k.forms.map((f) => `${f.payer_name} ${usd(f.gross_amount)}`).join(' · ')} (total {usd(r.form_1099k.total)}).</p>}
-      {r.year_end_cutoff.count > 0 && <p className="text-gray-400">{r.year_end_cutoff.count} late-December {r.year_end_cutoff.count === 1 ? 'sale' : 'sales'} ({usd(r.year_end_cutoff.total)}) paid after the year ended {r.year_end_cutoff.count === 1 ? 'is' : 'are'} included, counted on the sale date.</p>}
+      {/* Reports finalized before the whole year was checked have no scope. */}
+      {r.year_end_cutoff.count > 0 && <p className="text-gray-400">{r.year_end_cutoff.count}{r.year_end_cutoff.scope === 'year' ? '' : ' late-December'} {r.year_end_cutoff.count === 1 ? 'sale' : 'sales'} ({usd(r.year_end_cutoff.total)}) {r.year_end_cutoff.scope === 'year' ? 'not paid by the end of the year' : 'paid after the year ended'} {r.year_end_cutoff.count === 1 ? 'is' : 'are'} included, counted on the sale date.</p>}
     </Section>
 
     {r.payments.length > 0 && <Section title="Estimated and other tax payments recorded">

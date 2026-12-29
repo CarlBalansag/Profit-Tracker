@@ -15,13 +15,16 @@ import { expectedAmount } from '../../data/statusActions';
  * `expected` and `note` are for one payout that covers several sales (a whole
  * package): what they should pay out together, and which ones it covers.
  *
+ * `initialDate` and `title` are for completing a payment already recorded in
+ * part (the Year-end check).
+ *
  * Submitting is the confirmation; there is no second "Are you sure?" after it.
  */
-const MarkPaidModal = ({ open, sale, expected, note, busy = false, onSubmit, onClose }) => {
+const MarkPaidModal = ({ open, sale, expected, note, initialDate = '', title = 'Mark Paid', busy = false, onSubmit, onClose }) => {
   const dateRef = useRef(null);
   const modalRef = useModalKeyboard(open, () => { if (!busy) onClose?.(); }, dateRef);
 
-  const [paidDate, setPaidDate] = useState('');
+  const [paidDate, setPaidDate] = useState(initialDate);
   const [amount, setAmount] = useState(() => expected ?? expectedAmount(sale));
   const [reference, setReference] = useState('');
 
@@ -52,11 +55,11 @@ const MarkPaidModal = ({ open, sale, expected, note, busy = false, onSubmit, onC
         onSubmit={submit}
         role="dialog"
         aria-modal="true"
-        aria-label="Mark Paid"
+        aria-label={title}
         className="relative w-full max-w-sm rounded-2xl bg-[var(--dp-card-bg)] border border-[color:var(--dp-border)] dp-elevated flex flex-col text-[var(--dp-text-primary)]"
       >
         <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[color:var(--dp-border)]">
-          <h2 className="text-base font-semibold text-[var(--dp-text-primary)]">Mark Paid</h2>
+          <h2 className="text-base font-semibold text-[var(--dp-text-primary)]">{title}</h2>
           <button
             type="button"
             aria-label="Close"

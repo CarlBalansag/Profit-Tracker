@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
 import { Panel } from './Motion';
+import { localToday } from '../../utils/returnWindow';
 import ItemNameButton from '../UI/ItemNameButton';
 
 const MotionDiv = motion.div;
@@ -37,7 +38,7 @@ function rangeFor(dateRange, calendar, days, now = new Date()) {
   if (calendar && !Array.isArray(calendar) && calendar.from && calendar.to) {
     return { from: parse(calendar.from), to: parse(calendar.to) };
   }
-  const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const to = parse(localToday(now));
   if (dateRange === 'YTD') return { from: new Date(Date.UTC(to.getUTCFullYear(), 0, 1)), to };
   if (dateRange === 'All Time') return { from: days.length ? parse(days[0].date) : to, to };
   return { from: new Date(to.getTime() - (dateRange === '7 Days' ? 6 : 29) * DAY), to };

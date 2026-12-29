@@ -223,7 +223,7 @@ export const dashboardQuery = (mode, date, range) => {
   const custom = date === 'Custom' && range;
   return {
     queryKey: custom ? ['dashboard', mode, date, range.from, range.to] : ['dashboard', mode, date],
-    queryFn: () => fetcher(`/api/analytics/dashboard?mode=${mode}&date=${encodeURIComponent(date)}${custom ? `&from=${range.from}&to=${range.to}` : ''}`),
+    queryFn: () => fetcher(`/api/analytics/dashboard?mode=${mode}&date=${encodeURIComponent(date)}${custom ? `&from=${range.from}&to=${range.to}` : ''}&today=${localToday()}`),
     staleTime: 1000 * 60 * 10, // 10 minutes — overrides the global 5-minute default
   };
 };
@@ -251,7 +251,7 @@ export const useCashFlowPeriod = (date, range) => {
   const custom = date === 'Custom' && range;
   return useQuery({
     queryKey: custom ? ['dashboard', 'cashflow-period', date, range.from, range.to] : ['dashboard', 'cashflow-period', date],
-    queryFn: () => fetcher(`/api/analytics/cashflow/period?date=${encodeURIComponent(date)}${custom ? `&from=${range.from}&to=${range.to}` : ''}`),
+    queryFn: () => fetcher(`/api/analytics/cashflow/period?date=${encodeURIComponent(date)}${custom ? `&from=${range.from}&to=${range.to}` : ''}&today=${localToday()}`),
     staleTime: 1000 * 60 * 10,
     placeholderData: keepPreviousData,
   });

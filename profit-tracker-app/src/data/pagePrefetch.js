@@ -33,8 +33,7 @@ import { CACHE_OWNER_KEY } from './persistedCache';
 // Pages whose first query depends on a saved choice (Dashboard's date filter)
 // only prefetch what doesn't.
 
-const utcMonthKey = (date) => `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`; // CreditCard.jsx
-const localMonthKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`; // Calendar.jsx
+const localMonthKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`; // Calendar.jsx, CreditCard.jsx
 
 const PAGES = {
   '/': { code: () => Pages.Dashboard.preload(), data: () => [goalsQuery()] },
@@ -62,7 +61,7 @@ const PAGES = {
   '/tax-exempt': { code: () => Pages.TaxExempt.preload(), data: () => [inventoryQuery(), salesQuery()] },
   '/analytics': { code: () => Pages.Analytics.preload(), data: () => [dashboardQuery('All', 'All Time')] },
   '/cashflow': { code: () => Pages.CashFlow.preload(), data: () => [cashFlowQuery()] },
-  '/creditcard': { code: () => Pages.CreditCard.preload(), data: () => [creditCardQuery(utcMonthKey(new Date()))] },
+  '/creditcard': { code: () => Pages.CreditCard.preload(), data: () => [creditCardQuery(localMonthKey(new Date()))] },
   '/goals': { code: () => Pages.Goals.preload(), data: () => [goalsQuery()] },
   '/calendar': {
     code: () => Pages.Calendar.preload(),

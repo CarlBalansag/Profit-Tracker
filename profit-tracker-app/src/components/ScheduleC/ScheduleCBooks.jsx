@@ -1,4 +1,3 @@
-import { Link } from 'react-router-dom';
 import { Banknote, Package, Receipt, Scale } from 'lucide-react';
 import { Panel, Rise } from '../Analytics/Motion';
 import { UntrackedStock } from './UntrackedStock';
@@ -66,7 +65,7 @@ export function LowerYourTax({ books, year, onSettingsSaved }) {
 export function BooksDetails({ books, year, onSettingsSaved }) {
   if (!books) return null;
   const saved = onSettingsSaved || (() => {});
-  const { reconciliation: rec, yearEndCutoff: cutoff } = books;
+  const { reconciliation: rec } = books;
   return <div data-tutorial-id="sc-details">
     <Panel title="Details" sub="For you or a tax preparer. Open only what you need.">
       <div className="sc-rows">
@@ -93,12 +92,6 @@ export function BooksDetails({ books, year, onSettingsSaved }) {
             <tr className="border-t border-[color:var(--dp-border)] font-semibold text-[var(--dp-text-primary)]"><td className="py-2 pr-3">Schedule C net profit (line 31)</td><td className="whitespace-nowrap py-2 text-right tabular-nums">{usd(rec.scheduleCNetProfit)}</td></tr>
           </tbody></table>
         </details>
-
-        {cutoff.sales.length > 0 && <details>
-          <summary className={rowSummary}>{cutoff.sales.length} late-December {cutoff.sales.length === 1 ? 'sale' : 'sales'} paid after the year ended ({usd(cutoff.total)})</summary>
-          <p className="mt-3 text-sm text-[var(--dp-text-secondary)]">These count in {year} because they were sold in {year}, even though the money arrived later.</p>
-          <ul className="mt-2 space-y-1 text-sm text-[var(--dp-text-secondary)]">{cutoff.sales.map((s) => <li key={s.sale_id} className="flex flex-wrap justify-between gap-2"><Link className="underline" to="/transactions" state={{ openTransaction: { inventoryId: s.inventory_id, saleId: s.sale_id } }}>{s.product_name}</Link><span className="text-[var(--dp-text-muted)]">sold {s.sale_date} · {s.paid_at ? `paid ${s.paid_at}` : 'not paid yet'} · {usd(s.amount)}</span></li>)}</ul>
-        </details>}
 
         {books.notes.length > 0 && <details data-tutorial-id="sc-notes">
           <summary className={rowSummary}>Notes ({books.notes.length})</summary>

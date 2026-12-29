@@ -117,7 +117,8 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
         const data = {
           paid_at: payoutDate || now,
           paid_amount: paidAmount.toNumber(),
-          paid_reference: payoutReference || null,
+          // Adding the amount to a sale paid earlier keeps its reference.
+          paid_reference: payoutReference || (sale.paid_at ? sale.paid_reference : null) || null,
           payout_account: payoutAccount || sale.payout_account || paidTo.get(sale.platform_id) || null,
           payout_short_amount: shortfall.gt(0) ? shortfall.toNumber() : null,
         };
