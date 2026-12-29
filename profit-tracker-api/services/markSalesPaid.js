@@ -41,7 +41,11 @@ function needsPayoutBackfill(sale) {
   return !sale.workflow_status && LEGACY_PAID.has(String(sale.status || '').toUpperCase());
 }
 
-const isPayable = (sale) => statusTransitions.isActionAllowed(sale, 'sale', 'mark_paid') || needsPayoutBackfill(sale);
+// Paid with a date but no amount: the amount can still be added.
+const needsAmount = (sale) => Boolean(sale.paid_at) && (sale.paid_amount === null || sale.paid_amount === undefined)
+  && LEGACY_PAID.has(String(sale.workflow_status || sale.status || '').toUpperCase());
+
+const isPayable = (sale) => statusTransitions.isActionAllowed(sale, 'sale', 'mark_paid') || needsPayoutBackfill(sale) || needsAmount(sale);
 
 // Steps a sale can be moved straight to Completed from (the Dashboard
 // pipeline's Completed option): any step of a normal path but Paid itself.

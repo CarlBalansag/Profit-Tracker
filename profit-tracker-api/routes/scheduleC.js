@@ -4,6 +4,9 @@ const { expenseWorksheet } = require('../services/scheduleC');
 const { withExactList, MAPPINGS } = require('../services/decimalRead');
 const { derivedExpenseLines } = require('../services/derivedExpenses');
 const { scheduleCBooks, untrackedInventory } = require('../services/scheduleCBooks');
+const { compareMethods, needsHistory, loadStatusMoves } = require('../services/taxBasis');
+const { buildYearEndCheck } = require('../services/yearEndCheck');
+const { userTime } = require('../services/userTime');
 const { profitEvents, forecastInputs } = require('../services/taxForecast');
 const { validateBody } = require('../middleware/validate');
 const { taxYearSettingBody, createForm1099K, updateForm1099K, mileageTripBody, taxAssetBody, finalizeBody, TAX_YEAR_SETTING_KEYS } = require('../validation/schemas');
@@ -24,8 +27,9 @@ const scheduleCEnabled = async (userId) => {
 
 // Everything the worksheet, the tax estimate and the year-end report are
 // built from, for one user and tax year. `forecast: false` skips last year's
-// books (the report doesn't need the projection).
-async function loadScheduleC(userId, year, { forecast = true } = {}) {
+// books (the report doesn't need the projection). `time` is the user's today
+// (services/userTime.js), for the projection and the method comparison.
+async function loadScheduleC(userId, year, { forecast = true, time = null } = {}) {
   const [expenseRows, inventories, saleRefunds, settings, forms1099K, platforms, trips, assets, profile, emailLinks] = await Promise.all([
     prisma.expense.findMany({ where: { user_id: userId }, include: { payment_method: { select: { name: true } } } }),
     // Same source the Expenses tab's computed lines use, so the two never disagree.
@@ -61,32 +65,53 @@ async function loadScheduleC(userId, year, { forecast = true } = {}) {
   const worksheet = await expenseWorksheet(exactExpenses, year, derivedExpenseLines(inventories), saleRefunds);
   const expensesInYear = exactExpenses.filter((e) => new Date(e.date).getUTCFullYear() === year);
   const untracked = untrackedInventory(settings, year);
-  const books = scheduleCBooks({ inventories, year, worksheet, expensesInYear, untracked, forms1099K, platforms, records: recordsFor(year) });
-  if (!forecast) return { worksheet, books, trips, assets };
+  const bookArgs = { expensesInYear, untracked, forms1099K, platforms, records: recordsFor(year) };
+  const books = scheduleCBooks({ inventories, year, worksheet, ...bookArgs });
+  if (!forecast) return { worksheet, books, trips, assets, inventories };
   // Projection inputs: this year's dated profit and last year's pattern.
   const derived = derivedExpenseLines(inventories);
   const priorWorksheet = await expenseWorksheet(exactExpenses, year - 1, derived, saleRefunds);
   const priorEvents = profitEvents({ inventories, year: year - 1, worksheet: priorWorksheet, trips, mileageRates: MILEAGE_RATES });
   const priorBooks = priorEvents.length ? scheduleCBooks({ inventories, year: year - 1, worksheet: priorWorksheet, untracked: untrackedInventory(settings, year - 1), records: recordsFor(year - 1) }) : null;
   books.forecast = forecastInputs({
-    year, today: new Date(), events: profitEvents({ inventories, year, worksheet, trips, mileageRates: MILEAGE_RATES }),
+    year, today: time.now, events: profitEvents({ inventories, year, worksheet, trips, mileageRates: MILEAGE_RATES }),
     priorEvents, priorNetProfit: priorBooks ? priorBooks.netProfit : null,
   });
   // Equipment and home office are taken once for the year: projections add
   // them back, project the rest, then take them off once.
   books.forecast.yearlyDeductions = books.records.yearly;
-  return { worksheet, books, trips, assets };
+  // The same year under the other accounting methods. Read-only.
+  const moves = needsHistory(inventories, time) ? await loadStatusMoves(prisma, userId) : null;
+  const methods = compareMethods({ inventories, refunds: saleRefunds, year, worksheet, bookArgs, movesBySale: moves?.sales, time });
+  return { worksheet, books, trips, assets, methods };
 }
 
 router.get('/', isAuthenticated, async (req, res, next) => {
   try {
     if (!validYear(req.query.year)) return res.status(400).json({ error: YEAR_ERROR });
     if (!await scheduleCEnabled(req.user.id)) return res.status(403).json({ error: 'Enable Schedule C in Settings first' });
-    const { worksheet, books } = await loadScheduleC(req.user.id, Number(req.query.year));
+    const time = await userTime(prisma, req.user.id, { deviceToday: req.query.today });
+    const { worksheet, books, methods } = await loadScheduleC(req.user.id, Number(req.query.year), { time });
     // Private receipts go out as short-lived signed links.
     const { withReceiptLink } = require('../services/privateReceipts');
     const rows = worksheet.rows.map((row) => (row.source === 'manual' ? withReceiptLink(row, 'expense') : row));
-    res.json({ ...worksheet, rows, books });
+    res.json({ ...worksheet, rows, books, methods });
+  } catch (error) { next(error); }
+});
+
+// What to look at before a year is final, as of its December 31 (or today
+// while it's still running). Only reads.
+router.get('/year-end', isAuthenticated, async (req, res, next) => {
+  try {
+    if (!validYear(req.query.year)) return res.status(400).json({ error: YEAR_ERROR });
+    if (!await scheduleCEnabled(req.user.id)) return res.status(403).json({ error: 'Enable Schedule C in Settings first' });
+    const year = Number(req.query.year);
+    const [time, { worksheet, books, inventories }, moves] = await Promise.all([
+      userTime(prisma, req.user.id, { deviceToday: req.query.today }),
+      loadScheduleC(req.user.id, year, { forecast: false }),
+      loadStatusMoves(prisma, req.user.id),
+    ]);
+    res.json(buildYearEndCheck({ year, inventories, worksheet, books, moves, time }));
   } catch (error) { next(error); }
 });
 

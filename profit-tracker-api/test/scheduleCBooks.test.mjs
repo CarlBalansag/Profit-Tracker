@@ -90,12 +90,14 @@ describe('Schedule C books', () => {
     expect(y.checks.soldBeforePurchase.map((s) => s.sale_id)).toEqual(['e']);
   });
 
-  it('lists late-December sales paid next year for the cutoff check', () => {
+  it('lists every sale of the year not paid by December 31, whenever they sold', () => {
     const late = batchA([
       sale({ id: 'late', unit_price: 80, sale_date: '2025-12-28T12:00:00Z', paid_at: '2026-01-03T12:00:00Z' }),
       sale({ id: 'unpaid', unit_price: 60, sale_date: '2025-12-30T12:00:00Z' }),
       sale({ id: 'paid', unit_price: 40, sale_date: '2025-12-27T12:00:00Z', paid_at: '2025-12-29T12:00:00Z' }),
+      sale({ id: 'nodate', unit_price: 30, sale_date: '2025-12-26T12:00:00Z', status: 'PAID' }),
     ]);
+    late.sales[1].sale_date = '2025-11-12T12:00:00Z';
     const y = scheduleCBooks({ inventories: [late], year: 2025, worksheet: worksheet() });
     expect(y.yearEndCutoff.sales.map((s) => s.sale_id)).toEqual(['late', 'unpaid']);
     expect(y.yearEndCutoff.total).toBe('140.00');

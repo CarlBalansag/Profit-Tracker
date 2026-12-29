@@ -751,7 +751,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     let periodBlock = null;
     if (period || from) {
       const shapePeriod = (p) => ({ from: p.from, to: p.to, sold: p.sold, sold_count: p.soldCount, paid: p.paid, paid_count: p.paidCount, spent: p.spent, purchases: p.purchases, expenses: p.expenses });
-      const result = await computeCashFlowPeriod(prisma, userId, from ? { date: 'Custom', from, to } : { date: period });
+      const result = await computeCashFlowPeriod(prisma, userId, from ? { date: 'Custom', from, to } : { date: period }, new Date(`${await userToday()}T12:00:00.000Z`));
       periodBlock = { date: result.date, ...shapePeriod(result), previous: result.previous ? shapePeriod(result.previous) : null };
     }
     const [allInventories, sales] = await Promise.all([
@@ -3171,7 +3171,7 @@ function buildServer(userId, apiKeyId, guideVersion = null) {
     }).strict(),
   }, async ({ start_date, end_date, group_by, date_basis, include_unpaid, include_zero_months }) => {
     try {
-      const endDate = end_date || new Date().toISOString().slice(0, 10);
+      const endDate = end_date || await userToday();
       if (start_date && start_date > endDate) throw toolError('start_date must be on or before end_date');
       const [sales, expenses] = await Promise.all([
         prisma.sales.findMany({

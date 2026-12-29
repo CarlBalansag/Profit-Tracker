@@ -24,6 +24,7 @@
 //
 // Everything is Decimal internally and rounded to cents once, on output.
 const { Decimal, decimal, isRealizedSale, countsAsPurchase, batchCost, keptQuantity, keptSaleQuantity, effectiveCashbackRate, inventoryCashback, saleEconomics } = require('./decimalFinance');
+const { payoutStatus } = require('./payoutStatus');
 const { withExactFields, MAPPINGS } = require('./decimalRead');
 const { mileageForYear, assetsForYear, homeOfficeForYear, vehicleInfo, strip } = require('./scheduleCRecords');
 
@@ -36,7 +37,6 @@ const money = (d) => decimal(d).toDecimalPlaces(2).toFixed(2);
 const isCancelledPurchase = (inv) => !countsAsPurchase(inv);
 // Units a sale keeps out of stock (mirrors shared/finance.mjs heldSaleQuantity).
 const unitsOut = (sale) => Math.max(0, num(sale.quantity) - num(sale.refunded_qty) - num(sale.restored_qty));
-const DEC_CUTOFF_DAY = 25; // sales on Dec 25-31 are listed for the payout cutoff check
 
 function batchFacts(raw) {
   const inv = withExactFields(raw, MAPPINGS.inventory);
@@ -111,6 +111,23 @@ function untrackedInventory(settings = [], year) {
   };
 }
 
+// Lines 28 to 31 from the gross income and the reviewed expenses: adds the
+// mileage, equipment and home office logs, each held to its own limit.
+function finishProfit({ grossIncome, worksheetExpenses, records = null, year }) {
+  // Lines 9, 13 and 22 from the mileage log and the equipment list.
+  const mileage = mileageForYear(records?.trips || [], year, records?.mileageRates || {});
+  const assetsBefore = assetsForYear(records?.assets || [], year);
+  const beforeSection179 = grossIncome.minus(worksheetExpenses).minus(mileage._total)
+    .minus(decimal(assetsBefore.depreciation)).minus(assetsBefore._line22);
+  // Section 179 can't be more than business income plus wages.
+  const assets = assetsForYear(records?.assets || [], year, { incomeLimit: beforeSection179.plus(decimal(records?.wages || 0)) });
+  const recordExpenses = mileage._total.plus(assets._line13).plus(assets._line22);
+  const expenses = worksheetExpenses.plus(recordExpenses);
+  const tentativeProfit = grossIncome.minus(expenses);
+  const homeOffice = homeOfficeForYear(records?.setting, tentativeProfit);
+  return { mileage, assets, recordExpenses, expenses, tentativeProfit, homeOffice, netProfit: tentativeProfit.minus(homeOffice._total) };
+}
+
 /**
  * inventories: rows with sales (platform), payment_method and vendor.
  * worksheet: the Part II result from services/scheduleC.js for the same year.
@@ -120,8 +137,9 @@ function untrackedInventory(settings = [], year) {
  * the user can link a form to.
  * records: the user's own logs for lines 9, 13, 22 and 30 -- { trips,
  * assets, setting (this year's TaxYearSetting row), mileageRates, wages }.
+ * Returns { books, raw }: raw has the unrounded totals taxBasis.js starts from.
  */
-function scheduleCBooks({ inventories = [], year, worksheet, expensesInYear = [], untracked = untrackedInventory([], year), forms1099K = [], platforms = [], records = null }) {
+function computeBooks({ inventories = [], year, worksheet, expensesInYear = [], untracked = untrackedInventory([], year), forms1099K = [], platforms = [], records = null }) {
   const batches = inventories.map((inv) => ({ ...batchFacts(inv), counts: !isCancelledPurchase(inv) }));
   let gross = ZERO; let purchases = ZERO; let beginning = ZERO; let ending = ZERO;
   let cashbackOnPurchases = ZERO; let salesTaxCollected = ZERO;
@@ -170,8 +188,9 @@ function scheduleCBooks({ inventories = [], year, worksheet, expensesInYear = []
       // sale with nothing left out of stock is odd.
       if (num(sale.restored_qty) > 0 && unitsOut(sale) === 0) issues.restoredOnRealized++;
       if (new Date(sale.sale_date) < new Date(b.inv.purchase_date)) issues.soldBeforePurchase.push({ sale_id: sale.id, product_name: b.inv.product_name });
-      const d = new Date(sale.sale_date);
-      if (d.getUTCMonth() === 11 && d.getUTCDate() >= DEC_CUTOFF_DAY && (!sale.paid_at || yearOf(sale.paid_at) > year)) {
+      // Sold this year, not paid by the end of it. One paid without a date
+      // isn't listed: the Year-end check asks for the date instead.
+      if (sale.paid_at ? yearOf(sale.paid_at) > year : payoutStatus(sale) === 'unpaid') {
         cutoff.push({ sale_id: sale.id, inventory_id: b.inv.id, product_name: b.inv.product_name, sale_date: new Date(sale.sale_date).toISOString().slice(0, 10), paid_at: sale.paid_at ? new Date(sale.paid_at).toISOString().slice(0, 10) : null, amount: money(price) });
       }
     }
@@ -189,18 +208,7 @@ function scheduleCBooks({ inventories = [], year, worksheet, expensesInYear = []
   const otherIncome = ZERO;
   const grossIncome = grossProfit.plus(otherIncome);
   const worksheetExpenses = decimal(worksheet?.total || 0);
-  // Lines 9, 13 and 22 from the mileage log and the equipment list.
-  const mileage = mileageForYear(records?.trips || [], year, records?.mileageRates || {});
-  const assetsBefore = assetsForYear(records?.assets || [], year);
-  const beforeSection179 = grossIncome.minus(worksheetExpenses).minus(mileage._total)
-    .minus(decimal(assetsBefore.depreciation)).minus(assetsBefore._line22);
-  // Section 179 can't be more than business income plus wages.
-  const assets = assetsForYear(records?.assets || [], year, { incomeLimit: beforeSection179.plus(decimal(records?.wages || 0)) });
-  const recordExpenses = mileage._total.plus(assets._line13).plus(assets._line22);
-  const expenses = worksheetExpenses.plus(recordExpenses);
-  const tentativeProfit = grossIncome.minus(expenses);
-  const homeOffice = homeOfficeForYear(records?.setting, tentativeProfit);
-  const netProfit = tentativeProfit.minus(homeOffice._total);
+  const { mileage, assets, recordExpenses, expenses, tentativeProfit, homeOffice, netProfit } = finishProfit({ grossIncome, worksheetExpenses, records, year });
 
   // Reconciliation: the app's profit on this year's sales, after all expenses
   // dated this year, versus line 31. Each line is one reason they differ.
@@ -266,7 +274,7 @@ function scheduleCBooks({ inventories = [], year, worksheet, expensesInYear = []
   const pending = (worksheet?.rows || []).filter((r) => r.status === 'pending');
   if (pending.length) notes.push(`${pending.length} ${pending.length === 1 ? 'expense is' : 'expenses are'} waiting for review and not included in Part II yet.`);
 
-  return {
+  const books = {
     year,
     basis: 'Cash method; inventory at cost (specific identification); sales counted on the sale date.',
     lines,
@@ -309,9 +317,12 @@ function scheduleCBooks({ inventories = [], year, worksheet, expensesInYear = []
       soldBeforePurchase: issues.soldBeforePurchase,
       salesWithRestoredUnits: issues.restoredOnRealized,
     },
-    yearEndCutoff: { from: `${year}-12-${DEC_CUTOFF_DAY}`, sales: cutoff, total: money(cutoff.reduce((s, c) => s.plus(c.amount), ZERO)) },
+    yearEndCutoff: { sales: cutoff, total: money(cutoff.reduce((s, c) => s.plus(c.amount), ZERO)) },
     notes,
   };
+  return { books, raw: { gross, returns, cogs, worksheetExpenses } };
 }
 
-module.exports = { scheduleCBooks, untrackedInventory, heldAtYearEnd, unitsOut, isCancelledPurchase, batchFactsForForecast: batchFacts };
+const scheduleCBooks = (input) => computeBooks(input).books;
+
+module.exports = { scheduleCBooks, computeBooks, finishProfit, untrackedInventory, heldAtYearEnd, unitsOut, isCancelledPurchase, batchFactsForForecast: batchFacts };

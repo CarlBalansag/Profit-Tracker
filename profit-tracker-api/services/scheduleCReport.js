@@ -104,7 +104,9 @@ function buildReport({ year, worksheet, books, trips = [], assets = [], payments
     expenses: { pending: worksheet.pending, missing_receipts: worksheet.documentation_gaps },
     payments: payments.map((p) => ({ jurisdiction: p.jurisdiction, period: p.period, amount: money(cents(p.amount)), paid_date: day(p.paid_date), reference: str(p.reference) })),
     reconciliation: books.reconciliation,
-    year_end_cutoff: { count: books.yearEndCutoff.sales.length, total: books.yearEndCutoff.total },
+    // Sales of the year not paid by December 31. Reports finalized before What's
+    // New 1.75 only looked at Dec 25-31 and have no scope.
+    year_end_cutoff: { count: books.yearEndCutoff.sales.length, total: books.yearEndCutoff.total, ...(books.yearEndCutoff.sales.length ? { scope: 'year' } : {}) },
     notes: books.notes,
   };
 }

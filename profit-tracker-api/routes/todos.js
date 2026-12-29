@@ -18,23 +18,11 @@ const isAuthenticated = (req, res, next) => {
   res.status(401).json({ message: 'Unauthorized' });
 };
 
+const { resolveToday } = require('../services/userTime');
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 // "<type>:<record id>" with an optional ":<YYYY-MM-DD>" for one occurrence or
 // ":<second record id>" (an email order and the match it may belong to).
 const KEY_RE = /^[a-z][a-z_-]{1,30}:[A-Za-z0-9-]{1,64}(:[A-Za-z0-9-]{1,64})?$/;
-const serverToday = () => new Date().toISOString().slice(0, 10);
-
-// The user's own date, from their device. Anything not a real date within a
-// day or so of the server's clock falls back to the server's date, so a bad
-// value can't pull items far into the past or future.
-function resolveToday(value) {
-  const fallback = serverToday();
-  if (typeof value !== 'string' || !DATE_RE.test(value)) return fallback;
-  const parsed = Date.parse(`${value}T00:00:00Z`);
-  if (Number.isNaN(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value) return fallback;
-  const drift = Math.abs(parsed - Date.parse(`${fallback}T00:00:00Z`)) / 86400000;
-  return drift <= 1 ? value : fallback;
-}
 
 const stateBody = z.object({
   key: z.string().regex(KEY_RE, 'Not a to-do key.'),

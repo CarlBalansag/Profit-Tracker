@@ -9,6 +9,8 @@ const { requireOwned, checkInOrder } = require('../services/ownership');
 const { saleTaxFields } = require('../services/saleTax');
 const { checkTrackingRateLimit, refreshSharedTracking, refreshExtraBoxes, refreshOneExtraBox } = require('../services/tracking');
 const { clearDeliveryRevert } = require('../services/deliveryRevert');
+const { userTime } = require('../services/userTime');
+const { isDelivered, stepOf } = require('../services/taxBasis');
 const statusTransitions = require('../services/statusTransitions');
 const { changeStatusByTracking } = require('../services/trackingStatusChange');
 const activityLog = require('../services/activityLog');
@@ -258,7 +260,7 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
     const {
       unit_price, quantity, status, commission_fee, platform_id,
       sale_shipping, sale_shipping_payment_method_id, taxable, sale_tax_collected, customer_tax_exempt, exemption_type,
-      sale_date, payout_date, tracking_number, extra_tracking_numbers, handoff_tracking_numbers,
+      sale_date, payout_date, delivered_at, tracking_number, extra_tracking_numbers, handoff_tracking_numbers,
     } = req.body;
     const existing = await prisma.sales.findUnique({
       where: { id: req.params.id },
@@ -277,6 +279,12 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
     if (statusRefusal) return res.status(400).json({ error: statusRefusal.message });
     const paidRefusal = statusTransitions.paidStatusRefusal(status, existing.status, existing);
     if (paidRefusal) return res.status(400).json({ error: paidRefusal.message });
+    if (delivered_at !== undefined) {
+      const refusal = !isDelivered(stepOf(existing)) ? 'Mark this sale delivered first'
+        : delivered_at < new Date(existing.sale_date).toISOString().slice(0, 10) ? 'The delivery date is before the sale date'
+          : delivered_at > (await userTime(prisma, req.user.id)).today ? 'The delivery date is in the future' : null;
+      if (refusal) return res.status(400).json({ error: refusal });
+    }
     if (statusTransitions.reopensRestoredSale(existing, { status })) {
       return res.status(409).json({ error: statusTransitions.REOPEN_REFUSED_MESSAGE });
     }
@@ -370,6 +378,7 @@ router.put('/:id', isAuthenticated, validateBody(updateSale), async (req, res, n
         platform_id: platform_id !== undefined ? (platform_id || null) : existing.platform_id,
         sale_date: sale_date !== undefined ? (parseLocalDate(sale_date) || existing.sale_date) : existing.sale_date,
         payout_date: payout_date !== undefined ? (payout_date ? parseLocalDate(payout_date) : null) : existing.payout_date,
+        ...(delivered_at !== undefined ? { delivered_at: new Date(`${delivered_at}T12:00:00.000Z`) } : {}),
         taxable: taxable !== undefined ? (taxable === true || taxable === 'true') : existing.taxable,
         sale_tax_collected: sale_tax_collected !== undefined ? parseFloat(sale_tax_collected) : existing.sale_tax_collected,
         customer_tax_exempt: customer_tax_exempt !== undefined ? (customer_tax_exempt === true || customer_tax_exempt === 'true') : existing.customer_tax_exempt,
