@@ -111,11 +111,11 @@ describe('atomic sale mutations', () => {
 
   it('preserves omitted fields when independent status and price edits overlap', async () => {
     const responses = await Promise.all([
-      request('PUT', `/api/sales/${harness.ids.sale}`, { status: 'PAID' }),
+      request('PUT', `/api/sales/${harness.ids.sale}`, { status: 'AUTHENTICATION' }),
       request('PUT', `/api/sales/${harness.ids.sale}`, { unit_price: 160 }),
     ]);
     expect(responses.map(r => r.status)).toEqual([200, 200]);
-    expect(harness.db.sales[0]).toMatchObject({ status: 'PAID', unit_price: 160, quantity: 2, sale_shipping: 12 });
+    expect(harness.db.sales[0]).toMatchObject({ status: 'AUTHENTICATION', unit_price: 160, quantity: 2, sale_shipping: 12 });
     expect(harness.db.inventory[0].qty_on_hand).toBe(3);
   });
 

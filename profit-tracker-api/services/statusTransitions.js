@@ -404,6 +404,19 @@ const payoutShortfall = (record, paidAmount) => {
   return Decimal.max(0, exactExpectedPayout(record).minus(decimal(paidAmount))).toDecimalPlaces(2);
 };
 
+// What a payment writes: the date, the amount, and what it leaves short of the
+// expected payout. Paid less than expected: the rest is kept as short, so the
+// sale still shows as owed, the same as the batch Mark Paid (markSalesPaid.js).
+// Paid that much or more: an earlier short pay is settled.
+const paymentPatch = (record, payload, now) => {
+  const data = paidFields(payload, now);
+  if (data.paid_amount !== undefined) {
+    const short = payoutShortfall(record, data.paid_amount);
+    data.payout_short_amount = short.gt(0) ? short.toNumber() : null;
+  }
+  return data;
+};
+
 const SALE_TRANSITIONS = {
   add_outbound_tracking: (record, payload) => {
     const tracking = String(payload.tracking_number || '').trim();
@@ -440,14 +453,7 @@ const SALE_TRANSITIONS = {
     },
   }),
   mark_paid: (record, payload, now) => {
-    const data = paidFields(payload, now);
-    // Paid less than expected: the rest is kept as short, so the sale still
-    // shows as owed, the same as the batch Mark Paid (markSalesPaid.js).
-    // Paid that much or more: an earlier short pay is settled.
-    if (data.paid_amount !== undefined) {
-      const short = payoutShortfall(record, data.paid_amount);
-      data.payout_short_amount = short.gt(0) ? short.toNumber() : null;
-    }
+    const data = paymentPatch(record, payload, now);
     // Payment before handoff records the payment but keeps the sale actionable
     // until the item changes hands.
     if (record.workflow_status !== 'AWAITING_HANDOFF') data.workflow_status = 'PAID';
@@ -501,7 +507,7 @@ const SALE_TRANSITIONS = {
   // same guarded update as the status, so the pair can never land half-applied.
   // When it is absent the behaviour is byte-identical to before: the record's own
   // workflow decides, and `data` carries workflow_status alone.
-  correct_status: (record, payload) => {
+  correct_status: (record, payload, now) => {
     const requested = payload.workflow_type;
     const explicit = requested !== undefined && requested !== null && requested !== '';
     if (explicit && !SALE_STATUSES_BY_WORKFLOW[requested]) {
@@ -517,8 +523,13 @@ const SALE_TRANSITIONS = {
     if (reopensRestoredSale(record, { workflow_status: payload.workflow_status })) {
       throw transitionError(409, REOPEN_REFUSED_MESSAGE);
     }
+    // Corrected to Paid: the payment comes with it, unless one is on record.
+    const pays = payload.workflow_status === 'PAID' && payload.paid_at && hasAmount(payload.paid_amount);
+    const unpaid = !pays && paidStatusRefusal(payload.workflow_status, record.workflow_status || record.status, record);
+    if (unpaid) throw unpaid;
     return {
       data: {
+        ...(pays ? paymentPatch(record, payload, now) : {}),
         workflow_status: payload.workflow_status,
         ...(explicit ? { workflow_type: workflow } : {}),
         ...leaveExceptionPatch(record, payload.workflow_status),
@@ -578,6 +589,14 @@ const DATE_PAYLOAD_FIELDS = ['received_at', 'delivered_at'];
 function actionPayload(action, body = {}) {
   if (REQUIRED_ACTION_PAYLOADS[action]) return REQUIRED_ACTION_PAYLOADS[action](body);
   const payload = { ...body };
+  // A sale corrected to Paid takes the Mark Paid fields, under the same rules.
+  // With none of them, the transition decides (a payment may be on record).
+  // Any other status never writes a payment.
+  const payment = ['paid_at', 'paid_date', 'paid_amount', 'amount', 'paid_reference', 'reference', 'payout_account'];
+  const paying = action === 'correct_status' && body.workflow_status === 'PAID'
+    && ['paid_at', 'paid_date', 'paid_amount', 'amount'].some((key) => body[key] !== undefined && body[key] !== null && body[key] !== '');
+  for (const key of payment) delete payload[key];
+  if (paying) Object.assign(payload, REQUIRED_ACTION_PAYLOADS.mark_paid(body));
   // A caller must never set the transition clock or the owner the concurrency
   // guard is built from, whatever it sends.
   delete payload.now;
@@ -833,6 +852,19 @@ function exceptionStatusRefusal(target, current) {
   return transitionError(400, `Use "${EXCEPTION_ACTION_LABEL[action]}" to mark a sale ${key.toLowerCase()}`);
 }
 
+// Paid means money arrived, so a sale only gets there with the day and the
+// amount. The error for setting it by hand without them, or null: a sale that
+// already says Paid keeps it (an untouched edit form sends it back), and one
+// reopened after a complete payment can go back to it.
+const hasAmount = (value) => value !== undefined && value !== null && value !== '';
+const PAID_NEEDS_PAYMENT_MESSAGE = 'Record the payment date and amount to mark a sale paid';
+const saysPaid = (status) => ['PAID', 'COMPLETED'].includes(String(status ?? '').toUpperCase());
+function paidStatusRefusal(target, current, record = {}) {
+  if (!saysPaid(target) || saysPaid(current)) return null;
+  if (record.paid_at && hasAmount(record.paid_amount)) return null;
+  return transitionError(400, PAID_NEEDS_PAYMENT_MESSAGE);
+}
+
 // A purchase can't be set to Cancelled, Returned or Disputed by an edit: Cancel
 // asks whether you were charged, and a return to the store is a refund.
 // Rows that already say so (from before this rule) can still be edited.
@@ -985,6 +1017,8 @@ module.exports = {
   LEGACY_TO_WORKFLOW_STATUS,
   EXCEPTION_ACTION_FOR,
   exceptionStatusRefusal,
+  paidStatusRefusal,
+  PAID_NEEDS_PAYMENT_MESSAGE,
   purchaseStatusRefusal,
   leaveExceptionPatch,
   WORKFLOW_TO_LEGACY_SALE_STATUS,

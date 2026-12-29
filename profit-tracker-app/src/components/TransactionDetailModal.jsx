@@ -19,7 +19,7 @@ import { isExpiringReceiptLink, openReceiptInNewTab } from '../utils/receiptLink
 import StatusActionDialog from './UI/StatusActionDialog';
 import CardChargeFields from './CardChargeFields';
 import { canWaitForCharge, chargePayload } from '../utils/cardCharge';
-import { isActionStatus } from '../data/statusActions';
+import { isActionStatus, opensDialog } from '../data/statusActions';
 import { boxesForSave } from '../utils/handoff';
 import { HandoffInput } from './Sales/CarrierHandoff';
 
@@ -892,7 +892,7 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
                                 <Sel
                                   ariaLabel="Sale Status"
                                   value={sale.workflow_status || sale.status}
-                                  onChange={v => (isActionStatus(v)
+                                  onChange={v => (opensDialog('sale', detail?.sales?.find(s => s.id === sale.id), v)
                                     ? openStatusAction('sale', detail?.sales?.find(s => s.id === sale.id), v)
                                     : setSale(i, sale.workflow_status ? 'workflow_status' : 'status', v))}
                                   options={(sale.workflow_status ? correctableSaleStatuses(sale.workflow_type) : SALE_STATUSES).map(s => ({ id: s, name: anyStatusLabel(s) }))}

@@ -967,12 +967,31 @@ describe('Statuses board', () => {
       '', 'AWAITING_HANDOFF', 'HANDED_OVER', 'WAITING_FOR_PAYMENT', 'PAID', 'RETURN_IN_PROGRESS', 'AUTHENTICATION_FAILED',
     ]);
     fireEvent.change(screen.getByLabelText('Workflow step'), { target: { value: 'PAID' } });
+    // Paid asks for the payment before it can be saved.
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
+    fireEvent.change(screen.getByLabelText('Payment date'), { target: { value: '2026-12-20' } });
+    fireEvent.change(screen.getByLabelText('Amount received ($)'), { target: { value: '99.5' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledOnce());
     const [path, options] = mocks.apiFetch.mock.calls[0];
     expect(path).toBe('/api/sales/sale1/actions/correct_status');
-    expect(JSON.parse(options.body)).toEqual({ workflow_status: 'PAID' });
+    expect(JSON.parse(options.body)).toEqual({ workflow_status: 'PAID', paid_date: '2026-12-20', amount: 99.5 });
+  });
+
+  it('picking Paid in the quick dropdown opens the payment form and saves both together', async () => {
+    setData({ sales: [saleRecord({ workflow_type: 'DIRECT_LOCAL', unit_price: 50, quantity: 1, commission_fee: 0, sale_shipping: 0, allowed_actions: [CORRECT_WORKFLOW] })] });
+    renderPage();
+    const box = card('Outbound', 'sale-sale1');
+    fireEvent.change(within(box).getByLabelText('Change sale status'), { target: { value: 'PAID' } });
+    fireEvent.click(within(box).getByRole('button', { name: 'Apply status change' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Mark Paid' });
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
+    fireEvent.change(within(dialog).getByLabelText('Payment date'), { target: { value: '2026-12-20' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record Payment' }));
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledOnce());
+    expect(mocks.apiFetch.mock.calls[0][0]).toBe('/api/sales/sale1/actions/correct_status');
+    expect(JSON.parse(mocks.apiFetch.mock.calls[0][1].body)).toEqual({ workflow_status: 'PAID', paid_date: '2026-12-20', amount: '50.00', reference: null });
   });
 
   // workflow_status is still, and will always be, PAID on a fully-completed

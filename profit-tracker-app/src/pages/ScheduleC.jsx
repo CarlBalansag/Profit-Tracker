@@ -9,6 +9,9 @@ import { WorksheetExpenses } from '../components/ScheduleC/WorksheetExpenses';
 import { Pill } from '../components/ScheduleC/Tile';
 import InfoTip from '../components/UI/InfoTip';
 import { TaxOverview } from '../components/ScheduleC/TaxOverview';
+import { TaxMethods } from '../components/ScheduleC/TaxMethods';
+import { YearEndCheck } from '../components/ScheduleC/YearEndCheck';
+import { localToday } from '../utils/returnWindow';
 import { TaxReports } from '../components/ScheduleC/TaxReports';
 import { emptyTaxDetails, taxReviewIssues, taxCategories } from '../../../shared/scheduleC.mjs';
 import { csvText, downloadFile, downloadJSON } from '../utils/downloads';
@@ -18,7 +21,7 @@ import { useTutorial } from '../context/TutorialContext';
 import { isExpiringReceiptLink } from '../utils/receiptLink';
 
 const categoryLabel = (id) => taxCategories.find((c) => c.id === id)?.label || id;
-const VIEWS = [['overview', 'Tax estimate'], ['worksheet', 'Worksheet'], ['reports', 'Year-end report']];
+const VIEWS = [['overview', 'Tax estimate'], ['worksheet', 'Worksheet'], ['check', 'Year-end check'], ['reports', 'Year-end report']];
 // Without the app's tour provider (tests, embeds) the "?" button does nothing.
 const NO_TOUR = { start: () => {}, onStep: () => () => {} };
 
@@ -85,7 +88,7 @@ export default function ScheduleC() {
       try {
         const preference = await requireSuccessfulResponse(await apiFetch('/api/preferences/schedule-c'));
         const { enabled } = await preference.json();
-        const data = enabled ? await (await requireSuccessfulResponse(await apiFetch(`/api/schedule-c?year=${year}`))).json() : null;
+        const data = enabled ? await (await requireSuccessfulResponse(await apiFetch(`/api/schedule-c?year=${year}&today=${localToday()}`))).json() : null;
         if (active) {
           setResult({ year, revision, enabled, data });
           if (reviewNext.current) {
@@ -142,7 +145,7 @@ export default function ScheduleC() {
           <button type="button" onClick={() => tutorial.start('scheduleC')} aria-label="How this page works" className="page-btn page-btn-secondary"><HelpCircle size={15} aria-hidden="true" /><span aria-hidden="true">How it works</span></button>
         </div>
       </div>
-      <div role="tablist" aria-label="Schedule C views" data-tutorial-id="sc-tabs" onKeyDown={moveTab} className="schedule-c-actions relative flex max-w-full gap-1 overflow-x-auto rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] p-1 sm:inline-flex">
+      <div role="tablist" aria-label="Schedule C views" data-tutorial-id="sc-tabs" onKeyDown={moveTab} className="schedule-c-actions relative grid max-w-full grid-cols-2 gap-1 rounded-xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] p-1 sm:inline-flex">
         {VIEWS.map(([key, label]) => <button key={key} id={`schedule-c-tab-${key}`} type="button" role="tab" aria-selected={view === key} aria-controls="schedule-c-panel" tabIndex={view === key ? 0 : -1} onClick={() => setView(key)} style={{ flex: '1 0 auto' }}
           className={`whitespace-nowrap rounded-lg border px-2 py-2 text-[12.5px] font-medium transition-colors min-[360px]:px-2.5 min-[360px]:text-[13px] sm:px-4 sm:text-sm ${view === key ? 'border-[color:var(--accent)] bg-[var(--accent-bg)] text-[var(--dp-text-primary)]' : 'border-transparent text-[var(--dp-text-secondary)] hover:text-[var(--dp-text-primary)]'}`}>{label}</button>)}
       </div>
@@ -152,7 +155,9 @@ export default function ScheduleC() {
           setView('worksheet'); if (f !== 'logs') setFilter(f);
           // After the worksheet renders, bring the records into view.
           setTimeout(() => document.getElementById(f === 'logs' ? 'schedule-c-logs' : 'schedule-c-records')?.scrollIntoView({ block: 'start' }), 0);
-        }} /> : view === 'overview' ? <TaxOverview key={report.year} year={report.year} books={report.books} worksheet={report} pendingExpenses={report.pending} missingReceipts={report.documentation_gaps} onShowWorksheet={() => setView('worksheet')} /> : <>
+        }} /> : view === 'check' ? <YearEndCheck key={report.year} year={Number(report.year)} onChanged={reload} onShow={(f) => { setView('worksheet'); showRecords(f); }} />
+          : view === 'overview' ? <><TaxOverview key={report.year} year={report.year} books={report.books} worksheet={report} pendingExpenses={report.pending} missingReceipts={report.documentation_gaps} onShowWorksheet={() => setView('worksheet')} />
+            <TaxMethods data={report.methods} onShowCheck={() => setView('check')} /></> : <>
           {report.planning && <p className="text-xs leading-6 text-[var(--dp-text-muted)]"><Pill tone="warn">Draft</Pill> The {report.year} form isn&apos;t out yet, so line numbers follow the 2025 form.{' '}
             <InfoTip name="draft line numbers" text={`The IRS publishes the ${report.year} Schedule C late in the year. Until then the totals are right but the line numbers come from the 2025 form, so these figures aren't filing-ready.`} /></p>}
           <ProfitTiles books={report.books} />

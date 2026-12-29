@@ -17,9 +17,10 @@ const zero = () => new Decimal(0);
 const money = (d) => d.toDecimalPlaces(2).toNumber();
 
 // Resolves ?month=YYYY-MM to a [monthStart, monthEnd) UTC range, defaulting to
-// the current UTC month. Shared so both callers parse the param identically.
-function resolveMonthRange(monthParam) {
-  const now = new Date();
+// the month `today` (YYYY-MM-DD, the user's own day) is in. Shared so both
+// callers parse the param identically.
+function resolveMonthRange(monthParam, today = null) {
+  const now = today ? new Date(`${today}T12:00:00.000Z`) : new Date();
   let year = now.getUTCFullYear();
   let month = now.getUTCMonth(); // 0-based
   if (monthParam && /^\d{4}-\d{2}$/.test(monthParam)) {
@@ -51,7 +52,7 @@ function nextDueDate(dueDay, now = new Date()) {
 // cycle's reselling spend and the estimated reselling balance, as of that day
 // whatever month is asked for.
 async function computeCardDashboard(prisma, userId, monthParam, { today = null } = {}) {
-  const { monthStart, monthEnd, monthLabel } = resolveMonthRange(monthParam);
+  const { monthStart, monthEnd, monthLabel } = resolveMonthRange(monthParam, today);
   const [rows, settled] = await Promise.all([
     loadCardRows(prisma, userId, monthStart, monthEnd),
     today ? settleCards(prisma, userId, today) : null,

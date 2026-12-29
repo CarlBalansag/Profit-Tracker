@@ -43,6 +43,33 @@ function flagDuplicateExpenses(rows) {
   }
 }
 
+// One label can be paid in two parts (a label and its adjustment), logged as
+// two expenses that add up to the label already on the sale. Only expenses
+// that read as shipping are paired: any two amounts can add up by chance. A
+// label is often bought well after the sale date it's filed under.
+const PAIR_DAYS_AFTER_SALE = 21;
+const SHIPPING_WORDS = /\b(ship|shipping|label|labels|postage|usps|ups|fedex|dhl)\b/i;
+function flagLabelPairs(rows, saleLines) {
+  const free = rows.filter(r => r.source === 'manual' && r.status !== 'excluded' && !r.possible_duplicate_of
+    && (r.tax_details?.tax_category === 'POSTAGE' || SHIPPING_WORDS.test(`${r.name || ''} ${r.category || ''}`)))
+    .map(r => ({ r, cents: toCents(r.amount), time: new Date(r.tax_details?.paid_date || r.date).getTime() }))
+    .filter(e => e.cents > 0);
+  const matched = new Set(rows.map(r => r.possible_duplicate_line).filter(Boolean));
+  for (const line of saleLines) {
+    if (line.category !== 'SHIPPING_LABEL' || matched.has(line.id)) continue;
+    const cents = toCents(line.amount);
+    const time = new Date(line.date).getTime();
+    const near = free.filter(e => !e.r.possible_duplicate_of && e.cents < cents && e.time - time >= -DUPLICATE_WINDOW_DAYS * DAY_MS && e.time - time <= PAIR_DAYS_AFTER_SALE * DAY_MS);
+    const together = (a, b) => a !== b && a.cents + b.cents === cents && Math.abs(a.time - b.time) <= DUPLICATE_WINDOW_DAYS * DAY_MS;
+    const first = near.find(a => near.some(b => together(a, b)));
+    if (!first) continue;
+    const second = near.find(b => together(first, b));
+    for (const { r } of [first, second]) {
+      r.possible_duplicate_of = line.name; r.possible_duplicate_source = 'sale'; r.possible_duplicate_pair = true;
+    }
+  }
+}
+
 // Documentation is separate from eligibility: an expense counts whether or not
 // it has a receipt; a missing or weak one is only flagged.
 //   attached     a receipt file
@@ -90,9 +117,12 @@ async function expenseWorksheet(expenses, year, derivedLines = [], saleRefunds =
     const documentation = documentationStatus(expense);
     rows.push({ ...plain, payment_method_name: paymentMethod?.name || null, source: 'manual', amount, tax_details: tax, status, eligible, issues: excluded ? [] : issues,
       documentation, documentation_missing: documentation === 'missing' || documentation === 'insufficient', suggestion,
-      possible_duplicate_of: duplicate ? duplicate.name : null, possible_duplicate_source: duplicate ? 'sale' : null, possible_duplicate_id: null });
+      possible_duplicate_of: duplicate ? duplicate.name : null, possible_duplicate_source: duplicate ? 'sale' : null, possible_duplicate_id: null,
+      ...(duplicate ? { possible_duplicate_line: duplicate.id } : {}) });
   }
 
+  flagLabelPairs(rows, saleLines);
+  for (const row of rows) delete row.possible_duplicate_line;
   flagDuplicateExpenses(rows);
 
   let automaticCents = 0;

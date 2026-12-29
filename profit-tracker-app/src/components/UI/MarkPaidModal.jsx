@@ -1,20 +1,10 @@
 import React, { useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { expectedPayout } from '../../../../shared/finance.mjs';
 import { useModalKeyboard } from '../../hooks/useModalKeyboard';
-
-// The expected payout for this sale: gross price less commission and outbound
-// shipping (a label paid by card isn't taken out). Reuses shared/finance.mjs
-// rather than restating the arithmetic; it needs only the sale's own fields,
-// so the inventory batch is not required (and may not be loaded on every screen).
-const expectedAmount = (sale) => {
-  if (!sale) return '';
-  const revenue = expectedPayout(sale);
-  return Number.isFinite(revenue) && revenue > 0 ? revenue.toFixed(2) : '';
-};
+import { expectedAmount } from '../../data/statusActions';
 
 /**
- * The only way to trigger `mark_paid`.
+ * The payment form: every way to mark a sale paid from its status asks this.
  *
  * The payment date is deliberately NOT pre-filled: the server rejects a
  * mark_paid without one (statusTransitions.REQUIRED_ACTION_PAYLOADS), and the
@@ -22,14 +12,20 @@ const expectedAmount = (sale) => {
  * pre-filled with the sale's expected payout purely as a convenience -- it is
  * still an editable field behind an explicit Submit.
  *
+ * `expected` and `note` are for one payout that covers several sales (a whole
+ * package): what they should pay out together, and which ones it covers.
+ *
+ * `initialDate` and `title` are for completing a payment already recorded in
+ * part (the Year-end check).
+ *
  * Submitting is the confirmation; there is no second "Are you sure?" after it.
  */
-const MarkPaidModal = ({ open, sale, busy = false, onSubmit, onClose }) => {
+const MarkPaidModal = ({ open, sale, expected, note, initialDate = '', title = 'Mark Paid', busy = false, onSubmit, onClose }) => {
   const dateRef = useRef(null);
   const modalRef = useModalKeyboard(open, () => { if (!busy) onClose?.(); }, dateRef);
 
-  const [paidDate, setPaidDate] = useState('');
-  const [amount, setAmount] = useState(() => expectedAmount(sale));
+  const [paidDate, setPaidDate] = useState(initialDate);
+  const [amount, setAmount] = useState(() => expected ?? expectedAmount(sale));
   const [reference, setReference] = useState('');
 
   if (!open) return null;
@@ -59,11 +55,11 @@ const MarkPaidModal = ({ open, sale, busy = false, onSubmit, onClose }) => {
         onSubmit={submit}
         role="dialog"
         aria-modal="true"
-        aria-label="Mark Paid"
+        aria-label={title}
         className="relative w-full max-w-sm rounded-2xl bg-[var(--dp-card-bg)] border border-[color:var(--dp-border)] dp-elevated flex flex-col text-[var(--dp-text-primary)]"
       >
         <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[color:var(--dp-border)]">
-          <h2 className="text-base font-semibold text-[var(--dp-text-primary)]">Mark Paid</h2>
+          <h2 className="text-base font-semibold text-[var(--dp-text-primary)]">{title}</h2>
           <button
             type="button"
             aria-label="Close"
@@ -76,6 +72,7 @@ const MarkPaidModal = ({ open, sale, busy = false, onSubmit, onClose }) => {
         </div>
 
         <div className="px-5 py-4 space-y-3">
+          {note && <p className="text-xs text-[var(--dp-text-secondary)]">{note}</p>}
           <div>
             <label className={labelClass} htmlFor="mark-paid-date">Payment date</label>
             <input
@@ -86,7 +83,7 @@ const MarkPaidModal = ({ open, sale, busy = false, onSubmit, onClose }) => {
               onChange={(e) => setPaidDate(e.target.value)}
               className={field}
             />
-            <p className="text-[11px] text-gray-600 mt-1">Required — enter the date the money actually landed.</p>
+            <p className="text-[11px] text-[var(--dp-text-secondary)] mt-1">Required — enter the date the money actually landed.</p>
           </div>
 
           <div>
@@ -120,14 +117,14 @@ const MarkPaidModal = ({ open, sale, busy = false, onSubmit, onClose }) => {
             type="button"
             disabled={busy}
             onClick={onClose}
-            className="px-3 h-8 rounded-lg border border-white/10 text-xs font-medium text-gray-300 hover:bg-white/5 disabled:opacity-50 transition-colors"
+            className="px-3 h-8 max-md:h-11 rounded-lg border border-white/10 text-xs font-medium text-gray-300 hover:bg-white/5 disabled:opacity-50 transition-colors"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={!canSubmit}
-            className="px-3 h-8 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+            className="px-3 h-8 max-md:h-11 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
           >
             {busy ? 'Saving…' : 'Record Payment'}
           </button>

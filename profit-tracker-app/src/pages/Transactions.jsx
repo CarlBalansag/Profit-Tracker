@@ -24,6 +24,7 @@ import { orderTransactionRows } from '../utils/transactionRowOrder';
 import { isValidRange, rangeLabel } from '../utils/dateRange';
 import { anyStatusLabel, correctableSaleStatuses, INVENTORY_RECEIVING_STATUSES, SALE_EXCEPTION_STATUSES, SALE_STATUSES_BY_WORKFLOW } from '../data/statusWorkflow';
 import { statusKey } from '../utils/purchaseSold';
+import { localToday } from '../utils/returnWindow';
 import { purchaseRow, saleRow } from '../utils/transactionRow';
 import { buildSearchIndex, matchHint, matchRow, parseSearch } from '../utils/transactionSearch';
 import { formatMoney, formatDollars, formatSignedDollars } from '../utils/money';
@@ -31,7 +32,7 @@ import { csvText, downloadFile } from '../utils/downloads';
 import LoadError from '../components/UI/LoadError';
 import { ALL_COLUMNS, DEFAULT_COLS, CARD_BUILT_IN, VISIBLE_KEY, ORDER_KEY, COLS_MIGRATED_KEY, loadVisibleCols, loadColumnOrder, rowTrackingNumbers } from '../utils/transactionColumns';
 import StatusActionDialog from '../components/UI/StatusActionDialog';
-import { isActionStatus } from '../data/statusActions';
+import { opensDialog } from '../data/statusActions';
 
 // ─── Inline editable cell input ───────────────────────────────────────────────
 function EditInput({ value, onChange, type = 'text', className = '', label }) {
@@ -554,12 +555,12 @@ const Transactions = () => {
   // for the record instead of saving the label.
   const [statusAction, setStatusAction] = useState(null);
   const pickStatus = (row, value) => {
-    if (!isActionStatus(value)) {
+    const inv = transactions.find(t => t.id === row.rawId);
+    const record = row.isSale ? inv?.sales?.find(s => s.id === row.saleId) : inv;
+    if (!opensDialog(row.isSale ? 'sale' : 'inventory', record, value)) {
       setEditData(d => ({ ...d, status: value }));
       return;
     }
-    const inv = transactions.find(t => t.id === row.rawId);
-    const record = row.isSale ? inv?.sales?.find(s => s.id === row.saleId) : inv;
     if (!record) return;
     setStatusAction({ kind: row.isSale ? 'sale' : 'inventory', record, status: value });
   };
@@ -738,19 +739,19 @@ const Transactions = () => {
   // ─── Dashboard date cutoff ───────────────────────────────────────────────────
   const dashDateFrom = (() => {
     if (!filterDateRange || filterDateRange === 'All Time') return null;
-    const todayUTC = new Date().toISOString().slice(0, 10);
+    const today = localToday(); // the user's own day; stored dates are days at UTC
     if (filterDateRange === '7 Days') {
-      const d = new Date(todayUTC + 'T00:00:00.000Z');
+      const d = new Date(today + 'T00:00:00.000Z');
       d.setUTCDate(d.getUTCDate() - 7);
       return d;
     }
     if (filterDateRange === '30 Days') {
-      const d = new Date(todayUTC + 'T00:00:00.000Z');
+      const d = new Date(today + 'T00:00:00.000Z');
       d.setUTCDate(d.getUTCDate() - 30);
       return d;
     }
     if (filterDateRange === 'YTD') {
-      return new Date(`${new Date().getUTCFullYear()}-01-01T00:00:00.000Z`);
+      return new Date(`${today.slice(0, 4)}-01-01T00:00:00.000Z`);
     }
     return null;
   })();

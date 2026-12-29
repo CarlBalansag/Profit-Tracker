@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, X } from 'lucide-react';
 import { apiFetch, useInvalidate } from '../../hooks/useApi';
@@ -15,11 +15,32 @@ const today = () => {
 };
 
 // Moving a sale to Completed: says what it sold for and to whom, and asks the
-// day it was paid. The payment recorded is what the sale pays out after fees.
+// day it was paid and how much arrived. The amount starts at what the sale (and
+// anything sold with it) should pay out after fees, asked from the server.
 function CompleteSaleModal({ item, busy, onConfirm, onClose }) {
   const dateRef = useRef(null);
   const modalRef = useModalKeyboard(true, () => { if (!busy) onClose(); }, dateRef);
   const [date, setDate] = useState(today);
+  const [amount, setAmount] = useState('');
+  const [payout, setPayout] = useState(null); // { expected, count } | { failed: true }
+  const typed = useRef(false);
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const response = await apiFetch(`/api/sales/${item.saleId}/complete`);
+        if (!response.ok) throw new Error('failed');
+        const body = await response.json();
+        if (!active) return;
+        setPayout(body);
+        if (!typed.current) setAmount(body.expected);
+      } catch { if (active) setPayout({ failed: true }); }
+    })();
+    return () => { active = false; };
+  }, [item.saleId]);
+  const amountValid = /^\d{1,10}(\.\d{1,2})?$/.test(amount);
+  const ready = Boolean(date) && amountValid && !busy;
+  const others = (payout?.count || 1) - 1;
   const total = Number(item.value || 0);
   // Drawn on the page itself: the item list it opens from animates its
   // height and clips what overflows it.
@@ -31,7 +52,7 @@ function CompleteSaleModal({ item, busy, onConfirm, onClose }) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="complete-sale-title"
-        onSubmit={(e) => { e.preventDefault(); if (date && !busy) onConfirm(date); }}
+        onSubmit={(e) => { e.preventDefault(); if (ready) onConfirm(date, amount); }}
         className="relative w-full max-w-sm overflow-y-auto rounded-2xl border border-[color:var(--dp-border)] bg-[var(--dp-card-bg)] p-5 shadow-xl"
       >
         <div className="flex items-start justify-between gap-3">
@@ -56,13 +77,30 @@ function CompleteSaleModal({ item, busy, onConfirm, onClose }) {
           onChange={(e) => setDate(e.target.value)}
           className="mt-1 h-10 w-full rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-bg)] px-2.5 text-base text-[var(--dp-text-primary)] focus:border-[var(--dp-accent)] focus:outline-none sm:text-sm"
         />
-        {item.saleGroupId && (
-          <p className="mt-2 text-xs text-[var(--dp-text-secondary)]">It was sold together with other items, so they are marked completed with it.</p>
+        <label className="mt-3 block text-[11px] font-semibold uppercase tracking-wider text-[var(--dp-text-secondary)]" htmlFor="complete-sale-amount">Amount received ($)</label>
+        <input
+          id="complete-sale-amount"
+          type="number"
+          inputMode="decimal"
+          step="0.01"
+          min="0"
+          required
+          value={amount}
+          onChange={(e) => { typed.current = true; setAmount(e.target.value); }}
+          aria-describedby="complete-sale-amount-hint"
+          className="mt-1 h-10 w-full rounded-lg border border-[color:var(--dp-border)] bg-[var(--dp-bg)] px-2.5 text-base tabular-nums text-[var(--dp-text-primary)] focus:border-[var(--dp-accent)] focus:outline-none sm:text-sm"
+        />
+        <p id="complete-sale-amount-hint" className="mt-1 text-xs text-[var(--dp-text-secondary)]">
+          {payout?.failed ? "Couldn't work out the expected payout. Enter what you received."
+            : !payout ? 'Working out the expected payout…'
+              : `Expected after fees: $${formatMoney(Number(payout.expected))}. Change it if you received something else.`}
+        </p>
+        {others > 0 && (
+          <p className="mt-2 text-xs text-[var(--dp-text-secondary)]">It was sold together with {others} other {others === 1 ? 'item' : 'items'}. This amount covers all of them, and they are marked completed too.</p>
         )}
-        <p className="mt-2 text-xs text-[var(--dp-text-label)]">Recorded as paid on this day for what the sale pays out after fees. Undo is in the message that follows.</p>
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="page-btn page-btn-secondary">Cancel</button>
-          <button type="submit" disabled={busy || !date} className="page-btn page-btn-primary">
+          <button type="submit" disabled={!ready} className="page-btn page-btn-primary">
             <Check size={14} aria-hidden="true" /> Completed
           </button>
         </div>
@@ -105,13 +143,13 @@ export default function PipelineStatusPicker({ item, onNavigate }) {
     if (!done) setNext(item.status);
   };
 
-  const complete = async (paidDate) => {
+  const complete = async (paidDate, amount) => {
     setPaying(true);
     try {
       const response = await apiFetch(`/api/sales/${item.saleId}/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paid_date: paidDate }),
+        body: JSON.stringify({ paid_date: paidDate, amount }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);

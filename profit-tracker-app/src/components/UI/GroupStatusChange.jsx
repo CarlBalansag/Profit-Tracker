@@ -7,6 +7,8 @@ import { toastWithUndo } from '../../utils/undoToast';
 import { displayLabel } from '../../data/statusWorkflow';
 import { QUICK_STATUS_FIELD, isActionStatus, quickStatusOptions } from '../../data/statusActions';
 import { groupStatusPlan } from '../../data/groupStatusChange';
+import { expectedPayout } from '../../../../shared/finance.mjs';
+import MarkPaidModal from './MarkPaidModal';
 
 /**
  * "Change all" for one package: every purchase (or every sale) sharing a
@@ -18,6 +20,7 @@ import { groupStatusPlan } from '../../data/groupStatusChange';
  * actions), and picking a value only arms it -- Apply opens a confirmation
  * that says how many change and which stay as they are. The server applies it
  * all or none, skips what can't take it, and logs one entry with one Undo.
+ * Paid opens the payment form instead: one payout, split over the package.
  *
  * Props:
  *   records         the package's records, all of one kind, with allowed_actions.
@@ -34,7 +37,7 @@ const GroupStatusChange = ({ records, kind, trackingNumber, className = '' }) =>
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const invalidate = useInvalidate();
-  const modalRef = useModalKeyboard(confirming, () => { if (!saving) setConfirming(false); });
+  const modalRef = useModalKeyboard(confirming && !(kind === 'sale' && value === 'PAID'), () => { if (!saving) setConfirming(false); });
 
   const field = QUICK_STATUS_FIELD[kind];
   // Statuses any of them could take, in the order the lists themselves use.
@@ -57,14 +60,24 @@ const GroupStatusChange = ({ records, kind, trackingNumber, className = '' }) =>
   const label = value ? displayLabel(value) : '';
   const count = plan?.change.length || 0;
 
-  const save = async () => {
+  // Paid with at least one sale to pay: the payment form is the confirmation.
+  const paying = kind === 'sale' && value === 'PAID' && count > 0;
+  // In whole cents, so the sum never drifts.
+  const expected = paying
+    ? (plan.change.reduce((cents, sale) => cents + Math.round((expectedPayout(sale) || 0) * 100), 0) / 100).toFixed(2)
+    : '';
+
+  const save = async (payment) => {
     if (saving || !count) return;
     setSaving(true);
+    // A payout is only for the sales it was worked out for.
+    const sent = payment ? plan.change : records;
+    const stay = payment ? plan.skip.length : 0;
     try {
       const response = await apiFetch(PATH[kind], {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tracking_number: trackingNumber, ids: records.map((record) => record.id), status: value }),
+        body: JSON.stringify({ tracking_number: trackingNumber, ids: sent.map((record) => record.id), status: value, ...(payment || {}) }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
@@ -74,7 +87,7 @@ const GroupStatusChange = ({ records, kind, trackingNumber, className = '' }) =>
       // Not a react-query mutation, so the To-Do badges are refreshed here.
       invalidate.todos();
       const changed = body.changed?.length || 0;
-      const skipped = body.skipped?.length || 0;
+      const skipped = (body.skipped?.length || 0) + stay;
       const message = changed
         ? `${changed} ${changed === 1 ? 'item' : 'items'} changed to ${label}${skipped ? `, ${skipped} left as they were` : ''}.`
         : `Nothing changed: none of them could go to ${label}.`;
@@ -116,7 +129,17 @@ const GroupStatusChange = ({ records, kind, trackingNumber, className = '' }) =>
         </button>
       )}
 
-      {confirming && plan && (
+      {confirming && paying && (
+        <MarkPaidModal
+          open
+          expected={expected}
+          note={`One payout for ${count} ${count === 1 ? 'sale' : 'sales'} with this tracking, split between them.${plan.skip.length ? ` ${plan.skip.length} ${plan.skip.length === 1 ? 'stays as it is' : 'stay as they are'}.` : ''}`}
+          busy={saving}
+          onSubmit={save}
+          onClose={() => setConfirming(false)}
+        />
+      )}
+      {confirming && plan && !paying && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="presentation">
           <div className="absolute inset-0 bg-[var(--dp-modal-backdrop)] backdrop-blur-xs" onClick={() => { if (!saving) setConfirming(false); }} />
           <div
@@ -166,7 +189,7 @@ const GroupStatusChange = ({ records, kind, trackingNumber, className = '' }) =>
                 Go back
               </button>
               {count > 0 && (
-                <button type="button" disabled={saving} onClick={save} className="page-btn page-btn-primary page-btn-sm pt-press">
+                <button type="button" disabled={saving} onClick={() => save()} className="page-btn page-btn-primary page-btn-sm pt-press">
                   <Check className="w-3.5 h-3.5" aria-hidden="true" />
                   {saving ? 'Changing…' : `Change ${count}`}
                 </button>

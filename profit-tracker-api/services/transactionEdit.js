@@ -20,6 +20,9 @@ const dateValue = value => value ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? 
 function saleStatusEdit(existing, sale) {
   const legacyRefusal = sale.status !== undefined && statusTransitions.exceptionStatusRefusal(sale.status, existing.status);
   if (legacyRefusal) throw legacyRefusal;
+  const unpaid = statusTransitions.paidStatusRefusal(sale.workflow_status, existing.workflow_status, existing)
+    || statusTransitions.paidStatusRefusal(sale.status, existing.status, existing);
+  if (unpaid) throw unpaid;
   let target = sale.workflow_status;
   if (target === undefined && sale.status !== undefined && sale.status !== existing.status) {
     target = statusTransitions.legacyWorkflowStatus(sale.status, existing.workflow_type) || undefined;
@@ -101,6 +104,8 @@ async function editTransaction(prisma, inventoryId, userId, payload, options = {
   if (!existing || existing.user_id !== userId) throw fail(404, 'Inventory not found or access denied');
   const purchaseRefusal = statusTransitions.purchaseStatusRefusal(payload.inventory?.status, existing.status);
   if (purchaseRefusal) throw purchaseRefusal;
+  const newSalePaid = payload.newSale && statusTransitions.paidStatusRefusal(payload.newSale.status);
+  if (newSalePaid) throw newSalePaid;
   const ids = payload.sales.map(sale => sale.id);
   if (new Set(ids).size !== ids.length) throw fail(400, 'A sale can only appear once');
   await requireOwned('platform', payload.inventory.vendor_id, userId, 'Vendor');

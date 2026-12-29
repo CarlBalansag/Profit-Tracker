@@ -15,6 +15,7 @@ export function skipReason(kind, record, status) {
   if (current === status) return 'Already in that status';
   if (kind === 'inventory' && record.cancelled_at) return 'This purchase was cancelled';
   if (kind === 'sale' && ['CANCELLED', 'RETURNED', 'DISPUTED'].includes(current)) return 'Cancelled, returned or disputed. Change it on its own card.';
+  if (kind === 'sale' && status === 'PAID' && record.paid_at) return 'Already has a payment recorded';
   const correctable = (record.allowed_actions || []).some((entry) => entry.action === 'correct_status' && !entry.initial);
   if (!correctable) return "Its status can't be changed from here";
   if (!quickStatusOptions(kind, record).includes(status)) {

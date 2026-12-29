@@ -29,7 +29,7 @@ describe('Schedule C workflow', () => {
     expect(screen.getByRole('tab', { name: 'Tax estimate' }).getAttribute('aria-selected')).toBe('true');
     const next = () => fireEvent.click(screen.getByRole('button', { name: /^(Next|Finish)/ }));
     next(); expect(screen.getByText('Pick the tax year')).toBeTruthy();
-    next(); expect(screen.getByText('Three views')).toBeTruthy();
+    next(); expect(screen.getByText('Four views')).toBeTruthy();
     // Keep going until the worksheet steps: the tab follows the tour.
     for (let i = 0; i < 12 && !screen.queryByText('Your profit in four numbers'); i++) next();
     expect(screen.getByText('Your profit in four numbers')).toBeTruthy();
@@ -215,15 +215,15 @@ describe('Schedule C profit (Parts I and III)', () => {
     expect(screen.getByText('Cost')).toBeTruthy();
   });
 
-  it('reconciles to app profit, lists platforms, late-December sales, data problems and notes', async () => {
+  it('reconciles to app profit, lists platforms, data problems and notes', async () => {
     mountWorksheet();
     await screen.findByText('Why this differs from your profit elsewhere in the app');
     expect(screen.getByText('$93.50')).toBeTruthy();
     expect(screen.getByText('-$20.00')).toBeTruthy();
     expect(screen.getByText('+$12.00')).toBeTruthy();
     expect(screen.getByText('StockX')).toBeTruthy();
-    expect(screen.getByText(/1 late-December sale paid after the year ended/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Late Shoe' })).toBeTruthy();
+    // The Year-end check tab took over the late-December list.
+    expect(screen.queryByText(/late-December/)).toBeNull();
     expect(screen.getByRole('alert').textContent).toMatch(/more units sold than bought \(Console\)/);
     expect(screen.getByText(/Gift cards paid \$5\.00/)).toBeTruthy();
   });

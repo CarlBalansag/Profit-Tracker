@@ -9,7 +9,7 @@ const { buildWorkflowPipelines } = require('../services/workflowPipeline');
 const { payoutStatus } = require('../services/payoutStatus');
 const { withExactFields, MAPPINGS } = require('../services/decimalRead');
 const { computeCashFlow, computeCashFlowPeriod } = require('../services/cashFlow');
-const { resolveToday } = require('./todos');
+const { resolveToday, userTime } = require('../services/userTime');
 const { ACCOUNT_SELECT, ownAccount, accountTag, splitToCents } = require('../services/storeAccounts');
 
 const isAuthenticated = (req, res, next) => {
@@ -44,20 +44,21 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     const mode = req.query.mode || 'All'; // 'All' | 'Cashout' | 'Marketplace'
     const dateParam = req.query.date || 'All Time';
 
-    // Compute date cutoff — use UTC midnight so items stored at 00:00:00Z on the
-    // boundary date are always included regardless of the server's local timezone.
-    const now = new Date();
-    const todayUTC = now.toISOString().slice(0, 10); // "YYYY-MM-DD"
+    // Which day it is comes from the user's time zone (services/userTime.js), so
+    // YTD starts over at their midnight. The cutoffs are UTC midnights, so items
+    // stored at 00:00:00Z on the boundary date are always included: stored
+    // dates are calendar days and are never converted.
+    const { now, today } = await userTime(prisma, userId, { deviceToday: req.query.today });
     // "7 Days" is today and the 6 days before it, "30 Days" today and the 29
     // before it -- the same days the profit calendar draws. (It used to reach
     // back 7 / 30 whole days, which counted 8 / 31 days.)
     let dateFrom = null;
     if (dateParam === '7 Days') {
-      const d = new Date(todayUTC + 'T00:00:00.000Z');
+      const d = new Date(today + 'T00:00:00.000Z');
       d.setUTCDate(d.getUTCDate() - 6);
       dateFrom = d;
     } else if (dateParam === '30 Days') {
-      const d = new Date(todayUTC + 'T00:00:00.000Z');
+      const d = new Date(today + 'T00:00:00.000Z');
       d.setUTCDate(d.getUTCDate() - 29);
       dateFrom = d;
     } else if (dateParam === 'YTD') {
@@ -75,7 +76,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
       dateTo.setUTCDate(dateTo.getUTCDate() + 1);
       customDays = Math.round((dateTo - dateFrom) / (24 * 60 * 60 * 1000));
     }
-    const windowEndKey = isCustom ? req.query.to : todayUTC;
+    const windowEndKey = isCustom ? req.query.to : today;
     const inWindow = (gte) => (dateTo ? { gte, lt: dateTo } : { gte });
 
     // Fetch inventory (purchase-date filtered) and sales (sale-date/platform filtered)
@@ -795,7 +796,7 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
     });
     const calendarDays = Array.from(calendarByDay.values()).sort((a, b) => a.date.localeCompare(b.date));
     const profitCalendar = {
-      from: dateFrom ? dateKey(dateFrom) : (calendarDays[0]?.date ?? todayUTC),
+      from: dateFrom ? dateKey(dateFrom) : (calendarDays[0]?.date ?? today),
       to: windowEndKey,
       days: calendarDays.map(d => ({
         date: d.date,
@@ -882,7 +883,8 @@ router.get('/dashboard', isAuthenticated, validateQuery(analyticsDashboardQuery)
 router.get('/cashflow/period', isAuthenticated, validateQuery(analyticsDashboardQuery), async (req, res, next) => {
   try {
     const { date, from, to } = req.query;
-    res.json(await computeCashFlowPeriod(prisma, req.user.id, { date: date || '30 Days', from, to }));
+    const { now } = await userTime(prisma, req.user.id, { deviceToday: req.query.today });
+    res.json(await computeCashFlowPeriod(prisma, req.user.id, { date: date || '30 Days', from, to }, now));
   } catch (err) {
     next(err);
   }

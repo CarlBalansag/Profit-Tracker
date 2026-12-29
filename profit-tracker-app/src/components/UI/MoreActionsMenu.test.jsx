@@ -170,7 +170,7 @@ describe('MoreActionsMenu', () => {
   });
 
   // The already-known-status correction keeps its original single-dropdown form.
-  it('leaves the ordinary Correct Workflow Step form unchanged', async () => {
+  it('the ordinary Correct Workflow Step form asks for the payment with Paid', async () => {
     renderMenu(sale, 'sale');
     openMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Correct Workflow Step…' }));
@@ -178,10 +178,14 @@ describe('MoreActionsMenu', () => {
     await screen.findByRole('dialog', { name: 'Correct Workflow Step' });
     expect(screen.queryByLabelText('What kind of sale was this?')).toBeNull();
     fireEvent.change(screen.getByLabelText('Workflow step'), { target: { value: 'PAID' } });
+    // Paid asks for the payment before it can be saved.
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
+    fireEvent.change(screen.getByLabelText('Payment date'), { target: { value: '2026-12-20' } });
+    fireEvent.change(screen.getByLabelText('Amount received ($)'), { target: { value: '99.5' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledOnce());
-    expect(JSON.parse(mocks.apiFetch.mock.calls[0][1].body)).toEqual({ workflow_status: 'PAID' });
+    expect(JSON.parse(mocks.apiFetch.mock.calls[0][1].body)).toEqual({ workflow_status: 'PAID', paid_date: '2026-12-20', amount: 99.5 });
   });
 
   it('keeps the dialog open when the action fails', async () => {

@@ -16,8 +16,8 @@ export const SCHEDULE_C_STEPS = [
   },
   {
     id: 'sc-tabs', view: 'overview', target: 'sc-tabs', placement: 'bottom',
-    title: 'Three views',
-    body: 'Tax estimate: how much tax you may owe and how much to save for it. Worksheet: your profit, the records behind it, and a to-do list. Year-end report: a clean summary to give a tax preparer. This tour visits all three.',
+    title: 'Four views',
+    body: 'Tax estimate: how much tax you may owe and how much to save for it. Worksheet: your profit, the records behind it, and a to-do list. Year-end check: missing dates and where the year ended. Year-end report: a clean summary to give a tax preparer. This tour visits all four.',
   },
   {
     id: 'sc-setup', view: 'overview', target: 'sc-setup', placement: 'bottom', optional: true,
@@ -93,6 +93,11 @@ export const SCHEDULE_C_STEPS = [
     id: 'sc-details', view: 'worksheet', target: 'sc-details', placement: 'top',
     title: 'The actual form lines',
     body: 'The same numbers line by line as they go on the IRS form, plus 1099-K forms, stock from before ProfitTracker and notes. For you or a tax preparer; open only what you need.',
+  },
+  {
+    id: 'sc-check', view: 'check', target: 'sc-tabs', placement: 'bottom',
+    title: 'Check the year before you file',
+    body: 'Lists paid sales with no payment date or amount, delivered sales with no delivery date, and which sales were still unpaid on December 31. Open a line to see each one and fix it there.',
   },
   {
     id: 'sc-report-status', view: 'reports', target: 'sc-report-status', placement: 'bottom',

@@ -78,7 +78,7 @@ describe('reopensRestoredSale', () => {
 describe('correct_status action', () => {
   it('refuses reopening a cancelled sale and changes nothing', async () => {
     expect((await act('cancel_sale')).status).toBe(200);
-    const res = await act('correct_status', { workflow_status: 'PAID' });
+    const res = await act('correct_status', { workflow_status: 'PAID', paid_date: '2026-11-20', amount: '100.00' });
     expect(res.status).toBe(409);
     expect(res.body.error).toMatch(/can't be reopened/);
     expect(sale().workflow_status).toBe('CANCELLED');
@@ -91,7 +91,7 @@ describe('correct_status action', () => {
     Object.assign(sale(), { workflow_status: 'RETURN_IN_PROGRESS' });
     expect((await act('mark_returned', { quantity: 1 })).status).toBe(200);
     expect(sale().workflow_status).toBe('RETURN_IN_PROGRESS');
-    expect((await act('correct_status', { workflow_status: 'PAID' })).status).toBe(200);
+    expect((await act('correct_status', { workflow_status: 'PAID', paid_date: '2026-11-20', amount: '100.00' })).status).toBe(200);
     expect(sale().workflow_status).toBe('PAID');
   });
 
@@ -106,9 +106,9 @@ describe('correct_status action', () => {
   });
 
   it('still corrects an active sale, and a cancelled sale with nothing restored', async () => {
-    expect((await act('correct_status', { workflow_status: 'PAID' })).status).toBe(200);
+    expect((await act('correct_status', { workflow_status: 'PAID', paid_date: '2026-11-20', amount: '100.00' })).status).toBe(200);
     Object.assign(sale(), { workflow_status: 'CANCELLED', status: 'CANCELLED', restored_qty: 0 });
-    expect((await act('correct_status', { workflow_status: 'PAID' })).status).toBe(200);
+    expect((await act('correct_status', { workflow_status: 'PAID', paid_date: '2026-11-20', amount: '100.00' })).status).toBe(200);
   });
 
   it('sends restored_qty with the purchase list, so status pickers can narrow their options', async () => {

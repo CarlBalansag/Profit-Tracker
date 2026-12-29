@@ -45,6 +45,10 @@ const bodySchema = z.object({
   tracking_number: z.string().trim().min(1, 'Tracking number is required').max(200),
   ids: z.array(z.string().uuid()).min(1, 'Pick at least one item').max(MAX_ITEMS),
   status: z.string().trim().min(1, 'Status is required').max(60),
+  // Paid only: the one payout that covers the package.
+  paid_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Payment date must be YYYY-MM-DD').optional(),
+  amount: z.string().regex(/^\d{1,10}(\.\d{1,2})?$/, 'Payment amount must be a dollar amount').optional(),
+  reference: z.string().trim().max(200).nullish(),
 }).strict();
 
 const requestError = (status, message) => Object.assign(new Error(message), { status });
@@ -71,6 +75,7 @@ function refusalFor(kind, record, status) {
     .find((entry) => entry.action === 'correct_status' && !entry.initial);
   if (!correct) return "Its status can't be changed from here";
   if (kind === 'sale') {
+    if (status === 'PAID' && record.paid_at) return 'Already has a payment recorded';
     const workflow = statusTransitions.SALE_STATUSES_BY_WORKFLOW[record.workflow_type]
       || statusTransitions.SALE_STATUSES_BY_WORKFLOW[statusTransitions.DEFAULT_SALE_WORKFLOW];
     if (![...workflow, ...statusTransitions.SALE_EXCEPTION_STATUSES].includes(status)) {
@@ -90,6 +95,50 @@ async function loadRecords(db, kind, userId, ids) {
   return db.sales.findMany({ where: { id: { in: ids }, inventory: { user_id: userId } }, include: { inventory: true } });
 }
 
+// The package's records, split into the ones that can take `status` and the
+// ones that stay, with why.
+async function sortRecords(db, { kind, userId, ids, key, status }) {
+  const records = await loadRecords(db, kind, userId, ids);
+  if (records.length !== ids.length) throw requestError(404, 'Not found or access denied');
+  const byId = new Map(records.map((record) => [record.id, record]));
+  const ordered = ids.map((id) => byId.get(id));
+  const stray = ordered.find((record) => !sharesTracking(record, key));
+  if (stray) throw requestError(400, `"${productNameOf(kind, stray)}" doesn't have this tracking number`);
+
+  const skipped = [];
+  const toChange = [];
+  for (const record of ordered) {
+    const reason = refusalFor(kind, record, status);
+    if (reason) skipped.push({ id: record.id, product_name: productNameOf(kind, record), reason });
+    else toChange.push(record);
+  }
+  return { toChange, skipped };
+}
+
+// Paid is a payment, not only a status: one payout, with its day and amount,
+// covers the package (markSalesPaid splits it and re-checks every sale).
+async function payPackage(prisma, { userId, ids, key, body, source }) {
+  if (!body.paid_date || !body.amount) throw requestError(400, statusTransitions.PAID_NEEDS_PAYMENT_MESSAGE);
+  const { toChange, skipped } = await sortRecords(prisma, { kind: 'sale', userId, ids, key, status: 'PAID' });
+  // The amount was worked out for the sales on screen. If one of them can't be
+  // paid any more, the rest must not be given its share.
+  if (skipped.length) throw requestError(409, `"${skipped[0].product_name}" can't be marked paid: ${skipped[0].reason}. Nothing was saved. Reload and try again.`);
+  const changed = toChange.map((record) => record.id);
+  // Required here: markSalesPaid isn't needed for any other status.
+  const { activity } = await require('./markSalesPaid').markSalesPaid({
+    client: prisma,
+    userId,
+    saleIds: changed,
+    payoutDate: new Date(`${body.paid_date}T12:00:00.000Z`),
+    payoutAmount: body.amount,
+    payoutReference: body.reference || null,
+    source,
+    fromAnyStep: true,
+    extra: { bulk_status: { tracking_number: body.tracking_number, status: 'PAID', count: changed.length } },
+  });
+  return { changed, skipped, activity };
+}
+
 /**
  * Applies `status` to every record in `ids` that can take it.
  * Returns { changed: [ids], skipped: [{ id, product_name, reason }], activity }.
@@ -107,24 +156,13 @@ async function changeStatusByTracking(prisma, { kind, userId, body, source = 'we
   }
   if (!knownStatuses(kind).includes(status)) throw requestError(400, 'A valid status is required');
 
+  if (kind === 'sale' && status === 'PAID') return payPackage(prisma, { userId, ids, key, body: parsed.data, source });
+
   const { model, field, recordType } = KINDS[kind];
 
   return prisma.$transaction(async (tx) => {
     // Read inside the transaction so the decisions and the writes see the same rows.
-    const records = await loadRecords(tx, kind, userId, ids);
-    if (records.length !== ids.length) throw requestError(404, 'Not found or access denied');
-    const byId = new Map(records.map((record) => [record.id, record]));
-    const ordered = ids.map((id) => byId.get(id));
-    const stray = ordered.find((record) => !sharesTracking(record, key));
-    if (stray) throw requestError(400, `"${productNameOf(kind, stray)}" doesn't have this tracking number`);
-
-    const skipped = [];
-    const toChange = [];
-    for (const record of ordered) {
-      const reason = refusalFor(kind, record, status);
-      if (reason) skipped.push({ id: record.id, product_name: productNameOf(kind, record), reason });
-      else toChange.push(record);
-    }
+    const { toChange, skipped } = await sortRecords(tx, { kind, userId, ids, key, status });
     if (!toChange.length) return { changed: [], skipped, activity: null };
 
     const names = [...new Set(toChange.map((record) => productNameOf(kind, record)))];

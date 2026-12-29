@@ -20,6 +20,7 @@ import { CardPageContext, usePlayfulMotion, useWidth } from '../components/Credi
 import { balanceText, dueText, money } from '../components/CreditCard/format';
 import { artCatalogIds } from '../utils/cardArtwork';
 import { SORTS, buildCards, loadCardPage, rankForStore, saveCardPage, sortCards, storeSuggestions } from '../utils/cardWallet';
+import { localToday } from '../utils/returnWindow';
 import './CreditCard.css';
 
 const MotionSpan = motion.span;
@@ -31,6 +32,7 @@ const VIEWS = [
 ];
 
 const toMonthKey = (date) => `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+const thisMonth = () => localToday().slice(0, 7);
 const monthDate = (key, delta = 0) => {
   const [y, m] = key.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1 + delta, 1));
@@ -84,13 +86,13 @@ function ViewSwitch({ view, onView }) {
 }
 
 function CreditCard() {
-  const [selectedMonth, setSelectedMonth] = useState(() => toMonthKey(new Date()));
+  const [selectedMonth, setSelectedMonth] = useState(() => thisMonth());
   const { data, isLoading, isLoadingError, refetch } = useCreditCard(selectedMonth);
   const { data: methods } = usePaymentMethods();
   const { data: paid } = usePaidBills();
   const { data: platforms } = usePlatforms();
   // The next bills always; a past month's own when one is chosen.
-  const pastMonth = selectedMonth === toMonthKey(new Date()) ? null : selectedMonth;
+  const pastMonth = selectedMonth === thisMonth() ? null : selectedMonth;
   const { data: nextBills } = useCardBills();
   const { data: monthBills } = useCardBills(pastMonth);
   const { data: faces } = useCardFaces(useMemo(() => artCatalogIds(methods), [methods]));
@@ -125,7 +127,7 @@ function CreditCard() {
   if (isLoadingError) return <LoadError title="Credit Card" what="your credit cards" onRetry={() => refetch()} />;
 
   const monthLabel = monthKeyToLabel(selectedMonth);
-  const isCurrentMonth = selectedMonth === toMonthKey(new Date());
+  const isCurrentMonth = selectedMonth === thisMonth();
   // The chosen card; before one is chosen, the best one for the store, else the
   // first with spend this month.
   const active = shown.find((c) => c.id === activeId) ?? (searching ? shown[0] : shown.find((c) => c.spend > 0) ?? shown[0]);

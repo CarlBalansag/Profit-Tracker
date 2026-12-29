@@ -42,11 +42,11 @@ describe('partial API updates', () => {
   });
 
   it('does not overwrite sale money or quantity when changing only status', async () => {
-    const response = await update(`/api/sales/${harness.ids.sale}`, { status: 'PAID' });
+    const response = await update(`/api/sales/${harness.ids.sale}`, { status: 'AUTHENTICATION' });
 
     expect(response.status).toBe(200);
     expect(harness.db.sales[0]).toMatchObject({
-      status: 'PAID',
+      status: 'AUTHENTICATION',
       quantity: 2,
       commission_fee: 15,
       sale_shipping: 12,

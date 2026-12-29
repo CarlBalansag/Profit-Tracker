@@ -115,6 +115,26 @@ describe('GroupStatusChange', () => {
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
+  it('Paid opens the payment form with the package total, and sends one payout', async () => {
+    const records = [
+      sale('a', { unit_price: 10.1, commission_fee: 0.2 }),
+      sale('b', { unit_price: 20.2 }),
+      sale('c', { unit_price: 5, paid_at: '2026-12-01', paid_amount: 5 }),
+    ];
+    render(<GroupStatusChange records={records} kind="sale" trackingNumber="TRACK1" />);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'PAID' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Change all to Paid' }));
+    const dialog = screen.getByRole('dialog', { name: 'Mark Paid' });
+    expect(dialog.textContent).toContain('One payout for 2 sales with this tracking, split between them. 1 stays as it is.');
+    expect(within(dialog).getByLabelText('Amount received').value).toBe('30.10');
+    fireEvent.change(within(dialog).getByLabelText('Payment date'), { target: { value: '2026-12-20' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record Payment' }));
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(mocks.apiFetch.mock.calls[0][1].body)).toEqual({
+      tracking_number: 'TRACK1', ids: ['a', 'b'], status: 'PAID', paid_date: '2026-12-20', amount: '30.10', reference: null,
+    });
+  });
+
   it('uses the purchase route for purchases', async () => {
     const purchase = (id) => ({ id, receiving_status: 'INBOUND', product_name: id, allowed_actions: [correct] });
     render(<GroupStatusChange records={[purchase('p1'), purchase('p2')]} kind="inventory" trackingNumber="TRACK1" />);

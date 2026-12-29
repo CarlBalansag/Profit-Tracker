@@ -292,6 +292,8 @@ const updateSale = z.object({
   sale_shipping_payment_method_id: id,
   sale_date: optionalDateString,
   payout_date: nullableOptionalDateString,
+  // The day it reached the buyer, for a sale delivered with no date recorded.
+  delivered_at: calendarDate.optional(),
   status: saleStatus,
   taxable: optionalBoolish,
   sale_tax_collected: decimalAmount({ optional: true }),
@@ -517,6 +519,8 @@ const analyticsDashboardQuery = z.object({
   // Custom: the first and last day to include (UTC days, both inclusive).
   from: calendarDate.optional(),
   to: calendarDate.optional(),
+  // The device's date, for a user with no saved time zone (services/userTime.js).
+  today: z.string().optional(),
 }).superRefine((query, ctx) => {
   if (query.date !== 'Custom') return;
   if (!query.from || !query.to) {

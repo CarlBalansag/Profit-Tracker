@@ -41,7 +41,11 @@ function needsPayoutBackfill(sale) {
   return !sale.workflow_status && LEGACY_PAID.has(String(sale.status || '').toUpperCase());
 }
 
-const isPayable = (sale) => statusTransitions.isActionAllowed(sale, 'sale', 'mark_paid') || needsPayoutBackfill(sale);
+// Paid with a date but no amount: the amount can still be added.
+const needsAmount = (sale) => Boolean(sale.paid_at) && (sale.paid_amount === null || sale.paid_amount === undefined)
+  && LEGACY_PAID.has(String(sale.workflow_status || sale.status || '').toUpperCase());
+
+const isPayable = (sale) => statusTransitions.isActionAllowed(sale, 'sale', 'mark_paid') || needsPayoutBackfill(sale) || needsAmount(sale);
 
 // Steps a sale can be moved straight to Completed from (the Dashboard
 // pipeline's Completed option): any step of a normal path but Paid itself.
@@ -83,6 +87,15 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
       throw requestError(409, `Sale(s) not eligible for mark_paid in their current status: ${notPayable.map((s) => s.id).join(', ')}`);
     }
 
+    // Adding an amount to a payment already on record must not move it to
+    // another day (or tax year) by accident: only a person changing that one
+    // sale in the app can.
+    const day = (d) => new Date(d).toISOString().slice(0, 10);
+    const moved = sales.find((s) => s.paid_at && day(s.paid_at) !== day(payoutDate || new Date()));
+    if (moved && !(source === 'web' && sales.length === 1)) {
+      throw requestError(409, `"${moved.inventory.product_name}" already has a payment dated ${day(moved.paid_at)}. Add its amount on its own, with that date.`);
+    }
+
     // Preserve the order the caller asked for, not the DB's return order, so
     // the response lines up with sale_ids and rounding remainders always land
     // on the same (last) sale for a given request.
@@ -113,7 +126,8 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
         const data = {
           paid_at: payoutDate || now,
           paid_amount: paidAmount.toNumber(),
-          paid_reference: payoutReference || null,
+          // Adding the amount to a sale paid earlier keeps its reference.
+          paid_reference: payoutReference || (sale.paid_at ? sale.paid_reference : null) || null,
           payout_account: payoutAccount || sale.payout_account || paidTo.get(sale.platform_id) || null,
           payout_short_amount: shortfall.gt(0) ? shortfall.toNumber() : null,
         };

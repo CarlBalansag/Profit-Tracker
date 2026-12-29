@@ -535,7 +535,7 @@ describe('applyTransition — sale', () => {
       // statuses are valid, exactly as it did before this change.
       const unknown = seedSale({ workflow_type: null, workflow_status: null });
       await expect(run('sale', unknown, 'correct_status', { workflow_status: 'SCANNED_IN' })).rejects.toThrow(/valid workflow status/);
-      expect((await run('sale', unknown, 'correct_status', { workflow_status: 'PAID' })).to).toBe('PAID');
+      expect((await run('sale', unknown, 'correct_status', { workflow_status: 'PAID', paid_at: new Date('2026-11-20T12:00:00Z'), paid_amount: '288.00' })).to).toBe('PAID');
       expect(harness.db.sales[0].workflow_type).toBeNull();
     });
   });

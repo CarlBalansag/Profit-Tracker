@@ -5,11 +5,14 @@ import ConfirmDialog from './ConfirmDialog';
 import ActionFormModal from './ActionFormModal';
 import RefundModal from './RefundModal';
 import CancelPurchaseDialog from './CancelPurchaseDialog';
+import MarkPaidModal from './MarkPaidModal';
 import { actionForStatus, actionNeedsFormFields, consequenceFor } from '../../data/statusActions';
 
 /**
- * What a status dropdown opens when Cancelled, Returned or Disputed is picked:
- * the action that does the work, never the bare label.
+ * What a status dropdown opens when Cancelled, Returned, Disputed or (on an
+ * unpaid sale) Paid is picked: the action that does the work, never the bare
+ * label.
+ *   sale     -> Paid: the payment form, saved with the status
  *   sale     -> Cancel Sale, Mark Return Received (or Report Return), Report Dispute
  *   purchase -> Cancel (asks if you were charged), or the refund form
  *
@@ -53,6 +56,20 @@ const StatusActionDialog = ({ request, onClose, onDone }) => {
     if (updated) onDone?.(updated);
   };
 
+  if (plan.payment) {
+    return (
+      <MarkPaidModal
+        open
+        sale={record}
+        busy={busy}
+        onSubmit={async (payment) => {
+          const updated = await runAction('correct_status', { workflow_status: 'PAID', ...payment }, { ...descriptor, label: 'Mark Paid' });
+          if (updated) onDone?.(updated);
+        }}
+        onClose={onClose}
+      />
+    );
+  }
   if (descriptor.action === 'cancel' && kind === 'inventory') {
     return <CancelPurchaseDialog open record={record} busy={busy} onChoose={(charged) => run({ charged })} onClose={onClose} />;
   }

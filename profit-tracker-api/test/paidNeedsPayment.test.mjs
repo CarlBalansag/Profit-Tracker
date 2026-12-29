@@ -1,0 +1,137 @@
+// A sale only becomes Paid with the day the money arrived and how much: every
+// path that can set the status is refused without them.
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
+
+const harness = createRequire(import.meta.url)('../../qa/harness.cjs');
+let server;
+let baseUrl;
+beforeAll(async () => {
+  server = harness.app().listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+afterAll(() => server.close());
+beforeEach(() => {
+  harness.reset();
+  Object.assign(sale(), { workflow_type: 'CASHOUT', workflow_status: 'WAITING_FOR_PAYMENT', status: 'SHIPPED_OUT', paid_at: null, paid_amount: null, payout_short_amount: null });
+});
+
+const sale = () => harness.db.sales[0];
+const send = async (method, path, body) => {
+  const response = await fetch(`${baseUrl}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return { status: response.status, body: await response.json() };
+};
+const correct = (body) => send('POST', `/api/sales/${sale().id}/actions/correct_status`, body);
+const NEEDS = 'Record the payment date and amount to mark a sale paid';
+const unpaid = () => expect(sale()).toMatchObject({ workflow_status: 'WAITING_FOR_PAYMENT', status: 'SHIPPED_OUT', paid_at: null, paid_amount: null });
+
+describe('correcting the status to Paid', () => {
+  it('is refused with no payment, or half of one', async () => {
+    expect(await correct({ workflow_status: 'PAID' })).toMatchObject({ status: 400, body: { error: NEEDS } });
+    expect((await correct({ workflow_status: 'PAID', paid_date: '2026-12-20' })).body.error).toBe('Payment amount is required');
+    expect((await correct({ workflow_status: 'PAID', amount: '273.00' })).body.error).toBe('Payment date is required');
+    unpaid();
+  });
+
+  it('records the payment with it, and one Undo takes both back', async () => {
+    const res = await correct({ workflow_status: 'PAID', paid_date: '2026-12-20', amount: '270.00', reference: 'X1' });
+    expect(res.status).toBe(200);
+    expect(sale()).toMatchObject({ workflow_status: 'PAID', paid_reference: 'X1' });
+    expect(Number(sale().paid_amount)).toBe(270);
+    expect(Number(sale().payout_short_amount)).toBe(3);
+    expect(new Date(sale().paid_at).toISOString()).toBe('2026-12-20T12:00:00.000Z');
+    expect((await send('POST', `/api/activity/${res.body.activity_id}/undo`, {})).status).toBe(200);
+    expect(sale()).toMatchObject({ workflow_status: 'WAITING_FOR_PAYMENT', paid_at: null, paid_amount: null });
+  });
+
+  it('a reopened sale with a complete payment goes back to Paid as it was', async () => {
+    Object.assign(sale(), { paid_at: new Date('2026-12-01T12:00:00Z'), paid_amount: 273 });
+    expect((await correct({ workflow_status: 'PAID' })).status).toBe(200);
+    expect(Number(sale().paid_amount)).toBe(273);
+  });
+
+  it('a payment sent with any other status is not saved', async () => {
+    expect((await correct({ workflow_status: 'SCANNED_IN', paid_date: '2026-12-20', amount: '270.00' })).status).toBe(200);
+    expect(sale()).toMatchObject({ workflow_status: 'SCANNED_IN', paid_at: null, paid_amount: null });
+  });
+});
+
+describe('the edit and add forms', () => {
+  it('refuse Paid and Completed in both edits, and accept an untouched paid sale', async () => {
+    for (const status of ['PAID', 'COMPLETED']) {
+      expect((await send('PUT', `/api/sales/${sale().id}`, { status })).body.error).toBe(NEEDS);
+      const edit = await send('PUT', `/api/inventory/${sale().inventory_id}/transaction`, { inventory: {}, sales: [{ id: sale().id, status }] });
+      expect([status, edit.status, edit.body.error]).toEqual([status, 400, NEEDS]);
+    }
+    const step = await send('PUT', `/api/inventory/${sale().inventory_id}/transaction`, { inventory: {}, sales: [{ id: sale().id, workflow_status: 'PAID' }] });
+    expect(step.body.error).toBe(NEEDS);
+    unpaid();
+    Object.assign(sale(), { status: 'PAID', workflow_status: 'PAID' }); // from before this rule
+    expect((await send('PUT', `/api/sales/${sale().id}`, { status: 'PAID' })).status).toBe(200);
+  });
+
+  it('refuse a new sale that starts out paid', async () => {
+    const count = harness.db.sales.length;
+    for (const status of ['PAID', 'COMPLETED']) {
+      const res = await send('POST', '/api/sales', { inventory_id: sale().inventory_id, quantity: 1, unit_price: '10.00', status });
+      expect([status, res.status, res.body.error]).toEqual([status, 400, NEEDS]);
+    }
+    expect(harness.db.sales).toHaveLength(count);
+  });
+});
+
+describe('changing a whole package to Paid', () => {
+  const TRACKING = '1Z999AA10123456784';
+  const pack = (body) => send('POST', '/api/sales/tracking-status', { tracking_number: TRACKING, ids: harness.db.sales.filter((s) => s.tracking_number === TRACKING).map((s) => s.id), status: 'PAID', ...body });
+  beforeEach(() => {
+    sale().tracking_number = TRACKING;
+    harness.db.sales.push({ ...structuredClone(sale()), id: randomUUID() });
+    harness.db.sales.push({ ...structuredClone(sale()), id: randomUUID(), paid_at: new Date('2026-12-01T12:00:00Z'), paid_amount: 5 });
+  });
+
+  it('needs the date and the amount', async () => {
+    expect((await pack({})).body.error).toBe(NEEDS);
+    expect((await pack({ paid_date: '2026-12-20' })).status).toBe(400);
+    expect((await pack({ amount: '10.00' })).status).toBe(400);
+    unpaid();
+  });
+
+  it('saves nothing when a sale in it was paid meanwhile', async () => {
+    const res = await pack({ paid_date: '2026-12-20', amount: '500.01' });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/Already has a payment recorded/);
+    unpaid();
+  });
+
+  it('splits one payout over the sales it is for, to the cent', async () => {
+    const res = await pack({ paid_date: '2026-12-20', amount: '500.01', ids: harness.db.sales.filter((s) => s.tracking_number === TRACKING && !s.paid_at).map((s) => s.id) });
+    expect(res.status).toBe(200);
+    expect(res.body.changed).toHaveLength(2);
+    expect(res.body.skipped).toEqual([]);
+    const paid = harness.db.sales.filter((s) => res.body.changed.includes(s.id));
+    expect(paid.reduce((cents, s) => cents + Math.round(Number(s.paid_amount) * 100), 0)).toBe(50001);
+    for (const s of paid) expect(s.workflow_status).toBe('PAID');
+    expect(harness.db.sales.at(-1).paid_amount).toBe(5);
+    expect(res.body.activity_id).toBeTruthy();
+  });
+});
+
+describe('adding an amount to a payment that has only its date', () => {
+  const { markSalesPaid } = require('../services/markSalesPaid');
+  beforeEach(() => Object.assign(sale(), { status: 'PAID', workflow_status: 'PAID', paid_at: new Date('2025-12-28T12:00:00Z'), paid_amount: null }));
+  const add = (day, source) => markSalesPaid({ userId: harness.ids.user, saleIds: [sale().id], payoutDate: new Date(`${day}T12:00:00Z`), payoutAmount: '50.00', source });
+
+  it('never moves the payment to another day for an assistant', async () => {
+    await expect(add('2026-01-09', 'assistant')).rejects.toMatchObject({ status: 409, message: expect.stringContaining('2025-12-28') });
+    expect(sale().paid_amount).toBe(null);
+    await add('2025-12-28', 'assistant');
+    expect(Number(sale().paid_amount)).toBe(50);
+  });
+
+  it('lets a person correct the day of one sale', async () => {
+    await add('2025-12-27', 'web');
+    expect(new Date(sale().paid_at).toISOString().slice(0, 10)).toBe('2025-12-27');
+  });
+});
