@@ -18,6 +18,15 @@
 
 export const AI_GUIDE_UPDATES = [
   {
+    version: '1.75',
+    date: '2026-12-31',
+    notes: [
+      'mark_sale_paid also takes a PAID sale that has a payment date but no amount, only with that same payout_date; with another date it is refused. Ask the user what arrived, don’t assume the expected payout.',
+      'list_card_bills has two more statuses for bills with nothing recorded, both counted in totals (count_assumed_paid, count_nothing_owed). "assumed_paid": nothing was ever recorded on the card up to that bill and it is more than 5 days past due, so its reselling charges are taken as paid (reselling_remaining 0); say it is assumed, not confirmed. "nothing_owed": no reselling charges on it; the card may still have a personal balance. "unpaid" now means reselling charges are still open.',
+      'Today, YTD, return_days_left and default dates follow the user’s saved time zone, not UTC.',
+    ],
+  },
+  {
     version: '1.74',
     date: '2026-12-27',
     notes: [
@@ -199,7 +208,7 @@ GROUND RULES
 - Before any tool that changes data, tell the user exactly what you will record and wait for their OK. Read-only tools are always fine.
 - Every add/edit returns an activity_id. Keep it: undo_activity can reverse that change for 30 days.
 - Never invent ids. Get them from list_*, search or find_records.
-- Dates are YYYY-MM-DD. Money is in dollars.
+- Dates are YYYY-MM-DD. Money is in dollars. "Today", YTD and default dates follow the user's saved time zone.
 - Before adding a purchase, sale or expense, run find_records (order number, tracking number, product name, or an expense's vendor or amount) so you don't create a duplicate.
 - add_purchase, add_sale, add_multi_item_purchase and add_multi_item_sale take request_id: make a new UUID for each thing you mean to save. If a call times out or you are not sure it went through, send it again with the same request_id: it is never saved twice, and the first answer comes back with repeated: true.
 - Calls are limited per API key (about 1,200 in any 15 minutes). A call refused with "Too many requests from this API key" saved nothing: wait a few minutes, then repeat it. Don't retry in a tight loop, and prefer one find_records or list call over many single lookups.
