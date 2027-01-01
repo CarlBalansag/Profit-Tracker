@@ -250,3 +250,16 @@ describe('a label logged as two expenses', () => {
     expect(await flagged([expense('one', 30), expense('a', 17.1), expense('b', 12.9)], near)).toEqual(['one']);
   });
 });
+
+describe('year-end check: expenses still to sort out', () => {
+  it('lists the year’s unreviewed and possibly duplicated expenses only', async () => {
+    const expense = (id, day, amount = 12.5) => ({ id, name: 'Boxes', amount, category: 'Supplies', date: noon(day), tax_details: null });
+    const worksheet = await expenseWorksheet([expense('a', '2026-03-01'), expense('b', '2026-03-01'), { ...expense('next', '2027-03-01'), tax_details: { paid_date: '2027-03-01' } }], 2026, [], []);
+    const books = scheduleCBooks({ inventories: [], year: 2026, worksheet });
+    const { lines } = buildYearEndCheck({ year: 2026, inventories: [], worksheet, books, time: clock('2027-02-01') });
+    const line = (key) => lines.find((l) => l.key === key);
+    expect(line('unreviewed_expenses')).toMatchObject({ count: 2, amount: '25.00' });
+    expect(line('unreviewed_expenses').records.map((r) => r.expense_id)).toEqual(['a', 'b']);
+    expect(line('duplicate_expenses').count).toBeGreaterThan(0);
+  });
+});

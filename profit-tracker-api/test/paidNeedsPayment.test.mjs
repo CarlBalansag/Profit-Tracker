@@ -135,3 +135,82 @@ describe('adding an amount to a payment that has only its date', () => {
     expect(new Date(sale().paid_at).toISOString().slice(0, 10)).toBe('2025-12-27');
   });
 });
+
+describe('a package payment stays inside the package and undoes as one', () => {
+  const TRACKING = '1Z999AA10123456784';
+  const pack = (ids) => send('POST', '/api/sales/tracking-status', { tracking_number: TRACKING, ids, status: 'PAID', paid_date: '2026-12-20', amount: '546.00' });
+  beforeEach(() => {
+    sale().tracking_number = TRACKING;
+    harness.db.sales.push({ ...structuredClone(sale()), id: randomUUID() });
+  });
+
+  it('pays nothing when one id is another user’s sale, or has another tracking number', async () => {
+    const mine = harness.db.sales.map((s) => s.id);
+    const theirs = { ...structuredClone(harness.db.inventory[0]), id: randomUUID(), user_id: harness.ids.other };
+    harness.db.inventory.push(theirs);
+    harness.db.sales.push({ ...structuredClone(sale()), id: randomUUID(), inventory_id: theirs.id });
+    expect((await pack([...mine, harness.db.sales.at(-1).id])).status).toBe(404);
+    const stray = { ...structuredClone(sale()), id: randomUUID(), tracking_number: 'OTHERBOX' };
+    harness.db.sales.push(stray);
+    expect((await pack([...mine, stray.id])).status).toBe(400);
+    expect(harness.db.sales.filter((s) => s.paid_at || s.paid_amount !== null)).toEqual([]);
+  });
+
+  it('one Undo takes the payment off every sale in it', async () => {
+    const res = await pack(harness.db.sales.map((s) => s.id));
+    expect(res.status).toBe(200);
+    expect(harness.db.sales.map((s) => Number(s.paid_amount))).toEqual([273, 273]);
+    expect((await send('POST', `/api/activity/${res.body.activity_id}/undo`, {})).status).toBe(200);
+    for (const s of harness.db.sales) expect(s).toMatchObject({ workflow_status: 'WAITING_FOR_PAYMENT', paid_at: null, paid_amount: null });
+  });
+});
+
+describe('a sale reopened with part of its payment on record', () => {
+  it('needs the amount when only the date is there', async () => {
+    Object.assign(sale(), { paid_at: new Date('2026-12-01T12:00:00Z'), paid_amount: null });
+    expect(await correct({ workflow_status: 'PAID' })).toMatchObject({ status: 400, body: { error: NEEDS } });
+    expect(sale().workflow_status).toBe('WAITING_FOR_PAYMENT');
+  });
+
+  it('a complete payment of $0 counts as a payment', async () => {
+    Object.assign(sale(), { paid_at: new Date('2026-12-01T12:00:00Z'), paid_amount: 0 });
+    expect((await correct({ workflow_status: 'PAID' })).status).toBe(200);
+    expect(Number(sale().paid_amount)).toBe(0);
+  });
+
+  it('paying the expected amount or more settles an earlier short pay', async () => {
+    sale().payout_short_amount = 3;
+    expect((await correct({ workflow_status: 'PAID', paid_date: '2026-12-20', amount: '280.00' })).status).toBe(200);
+    expect(sale().payout_short_amount).toBe(null);
+  });
+});
+
+describe('the transaction edit form cannot add a sale that starts out paid', () => {
+  it('refuses it and changes neither the stock nor the sales', async () => {
+    const before = structuredClone({ sales: harness.db.sales, inventory: harness.db.inventory });
+    const res = await send('PUT', `/api/inventory/${sale().inventory_id}/transaction`, {
+      inventory: {}, sales: [], newSale: { quantity: 1, unit_price: '10.00', status: 'PAID' },
+    });
+    expect([res.status, res.body.error]).toEqual([400, NEEDS]);
+    expect({ sales: harness.db.sales, inventory: harness.db.inventory }).toEqual(before);
+  });
+});
+
+describe('adding amounts to several payments at once', () => {
+  const { markSalesPaid } = require('../services/markSalesPaid');
+  const pay = (day, extra) => markSalesPaid({ userId: harness.ids.user, saleIds: harness.db.sales.map((s) => s.id), payoutDate: new Date(`${day}T12:00:00Z`), payoutAmount: '546.00', ...extra });
+  beforeEach(() => {
+    Object.assign(sale(), { status: 'PAID', workflow_status: 'PAID', paid_at: new Date('2025-12-28T12:00:00Z'), paid_amount: null, paid_reference: 'OLD-REF' });
+    harness.db.sales.push({ ...structuredClone(sale()), id: randomUUID() });
+  });
+
+  it('refuses another day even from the app, and saves none of them', async () => {
+    await expect(pay('2026-01-09', { source: 'web' })).rejects.toMatchObject({ status: 409 });
+    expect(harness.db.sales.map((s) => s.paid_amount)).toEqual([null, null]);
+  });
+
+  it('on the same day adds the amounts and keeps each reference', async () => {
+    await pay('2025-12-28', { source: 'assistant' });
+    expect(harness.db.sales.map((s) => [Number(s.paid_amount), s.paid_reference])).toEqual([[273, 'OLD-REF'], [273, 'OLD-REF']]);
+  });
+});

@@ -122,3 +122,15 @@ describe('Edit Transaction: sale tracking, boxes, type and payment', () => {
     expect(screen.getByText(/into Business Checking/)).toBeInTheDocument();
   });
 });
+
+describe('Edit Transaction: picking Paid', () => {
+  it('opens the payment form instead of saving the label', async () => {
+    await openModal({ workflow_status: 'WAITING_FOR_PAYMENT', allowed_actions: [{ action: 'correct_status' }] });
+    fireEvent.change(screen.getByLabelText('Sale Status'), { target: { value: 'PAID' } });
+    const dialog = await screen.findByRole('dialog', { name: 'Mark Paid' });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByLabelText('Amount received')).toHaveValue(140);
+    expect(screen.getByLabelText('Sale Status')).toHaveValue('WAITING_FOR_PAYMENT');
+    expect(callsTo('/api/inventory/purchase/transaction')).toHaveLength(0);
+  });
+});

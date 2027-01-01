@@ -97,3 +97,30 @@ describe('POST /api/sales/batch', () => {
     expect([first, second].map((s) => [s.workflow_status, Number(s.paid_amount)])).toEqual([['PAID', 83], ['PAID', 60]]);
   });
 });
+
+describe('a sale group only becomes Paid with its payment', () => {
+  const complete = async (id) => { const r = await fetch(`${baseUrl}/api/sales/${id}/complete`); return { status: r.status, body: await r.json() }; };
+
+  it('saves no item when the several-item sale is sent as paid', async () => {
+    const before = [db.sales.length, stock(ids.inventory), stock(SECOND)];
+    const res = await post('/api/sales/batch', { items: [line(ids.inventory, { status: 'PAID' }), line(SECOND, { status: 'PAID' })] });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('Record the payment date and amount to mark a sale paid');
+    expect([db.sales.length, stock(ids.inventory), stock(SECOND)]).toEqual(before);
+  });
+
+  it('the Completed form expects the unpaid items together, and leaves a paid one out', async () => {
+    const { body } = await post('/api/sales/batch', { items: [line(ids.inventory), line(SECOND, { unit_price: '60.00', commission_fee: 0, sale_shipping: 0 })] });
+    const [first, second] = groupSales(body.sale_group_id);
+    expect(await complete(first.id)).toEqual({ status: 200, body: { expected: '143.00', count: 2 } });
+    Object.assign(second, { workflow_status: 'PAID', status: 'PAID', paid_at: new Date('2026-11-30T12:00:00Z'), paid_amount: 60 });
+    expect(await complete(first.id)).toEqual({ status: 200, body: { expected: '83.00', count: 1 } });
+  });
+
+  it('does not show another user’s sale', async () => {
+    const { body } = await post('/api/sales/batch', { items: [line(ids.inventory), line(SECOND)] });
+    const [first] = groupSales(body.sale_group_id);
+    db.inventory.find((i) => i.id === first.inventory_id).user_id = ids.other;
+    expect((await complete(first.id)).status).toBe(404);
+  });
+});
