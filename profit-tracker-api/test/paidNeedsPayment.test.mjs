@@ -214,3 +214,24 @@ describe('adding amounts to several payments at once', () => {
     expect(harness.db.sales.map((s) => [Number(s.paid_amount), s.paid_reference])).toEqual([[273, 'OLD-REF'], [273, 'OLD-REF']]);
   });
 });
+
+describe('the payment date must be a real day', () => {
+  it.each(['2026-02-30', '2026-13-01'])('refuses %s for a package and for Completed, and saves nothing', async (paid_date) => {
+    sale().tracking_number = '1Z999AA10123456784';
+    const pack = await send('POST', '/api/sales/tracking-status', { tracking_number: '1Z999AA10123456784', ids: [sale().id], status: 'PAID', paid_date, amount: '1.00' });
+    const complete = await send('POST', `/api/sales/${sale().id}/complete`, { paid_date, amount: '1.00' });
+    expect([pack.status, complete.status]).toEqual([400, 400]);
+    expect(sale()).toMatchObject({ workflow_status: 'WAITING_FOR_PAYMENT', paid_at: null, paid_amount: null });
+  });
+});
+
+describe('a reopened sale that still has its payment, paid again with others', () => {
+  it('is refused, and told to change that payment, not to add an amount', async () => {
+    Object.assign(sale(), { paid_at: new Date('2026-12-01T12:00:00Z'), paid_amount: 50 });
+    harness.db.sales.push({ ...structuredClone(sale()), id: randomUUID(), paid_at: null, paid_amount: null });
+    const { markSalesPaid } = require('../services/markSalesPaid');
+    await expect(markSalesPaid({ userId: harness.ids.user, saleIds: harness.db.sales.map((s) => s.id), payoutDate: new Date('2026-12-20T12:00:00Z'), payoutAmount: '100.00' }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringContaining('Change that payment on its own first.') });
+    expect(harness.db.sales.map((s) => s.paid_amount)).toEqual([50, null]);
+  });
+});

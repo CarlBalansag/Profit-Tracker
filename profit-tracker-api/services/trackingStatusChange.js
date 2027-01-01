@@ -18,6 +18,7 @@
 //   - One Activity entry with one Undo for the whole batch (trackChange).
 
 const { z } = require('zod');
+const { calendarDate } = require('../validation/schemas');
 const statusTransitions = require('./statusTransitions');
 const activityLog = require('./activityLog');
 
@@ -46,7 +47,7 @@ const bodySchema = z.object({
   ids: z.array(z.string().uuid()).min(1, 'Pick at least one item').max(MAX_ITEMS),
   status: z.string().trim().min(1, 'Status is required').max(60),
   // Paid only: the one payout that covers the package.
-  paid_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Payment date must be YYYY-MM-DD').optional(),
+  paid_date: calendarDate.optional(),
   amount: z.string().regex(/^\d{1,10}(\.\d{1,2})?$/, 'Payment amount must be a dollar amount').optional(),
   reference: z.string().trim().max(200).nullish(),
 }).strict();
