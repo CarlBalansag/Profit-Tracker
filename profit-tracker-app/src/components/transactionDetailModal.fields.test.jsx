@@ -14,7 +14,7 @@ vi.mock('../hooks/useApi', () => ({
   useRefunds: () => ({ data: [], isLoading: false }),
   useRefundMutations: () => ({ add: { mutateAsync: vi.fn(), isPending: false }, remove: { mutateAsync: vi.fn(), isPending: false } }),
   apiFetch: mocks.apiFetch,
-  useInvalidate: () => ({ all: vi.fn() }),
+  useInvalidate: () => ({ all: vi.fn(), inventory: vi.fn(), sales: vi.fn(), dashboard: vi.fn(), todos: vi.fn() }),
   useProductNote: () => ({ data: null }),
   useProductNoteMutations: () => ({ upsert: { mutate: vi.fn() }, remove: { mutate: vi.fn() } }),
 }));
@@ -132,5 +132,55 @@ describe('Edit Transaction: picking Paid', () => {
     expect(screen.getByLabelText('Amount received')).toHaveValue(140);
     expect(screen.getByLabelText('Sale Status')).toHaveValue('WAITING_FOR_PAYMENT');
     expect(callsTo('/api/inventory/purchase/transaction')).toHaveLength(0);
+  });
+});
+
+describe('Edit Transaction: recording a payment with other edits waiting', () => {
+  const waiting = { workflow_status: 'WAITING_FOR_PAYMENT', allowed_actions: [{ action: 'correct_status' }] };
+  const paid = { workflow_status: 'PAID', status: 'PAID', paid_at: '2026-12-20T12:00:00.000Z', paid_amount: '140' };
+  const pay = async () => {
+    mocks.apiFetch.mockImplementation(async (url, options) => (url === '/api/inventory/purchase' && !options?.method
+      ? json(purchase(paid)) : json({ id: 'sale', ...paid })));
+    fireEvent.change(screen.getByLabelText('Sale Status'), { target: { value: 'PAID' } });
+    fireEvent.change(await screen.findByLabelText('Payment date'), { target: { value: '2026-12-20' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record Payment' }));
+    await waitFor(() => expect(screen.getByLabelText('Sale Status')).toHaveValue('PAID'));
+  };
+
+  it('keeps them, shows the payment, and saves them with Update', async () => {
+    const onClose = await openModal(waiting);
+    fireEvent.change(screen.getByPlaceholderText('Product name'), { target: { value: 'Echo Dot Max' } });
+    fireEvent.change(screen.getByLabelText('Box 2 tracking number'), { target: { value: '387200000148' } });
+    await pay();
+    expect(screen.getByPlaceholderText('Product name')).toHaveValue('Echo Dot Max');
+    expect(screen.getByLabelText('Box 2 tracking number')).toHaveValue('387200000148');
+    expect(screen.getByText(/· \$140\.00/)).toBeInTheDocument();
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const body = JSON.parse(callsTo('/api/inventory/purchase/transaction')[0][1].body);
+    expect(body.inventory.product_name).toBe('Echo Dot Max');
+    expect(body.sales[0].extra_tracking_numbers).toEqual(['387200000148']);
+    // The payment is already saved: Update must not send a status over it.
+    expect(body.sales[0]).not.toHaveProperty('workflow_status');
+  });
+
+  it('the payment wins over a different step picked before it', async () => {
+    const onClose = await openModal(waiting);
+    fireEvent.change(screen.getByLabelText('Sale Status'), { target: { value: 'SCANNED_IN' } });
+    await pay();
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(JSON.parse(callsTo('/api/inventory/purchase/transaction')[0][1].body).sales[0]).not.toHaveProperty('workflow_status');
+  });
+
+  it('Escape closes only the payment form', async () => {
+    const onClose = await openModal(waiting);
+    fireEvent.change(screen.getByLabelText('Sale Status'), { target: { value: 'PAID' } });
+    await screen.findByRole('dialog', { name: 'Mark Paid' });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Mark Paid' })).toBeNull());
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

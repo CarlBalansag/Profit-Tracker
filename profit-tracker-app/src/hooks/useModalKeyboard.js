@@ -5,6 +5,10 @@ const FOCUSABLE_SELECTOR =
 
 let dialogIdCount = 0;
 
+// Open dialogs, oldest first. Only the last one answers Escape and Tab, so a
+// form opened from another window closes by itself and not with that window.
+const openDialogs = [];
+
 // Most modal forms put a <label> beside its field without connecting them, and
 // fields come and go as a form changes. Linking them here covers every modal.
 function linkFieldLabels(dialog) {
@@ -80,7 +84,9 @@ export function useModalKeyboard(isOpen, onClose, initialFocusRef) {
       (preferred || first || containerRef.current)?.focus();
     }, 0);
 
+    openDialogs.push(containerRef);
     const handleKeyDown = (e) => {
+      if (openDialogs.filter((ref) => ref === containerRef || ref.current).at(-1) !== containerRef) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         onCloseRef.current?.();
@@ -108,6 +114,7 @@ export function useModalKeyboard(isOpen, onClose, initialFocusRef) {
       clearTimeout(focusTimer);
       fieldObserver?.disconnect();
       document.removeEventListener('keydown', handleKeyDown, true);
+      openDialogs.splice(openDialogs.indexOf(containerRef), 1);
       const restore = previouslyFocused.current;
       if (restore && typeof restore.focus === 'function' && document.contains(restore)) {
         restore.focus();
