@@ -169,9 +169,9 @@ describe('Edit statement', () => {
 
 describe('the strip on top', () => {
   it('adds the cards up and says what is missing', () => {
-    render(<BillsSummary totals={{ total_statement_balance: 800, total_credits: 50, total_reselling_net_to_pay: 300, total_reselling_remaining: 100, total_amount_paid: 264, total_remaining_due: 536, percent_paid: 33, count_paid: 1, count_partial: 1, count_unpaid: 1, count_unconfigured: 2, count_without_balance: 3 }} />);
+    render(<BillsSummary totals={{ total_statement_balance: 800, total_credits: 50, total_reselling_net_to_pay: 300, total_reselling_remaining: 100, total_amount_paid: 264, total_remaining_due: 536, percent_paid: 33, count_paid: 1, count_partial: 1, count_unpaid: 1, count_assumed_paid: 2, count_nothing_owed: 1, count_unconfigured: 2, count_without_balance: 3 }} />);
     expect(screen.getByRole('img', { name: '33% paid off' })).toBeInTheDocument();
-    expect(screen.getByText(/1 paid · 1 partial · 1 unpaid · 2 unconfigured/)).toBeInTheDocument();
+    expect(screen.getByText(/1 paid · 1 partial · 1 unpaid · 2 assumed paid · 1 with no reselling owed · 2 unconfigured/)).toBeInTheDocument();
     expect(screen.getByText('1 statement not set')).toBeInTheDocument();
     expect(screen.getByText('plus $50.00 in credits')).toBeInTheDocument();
   });

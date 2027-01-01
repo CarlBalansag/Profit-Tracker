@@ -12,6 +12,9 @@ export function billPill(bill) {
   if (bill.statement_balance === 0) return { label: '$0 Statement', tone: 'green' };
   if (bill.status === 'paid') return { label: 'Paid', tone: 'green' };
   if (bill.status === 'partial') return { label: 'Partial', tone: 'amber' };
+  // The card's ledger uses the same words (CardLedger.jsx).
+  if (bill.status === 'assumed_paid') return { label: 'Assumed paid', tone: 'none' };
+  if (bill.status === 'nothing_owed') return { label: 'No reselling owed', tone: 'none' };
   return { label: 'Unpaid', tone: 'red' };
 }
 

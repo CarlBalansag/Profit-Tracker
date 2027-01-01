@@ -80,12 +80,24 @@ function billState({ balance, paid, marked }) {
   return paid.greaterThan(0) ? 'partial' : 'unpaid';
 }
 
+// A bill nobody recorded anything on, said the way the card's ledger says it:
+// nothing_owed when no reselling is on it (personal charges aren't tracked, so
+// never "nothing due"), assumed_paid when the ledger takes it as paid. Just
+// after the due date it stays unpaid, like the To-Do list's missed bill.
+function untouchedStatus({ dueDate, today, reselling, settled }) {
+  const none = settled
+    ? (settled.state === 'open' ? settled.left : settled.amount).lessThanOrEqualTo(0)
+    : !reselling.net && !reselling.spend;
+  if (none) return 'nothing_owed';
+  return settled?.settled_by === 'assumed' && dueDate < addDays(today, -MISSED_SHOWN_DAYS) ? 'assumed_paid' : 'unpaid';
+}
+
 const presentPayment = (p, paidFrom) => ({
   id: p.id, amount: money(p.amount), date: p.date, paid_from_account: paidFrom ?? p.paid_from?.name ?? p.paid_from_label ?? null,
   allocation: p.allocation || null, external_id: p.external_id || null, notes: p.notes || null,
 });
 
-function presentBill(card, dueDate, { bill, payments, marked, reselling = { net: 0 }, cycle, settled = null }) {
+function presentBill(card, dueDate, { today, bill, payments, marked, reselling = { net: 0 }, cycle, settled = null }) {
   // A payment made by the closing date is already inside the balance the
   // statement shows, so it never comes off that balance a second time.
   const { before, after } = splitPayments(card, dueDate, bill, payments);
@@ -104,7 +116,9 @@ function presentBill(card, dueDate, { bill, payments, marked, reselling = { net:
   const movedOn = decimal(settled?.excess || 0);
   const remaining = balance === null ? null : balance.minus(paid);
   const covers = marked && !(settled?.marked && !markCovers(settled));
-  const status = billState({ balance, paid, marked: covers });
+  const state = billState({ balance, paid, marked: covers });
+  const untouched = state === 'unpaid' && balance === null && !marked && !payments.length;
+  const status = untouched ? untouchedStatus({ dueDate, today, reselling, settled }) : state;
   return {
     payment_method_id: card.id,
     card_name: card.name,
@@ -117,7 +131,7 @@ function presentBill(card, dueDate, { bill, payments, marked, reselling = { net:
     reselling_period: { start_date: cycle.start, end_date: cycle.end },
     reselling_paid: money(resellingPaid),
     // Never more than what is left of the whole bill.
-    reselling_remaining: status === 'paid' ? 0 : money(Decimal.max(0, Decimal.min(resellingLeft, remaining ?? resellingLeft, marked && settled ? settled.left : resellingLeft))),
+    reselling_remaining: ['paid', 'assumed_paid'].includes(status) ? 0 : money(Decimal.max(0, Decimal.min(resellingLeft, remaining ?? resellingLeft, marked && settled ? settled.left : resellingLeft))),
     // What to pay to clear the reselling charges: the cashback used for losses
     // lowers reselling_remaining, but the card still charged that money.
     reselling_to_settle: status === 'paid' ? 0 : settled ? money(Decimal.max(0, settled.settled_by === 'assumed' ? settled.amount : settled.left)) : null,
@@ -160,7 +174,7 @@ async function describeBill(client, card, dueDate, today) {
   const cycle = billCycle(card, withSavedDays(own, await userDays(client, card.user_id)), dueDate);
   const [[nets], ledgers] = await Promise.all([computeCardWindows(client, card.user_id, [cycle]), settleCards(client, card.user_id, today, { cards: [card], card: card.id })]);
   const settled = ledgers.get(card.id).cycles.find((c) => c.due_date === dueDate);
-  return presentBill(card, dueDate, { bill, payments, marked: state?.state === 'done', reselling: nets.get(card.id), cycle, settled });
+  return presentBill(card, dueDate, { today, bill, payments, marked: state?.state === 'done', reselling: nets.get(card.id), cycle, settled });
 }
 
 // All the listed bills together. One card's credit never pays another card's
@@ -183,7 +197,7 @@ function billTotals(rows, repeated = { net: 0, left: 0 }) {
     total_remaining_due: money(left),
     // Rounded down, so it says 100 only when nothing is left.
     percent_paid: billed.greaterThan(0) ? billed.minus(left).div(billed).times(100).floor().toNumber() : null,
-    count_unpaid: count('unpaid'), count_partial: count('partial'), count_paid: count('paid'), count_unconfigured: count('unconfigured'),
+    count_unpaid: count('unpaid'), count_partial: count('partial'), count_paid: count('paid'), count_assumed_paid: count('assumed_paid'), count_nothing_owed: count('nothing_owed'), count_unconfigured: count('unconfigured'),
     count_without_balance: rows.length - known.length,
   };
 }
@@ -267,7 +281,7 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
         marked: done.has(billKey(pm.id, dueDate)),
         cycle: billCycle(pm, own.bills, dueDate),
       };
-      const status = presentBill(pm, dueDate, { ...facts, settled: settledFor(pm, dueDate) }).status;
+      const status = presentBill(pm, dueDate, { today, ...facts, settled: settledFor(pm, dueDate) }).status;
       const lastTouched = [dueDate, ...facts.payments.map((p) => p.date)].sort().pop();
       const recent = lastTouched >= addDays(today, -RECENT_DAYS);
       // Without a balance a bill can never be known to be covered, so it drops
@@ -282,7 +296,7 @@ async function listCardBills(prisma, userId, { today, month = null, includePaid 
   }
 
   const nets = await computeCardWindows(prisma, userId, found.map(({ facts }) => facts.cycle));
-  const rows = found.map(({ pm, dueDate, facts }, i) => presentBill(pm, dueDate, { ...facts, reselling: nets[i].get(pm.id), settled: settledFor(pm, dueDate) }));
+  const rows = found.map(({ pm, dueDate, facts }, i) => presentBill(pm, dueDate, { today, ...facts, reselling: nets[i].get(pm.id), settled: settledFor(pm, dueDate) }));
   // What a later listed bill shows again: never more than both of them show.
   const repeated = { net: decimal(0), left: decimal(0) };
   found.forEach(({ pm, dueDate }, i) => {
