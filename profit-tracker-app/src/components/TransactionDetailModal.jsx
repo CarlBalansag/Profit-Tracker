@@ -142,6 +142,28 @@ function saleTrackingChange(sale) {
   return { tracking_number: number || null, extra_tracking_numbers: extras, handoff_tracking_numbers: seconds };
 }
 
+// The form after the purchase is read again while it's open (an action such as
+// Mark Paid saves by itself): what was typed here and isn't saved yet stays.
+// What the server changed since the last read wins, so a payment just recorded
+// is never covered by an older pick. `base` is the form as it was last read.
+const ALWAYS_FRESH = new Set(['qty_on_hand', 'receipt_url', 'refunded_amount', 'refunded_qty', 'paid_at', 'paid_amount']);
+const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function keepTyped(typed, base, fresh) {
+  const merged = { ...fresh };
+  for (const key of Object.keys(fresh)) {
+    if (key.startsWith('_') || ALWAYS_FRESH.has(key)) continue;
+    if (!sameValue(typed[key], base[key]) && sameValue(base[key], fresh[key])) merged[key] = typed[key];
+  }
+  return merged;
+}
+function keepTypedForm(typed, base, fresh) {
+  const find = (form, id) => form._sales.find(s => s.id === id);
+  return {
+    ...keepTyped(typed, base, fresh),
+    _sales: fresh._sales.map(s => (find(typed, s.id) && find(base, s.id) ? keepTyped(find(typed, s.id), find(base, s.id), s) : s)),
+  };
+}
+
 export default function TransactionDetailModal({ row, onClose, onSaved, platforms = EMPTY_LIST, paymentMethods = EMPTY_LIST, buyers = EMPTY_LIST }) {
   const [form, setForm] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -149,6 +171,7 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
   // status pick opens; reloadKey reads it again after one ran.
   const [detail, setDetail] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const lastRead = useRef(null); // { id, form } as last read from the server
   const [statusAction, setStatusAction] = useState(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -243,7 +266,7 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
           const storedCashbackAmount = d.cashback_rate !== null && d.cashback_rate !== undefined
             ? d.cashback_earned ?? 0
             : grossBatchCost(d) * storedCashbackRate / 100;
-          setForm({
+          const fresh = {
             product_name:            d.product_name ?? '',
             // Saved name, for note lookups (not live-edited; not sent on save)
             _savedProductName:       d.product_name ?? '',
@@ -325,7 +348,10 @@ export default function TransactionDetailModal({ row, onClose, onSaved, platform
               // for display
               _platformName: s.platform?.name || '',
             })),
-          });
+          };
+          const base = lastRead.current?.id === row.rawId ? lastRead.current.form : null;
+          lastRead.current = { id: row.rawId, form: fresh };
+          setForm(prev => (prev && base ? keepTypedForm(prev, base, fresh) : fresh));
           if (!saleOpenedRef.current && row.saleId) {
             saleOpenedRef.current = true;
             const index = (d.sales || []).findIndex(s => String(s.id) === String(row.saleId));

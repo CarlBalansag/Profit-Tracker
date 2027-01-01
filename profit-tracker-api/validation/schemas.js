@@ -774,6 +774,7 @@ const updateInvoice = z.object({
 }).strict().refine((body) => Object.keys(body).length > 0, 'Nothing to change.');
 
 module.exports = {
+  calendarDate,
   createInvoice,
   updateInvoice,
   finalizeBody,

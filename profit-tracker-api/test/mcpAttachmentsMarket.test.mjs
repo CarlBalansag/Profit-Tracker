@@ -2,7 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 
-const harness = createRequire(import.meta.url)('../../qa/harness.cjs');
+const require = createRequire(import.meta.url);
+const harness = require('../../qa/harness.cjs');
 const { ids } = harness;
 let server;
 let baseUrl;
@@ -180,7 +181,7 @@ describe('set_market_value', () => {
     harness.db.changeLog.length = 0;
     const { data } = await callTool('set_market_value', { purchase_id: ids.inventory, market_value: 99.5 });
     // The user's own day; without a saved zone, the app's default.
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: require('../services/notificationRun').DEFAULTS.timezone }).format(new Date());
     expect(data).toMatchObject({ market_value: 99.5, market_source: 'StockX', market_checked_at: today, unrealized_profit: -13.5 });
     expect(harness.db.changeLog.map((c) => c.field)).toEqual(['market_value', 'market_checked_at']);
   });

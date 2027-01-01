@@ -35,7 +35,11 @@ async function callTool(name, args = {}) {
 }
 const activity = () => harness.db.activityLog;
 const today = () => new Date().toISOString().slice(0, 10);
-const daysFromNow = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return new Date(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T12:00:00.000Z`); };
+// Counted from the user's own day: without a saved zone, the app's default.
+const daysFromNow = (n) => {
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: require('../services/notificationRun').DEFAULTS.timezone }).format(new Date());
+  return new Date(Date.parse(`${day}T12:00:00.000Z`) + n * 86400000);
+};
 
 describe("the assistant's writes are in the Activity log", () => {
   it('add_purchase is logged as the assistant and can be undone', async () => {

@@ -107,3 +107,65 @@ describe('filling in what the check finds', () => {
     expect((await pay()).status).toBe(409);
   });
 });
+
+// 11 PM on December 31 in Los Angeles; already January 1 in UTC.
+const NEW_YEARS_EVE = '2027-01-01T07:00:00Z';
+let rpcId = 1;
+const tool = async (name, args = {}) => {
+  const response = await fetch(`${baseUrl}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: rpcId++, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  const { result, error } = await response.json();
+  if (error || result.isError) throw new Error(error?.message || result.content[0].text);
+  return JSON.parse(result.content[0].text);
+};
+
+describe('without a saved time zone, the ranges use the device’s date', () => {
+  it('keeps YTD on the old year for a device still on December 31', async () => {
+    at(NEW_YEARS_EVE);
+    const units = async (today) => (await get(`/api/analytics/dashboard?mode=All&date=YTD&today=${today}`)).body.stats.unitsSold;
+    expect(await units('2026-12-31')).toBe(2);
+    expect(await units('2027-01-01')).toBe(0);
+    const paidTiles = async (today) => (await get(`/api/analytics/cashflow/period?date=YTD&today=${today}`)).body;
+    expect((await paidTiles('2026-12-31')).from).toBe('2026-01-01');
+    expect((await paidTiles('2027-01-01')).from).toBe('2027-01-01');
+  });
+});
+
+describe('the assistant’s dates follow the user’s clock', () => {
+  beforeEach(async () => { await setZone('America/Los_Angeles'); at(NEW_YEARS_EVE); });
+
+  it('counts the profit report and the return window to the user’s today', async () => {
+    const inv = (await prisma.inventory.findMany({ where: {} }))[0];
+    await prisma.inventory.update({ where: { id: inv.id }, data: { return_by_date: new Date('2027-01-02T12:00:00Z') } });
+    await prisma.sales.updateMany({ where: {}, data: { sale_date: new Date('2027-01-01T12:00:00Z') } });
+    expect((await tool('get_profit_report')).totals.sale_count).toBe(0);
+    expect((await tool('list_inventory')).items[0].return_days_left).toBe(2);
+  });
+
+  it('starts the cash-flow year and dates a market value on that day', async () => {
+    expect((await tool('get_cashflow_summary', { period: 'YTD' })).period.from).toBe('2026-01-01');
+    await tool('set_market_value', { purchase_id: ids.inventory, market_value: 120 });
+    const saved = await prisma.inventory.findUnique({ where: { id: ids.inventory } });
+    expect(new Date(saved.market_checked_at).toISOString().slice(0, 10)).toBe('2026-12-31');
+  });
+
+  it('refuses a delivery date that is still tomorrow for the user', async () => {
+    const [{ id }] = await prisma.sales.findMany({ where: {} });
+    await prisma.sales.update({ where: { id }, data: { workflow_status: 'WAITING_FOR_PAYMENT' } });
+    const put = (delivered_at) => fetch(`${baseUrl}/api/sales/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delivered_at }) });
+    expect((await put('2027-01-01')).status).toBe(400);
+    expect((await put('2026-12-31')).status).toBe(200);
+  });
+});
+
+describe('the credit card page’s default month', () => {
+  const { resolveMonthRange } = require('../services/cardNetToPay.js');
+  it('is the month of the user’s day, and a picked month still wins', () => {
+    expect(resolveMonthRange(null, '2026-12-31').monthLabel).toBe(resolveMonthRange('2026-12').monthLabel);
+    expect(resolveMonthRange('2026-03', '2026-12-31').monthLabel).toBe(resolveMonthRange('2026-03').monthLabel);
+    expect(resolveMonthRange(null, '2027-01-01').monthStart.toISOString()).toBe('2027-01-01T00:00:00.000Z');
+  });
+});

@@ -134,3 +134,16 @@ describe('API', () => {
     expect((await call('POST', '/api/schedule-c/years/2026/finalize', { expected_revision: 1, reason: 'x' })).status).toBe(403);
   });
 });
+
+describe('the report’s year-end cutoff', () => {
+  const cutoff = (...days) => {
+    const books = scheduleCBooks({ inventories: stock, year: 2026, worksheet });
+    return buildReport({ year: 2026, worksheet, books: { ...books, yearEndCutoff: { sales: days.map((sale_date) => ({ sale_date })), total: '0.00' } } }).year_end_cutoff;
+  };
+  it('says it covers the whole year only when a listed sale is from before December 25', () => {
+    expect(cutoff('2026-11-02', '2026-12-28')).toEqual({ count: 2, total: '0.00', scope: 'year' });
+    // Same shape as reports finalized earlier, so their hash doesn't change.
+    expect(cutoff('2026-12-25', '2026-12-31')).toEqual({ count: 2, total: '0.00' });
+    expect(cutoff()).toEqual({ count: 0, total: '0.00' });
+  });
+});

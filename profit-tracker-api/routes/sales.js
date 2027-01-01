@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../prisma');
 const { validateBody } = require('../middleware/validate');
-const { createSaleRequest, createSaleBatch, updateSale, statusActionBody } = require('../validation/schemas');
+const { calendarDate, createSaleRequest, createSaleBatch, updateSale, statusActionBody } = require('../validation/schemas');
 const crypto = require('crypto');
 const { queueCalendarFeed } = require('../services/calendarFeed');
 const { requireOwned, checkInOrder } = require('../services/ownership');
@@ -494,7 +494,7 @@ router.get('/:id/complete', isAuthenticated, async (req, res, next) => {
 });
 
 const completeBody = z.object({
-  paid_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A paid date (YYYY-MM-DD) is required'),
+  paid_date: calendarDate,
   amount: z.string({ required_error: 'The amount received is required', invalid_type_error: 'The amount received is required' }).regex(/^\d{1,10}(\.\d{1,2})?$/, 'The amount received must be a dollar amount'),
 }).strict();
 router.post('/:id/complete', isAuthenticated, validateBody(completeBody), async (req, res, next) => {

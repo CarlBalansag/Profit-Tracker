@@ -93,7 +93,8 @@ async function markSalesPaid({ userId, saleIds, payoutDate, payoutAmount, payout
     const day = (d) => new Date(d).toISOString().slice(0, 10);
     const moved = sales.find((s) => s.paid_at && day(s.paid_at) !== day(payoutDate || new Date()));
     if (moved && !(source === 'web' && sales.length === 1)) {
-      throw requestError(409, `"${moved.inventory.product_name}" already has a payment dated ${day(moved.paid_at)}. Add its amount on its own, with that date.`);
+      const fix = moved.paid_amount === null || moved.paid_amount === undefined ? 'Add its amount on its own, with that date.' : 'Change that payment on its own first.';
+      throw requestError(409, `"${moved.inventory.product_name}" already has a payment dated ${day(moved.paid_at)}. ${fix}`);
     }
 
     // Preserve the order the caller asked for, not the DB's return order, so

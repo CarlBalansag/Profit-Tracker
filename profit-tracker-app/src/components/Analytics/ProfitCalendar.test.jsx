@@ -133,3 +133,14 @@ describe('ProfitCalendar details', () => {
     expect(screen.getByText('Refresh the page to see the sales for this day.')).toBeInTheDocument();
   });
 });
+
+describe('ProfitCalendar without a range from the server', () => {
+  it('ends on the user’s own day, late in the evening', () => {
+    // 11:30 PM by the computer's clock, whatever its time zone.
+    vi.setSystemTime(new Date(2026, 11, 31, 23, 30));
+    const { container } = render(<ProfitCalendar calendar={{ days }} dateRange="7 Days" />);
+    const cells = dayCells(container);
+    expect(cells[0].dataset.day).toBe('2026-12-25');
+    expect(cells[6].dataset.day).toBe('2026-12-31');
+  });
+});
