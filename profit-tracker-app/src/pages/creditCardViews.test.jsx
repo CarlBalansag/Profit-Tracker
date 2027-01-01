@@ -280,7 +280,8 @@ describe('states', () => {
 describe('choosing a month', () => {
   const totals = (billed) => ({ total_statement_balance: billed, total_credits: 0, total_reselling_net_to_pay: 0, total_reselling_remaining: 0, total_amount_paid: 0, total_remaining_due: billed, percent_paid: 0, count_paid: 0, count_partial: 0, count_unpaid: 1, count_unconfigured: 0, count_without_balance: 0 });
   const bill = (due_date, balance) => ({ payment_method_id: 'a', card_name: 'Alpha', due_date, statement_close_date: null, statement_balance: balance, minimum_due: null, reselling_net_to_pay: 0, reselling_paid: 0, reselling_remaining: 0, personal_paid: 0, unallocated_paid: 0, personal_remainder: balance, amount_paid: 0, remaining_due: balance, status: 'unpaid', marked_paid_in_todo: false, notes: null, payments: [] });
-  const monthAgo = () => { const d = new Date(); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)); };
+  // The page goes by the person's own day, so late on a month's last evening it isn't UTC's month yet.
+  const monthAgo = () => { const d = new Date(); return new Date(Date.UTC(d.getFullYear(), d.getMonth() - 1, 1)); };
   const details = () => { view('Rows'); fireEvent.click(screen.getByRole('button', { name: /Alpha/, expanded: false })); };
   const strip = () => screen.getByRole('region', { name: 'Card bills' });
 
