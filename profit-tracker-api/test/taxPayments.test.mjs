@@ -1,6 +1,6 @@
 // Phase 7: recorded tax payments, each quarter's status, and tax deadlines on
 // the calendar (in the app and in the published feed, without amounts).
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { trackInstallments, buildTaxOverview, taxDeadlines } from '../../shared/tax/index.mjs';
 
@@ -60,6 +60,7 @@ describe('taxDeadlines', () => {
 });
 
 describe('tax payment routes and the calendar', () => {
+  afterEach(() => vi.useRealTimers());
   const harness = require('../../qa/harness.cjs');
   const { buildCalendarFeed } = require('../services/calendarFeed');
   let server; let base;
@@ -107,7 +108,9 @@ describe('tax payment routes and the calendar', () => {
   });
 
   it('puts tax deadlines on the in-app calendar and in the feed, without amounts', async () => {
-    const year = new Date().getUTCFullYear();
+    // A year the app has tax rules for, whatever year the test runs in.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-08-15T18:00:00Z') });
+    const year = 2026;
     await send('PUT', `/api/tax/profile/${year}`, { filing_status: 'single', state: 'CO' });
     const month = `${year}-09`;
     const events = (await send('GET', `/api/calendar-events/auto?month=${month}`)).body;
